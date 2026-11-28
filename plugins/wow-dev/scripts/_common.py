@@ -114,6 +114,8 @@ def _band(lo: int, hi: int) -> Callable[[int], bool]:
     return lambda i, lo=lo, hi=hi: lo <= i < hi
 
 
+# ``folder`` is the game install directory a client keeps under the WoW root
+# (``_retail_``, ``_classic_era_`` ...), where Interface/ and WTF/ live.
 # First match wins: forever (16xxx) must precede classic_era (1xxxx).
 # forever's product is provisional: Blizzard serves it on wow_classic_beta
 # until it gets its own product ID.
@@ -121,6 +123,7 @@ FLAVORS: list[dict] = [
     {
         "band": "16xxx",
         "name": "forever",
+        "folder": "_forever_",
         "ref": "origin/forever",
         "product": "wow_classic_beta",
         "match": _band(16000, 17000),
@@ -128,6 +131,7 @@ FLAVORS: list[dict] = [
     {
         "band": "1xxxx",
         "name": "classic_era",
+        "folder": "_classic_era_",
         "ref": "classic_era",
         "product": "wow_classic_era",
         "match": _band(10000, 20000),
@@ -135,6 +139,7 @@ FLAVORS: list[dict] = [
     {
         "band": "2xxxx",
         "name": "tbc_anniversary",
+        "folder": "_anniversary_",
         "ref": "origin/classic_anniversary",
         "product": "wow_anniversary",
         "match": _band(20000, 30000),
@@ -142,6 +147,7 @@ FLAVORS: list[dict] = [
     {
         "band": "5xxxx",
         "name": "mop_classic",
+        "folder": "_classic_",
         "ref": "classic",
         "product": "wow_classic",
         "match": _band(50000, 60000),
@@ -149,6 +155,7 @@ FLAVORS: list[dict] = [
     {
         "band": "11xxxx|12xxxx",
         "name": "retail",
+        "folder": "_retail_",
         "ref": "live",
         "product": "wow",
         "match": _band(110000, 130000),

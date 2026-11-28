@@ -1,0 +1,756 @@
+# /// script
+# requires-python = ">=3.12"
+# ///
+"""Deploy an addon build to a device that runs the game, read back what the in-game tests
+saved, and copy config between flavors.
+
+The device is any SSH host that keeps the game under ``<home>/<DECK_WOW_DIR>/<flavor
+folder>/`` (a Steam Deck in the usual case). Settings come from ``<repo>/.env`` and the
+environment:
+
+  DECK_HOST           ssh target, e.g. deck@mydeck.local (required)
+  DECK_WOW_DIR        game root relative to the remote home (default: World of Warcraft)
+  DECK_ACCOUNT        WTF account folder; detected when exactly one exists
+  DECK_BUILD_TARGET   make target that builds the addon (default: dev)
+
+Tests set DECK_LOCAL_ROOT to treat a local directory as the remote home.
+
+Saved results follow the in-game test contract: ``<DB>.global.testResults[suite]`` holds
+``successes``, ``failures``, ``failed`` (list), ``notes`` (list), ``time``, ``addonVersion``
+and ``interface``. ``<DB>`` is the first ``## SavedVariables:`` name in the addon's TOC.
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _common as C
+import luatable
+
+DEFAULT_WOW_DIR = "World of Warcraft"
+RESULTS_PATH = "global.testResults"
+COMPANIONS = ("!BugGrabber", "BugSack")
+BUGGRABBER_FILE = "!BugGrabber.lua"
+
+
+# --------------------------------------------------------------------------
+# Settings
+# --------------------------------------------------------------------------
+
+
+def load_env_file(root: Path) -> dict[str, str]:
+    """Read simple KEY=VALUE lines from ``<root>/.env``; comments and blanks are skipped."""
+    out: dict[str, str] = {}
+    path = root / ".env"
+    if not path.is_file():
+        return out
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        out[key.strip()] = value.strip().strip("'\"")
+    return out
+
+
+class Settings:
+    def __init__(self, root: Path, environ: dict[str, str] | None = None) -> None:
+        env = load_env_file(root)
+        env.update(os.environ if environ is None else environ)
+        self.root = root
+        self.host = env.get("DECK_HOST", "")
+        self.wow_dir = env.get("DECK_WOW_DIR", DEFAULT_WOW_DIR)
+        self.account = env.get("DECK_ACCOUNT", "")
+        self.build_target = env.get("DECK_BUILD_TARGET", "dev")
+        self.local_root = env.get("DECK_LOCAL_ROOT", "")
+        self.fake_processes = env.get("DECK_FAKE_PROCESSES", "")
+
+
+# --------------------------------------------------------------------------
+# Transports: ssh in real use, a local directory in tests
+# --------------------------------------------------------------------------
+
+
+class Transport:
+    def read(self, path: str) -> bytes | None: ...
+    def write(self, path: str, data: bytes) -> None: ...
+    def listdir(self, path: str) -> list[str] | None: ...
+    def isdir(self, path: str) -> bool: ...
+    def copy(self, src: str, dst: str) -> None: ...
+    def remove(self, path: str) -> None: ...
+    def sync_dir(self, local: Path, remote: str) -> None: ...
+    def processes(self) -> list[str]: ...
+
+
+class LocalTransport(Transport):
+    def __init__(self, root: Path, fake_processes: str = "") -> None:
+        self.root = root
+        self.fake_processes = fake_processes
+
+    def _p(self, path: str) -> Path:
+        return self.root / path
+
+    def read(self, path: str) -> bytes | None:
+        p = self._p(path)
+        return p.read_bytes() if p.is_file() else None
+
+    def write(self, path: str, data: bytes) -> None:
+        p = self._p(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+
+    def listdir(self, path: str) -> list[str] | None:
+        p = self._p(path)
+        return sorted(c.name for c in p.iterdir()) if p.is_dir() else None
+
+    def isdir(self, path: str) -> bool:
+        return self._p(path).is_dir()
+
+    def copy(self, src: str, dst: str) -> None:
+        s, d = self._p(src), self._p(dst)
+        d.parent.mkdir(parents=True, exist_ok=True)
+        if s.is_dir():
+            shutil.copytree(s, d)
+        else:
+            shutil.copy2(s, d)
+
+    def remove(self, path: str) -> None:
+        p = self._p(path)
+        if p.is_dir():
+            shutil.rmtree(p)
+        elif p.exists():
+            p.unlink()
+
+    def sync_dir(self, local: Path, remote: str) -> None:
+        dest = self._p(remote)
+        if dest.exists():
+            shutil.rmtree(dest)
+        shutil.copytree(local, dest)
+
+    def processes(self) -> list[str]:
+        return [ln for ln in self.fake_processes.splitlines() if ln.strip()]
+
+
+class SshTransport(Transport):
+    def __init__(self, host: str) -> None:
+        self.host = host
+
+    def _ssh(self, command: str, data: bytes | None = None) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", self.host, command],
+            input=data,
+            capture_output=True,
+        )
+
+    def read(self, path: str) -> bytes | None:
+        proc = self._ssh(f"cat -- {shlex.quote(path)}")
+        return proc.stdout if proc.returncode == 0 else None
+
+    def write(self, path: str, data: bytes) -> None:
+        parent = os.path.dirname(path) or "."
+        cmd = f"mkdir -p {shlex.quote(parent)} && cat > {shlex.quote(path)}"
+        proc = self._ssh(cmd, data)
+        if proc.returncode != 0:
+            C.die(f"could not write {path} on {self.host}: {proc.stderr.decode(errors='replace')}", C.FAIL)
+
+    def listdir(self, path: str) -> list[str] | None:
+        proc = self._ssh(f"ls -1 -- {shlex.quote(path)}")
+        if proc.returncode != 0:
+            return None
+        return [ln for ln in proc.stdout.decode(errors="replace").splitlines() if ln]
+
+    def isdir(self, path: str) -> bool:
+        return self._ssh(f"test -d {shlex.quote(path)}").returncode == 0
+
+    def copy(self, src: str, dst: str) -> None:
+        parent = os.path.dirname(dst) or "."
+        cmd = f"mkdir -p {shlex.quote(parent)} && cp -a -- {shlex.quote(src)} {shlex.quote(dst)}"
+        proc = self._ssh(cmd)
+        if proc.returncode != 0:
+            C.die(f"could not copy {src} on {self.host}: {proc.stderr.decode(errors='replace')}", C.FAIL)
+
+    def remove(self, path: str) -> None:
+        self._ssh(f"rm -rf -- {shlex.quote(path)}")
+
+    def sync_dir(self, local: Path, remote: str) -> None:
+        self._ssh(f"mkdir -p {shlex.quote(remote)}")
+        proc = subprocess.run(
+            [
+                "rsync",
+                "-az",
+                "--delete",
+                "-e",
+                "ssh -o BatchMode=yes",
+                f"{local}/",
+                f"{self.host}:{remote}/",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            C.die(f"rsync to {self.host} failed: {proc.stderr}", C.FAIL)
+
+    def processes(self) -> list[str]:
+        proc = self._ssh("pgrep -a -i wow")
+        return [ln for ln in proc.stdout.decode(errors="replace").splitlines() if ln]
+
+
+def make_transport(settings: Settings) -> Transport:
+    if settings.local_root:
+        return LocalTransport(Path(settings.local_root), settings.fake_processes)
+    if not settings.host:
+        C.die("DECK_HOST is not set (put it in .env, e.g. DECK_HOST=deck@mydeck.local)", C.USAGE)
+    return SshTransport(settings.host)
+
+
+# --------------------------------------------------------------------------
+# Addon and flavor facts
+# --------------------------------------------------------------------------
+
+
+def flavor_entry(name: str) -> dict:
+    for f in C.FLAVORS:
+        if name in (f["name"], f["folder"]):
+            return f
+    C.die(f"unknown flavor: {name} (try: {', '.join(f['name'] for f in C.FLAVORS)})", C.USAGE)
+
+
+def resolve_flavors(arg: str | None) -> list[dict]:
+    if not arg or arg == "all":
+        return list(C.FLAVORS)
+    return [flavor_entry(n.strip()) for n in arg.split(",") if n.strip()]
+
+
+def addon_facts(root: Path) -> tuple[str, str]:
+    """Return (addon directory name, first SavedVariables name from its TOC)."""
+    profile = C.load_profile(root)
+    addon = profile.get("addonDir")
+    if not addon:
+        C.die("no addon directory found in this repo (expected <Name>/<Name>.toc)", C.USAGE)
+    toc = root / addon / f"{addon}.toc"
+    db_var = ""
+    if toc.is_file():
+        m = re.search(r"^##\s*SavedVariables:\s*(.+)$", toc.read_text(encoding="utf-8"), re.M | re.I)
+        if m:
+            db_var = m.group(1).split(",")[0].strip()
+    return addon, db_var
+
+
+class Device:
+    """One device: paths into each flavor's install, and what is running."""
+
+    def __init__(self, settings: Settings, transport: Transport, addon: str, db_var: str) -> None:
+        self.s = settings
+        self.t = transport
+        self.addon = addon
+        self.db_var = db_var
+        self._account = settings.account
+
+    def base(self, flavor: dict) -> str:
+        return f"{self.s.wow_dir}/{flavor['folder']}"
+
+    def installed(self, flavor: dict) -> bool:
+        return self.t.isdir(self.base(flavor))
+
+    def addons_dir(self, flavor: dict) -> str:
+        return f"{self.base(flavor)}/Interface/AddOns"
+
+    def account(self, flavors: list[dict]) -> str:
+        if self._account:
+            return self._account
+        for flavor in flavors:
+            names = self.t.listdir(f"{self.base(flavor)}/WTF/Account") or []
+            names = [n for n in names if n != "SavedVariables"]
+            if len(names) == 1:
+                self._account = names[0]
+                return self._account
+            if len(names) > 1:
+                C.die(f"several WTF accounts found ({', '.join(names)}); set DECK_ACCOUNT", C.USAGE)
+        C.die("no WTF account folder found on the device; launch the game once or set DECK_ACCOUNT", C.USAGE)
+
+    def sv_dir(self, flavor: dict) -> str:
+        return f"{self.base(flavor)}/WTF/Account/{self.account(C.FLAVORS)}/SavedVariables"
+
+    def sv_path(self, flavor: dict, name: str | None = None) -> str:
+        return f"{self.sv_dir(flavor)}/{name or self.addon + '.lua'}"
+
+    def running(self, flavor: dict, lines: list[str] | None = None) -> bool:
+        pattern = re.compile(r"[\\/]" + re.escape(flavor["folder"]) + r"[\\/]")
+        return any(pattern.search(ln) for ln in (lines if lines is not None else self.t.processes()))
+
+    def load_sv(self, flavor: dict, name: str | None = None) -> dict | None:
+        raw = self.t.read(self.sv_path(flavor, name))
+        if raw is None:
+            return None
+        return luatable.loads(raw.decode("utf-8", errors="replace"))
+
+    def installed_version(self, flavor: dict) -> str | None:
+        raw = self.t.read(f"{self.addons_dir(flavor)}/{self.addon}/{self.addon}.toc")
+        if raw is None:
+            return None
+        m = re.search(r"^##\s*Version:\s*(.+)$", raw.decode(errors="replace"), re.M)
+        return m.group(1).strip() if m else ""
+
+
+def dig(tree: Any, dotted: str) -> Any:
+    """Follow a dotted path through nested dicts; None when any step is missing."""
+    node = tree
+    for part in dotted.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return None
+        node = node[part]
+    return node
+
+
+def put(tree: dict, dotted: str, value: Any) -> None:
+    parts = dotted.split(".")
+    node = tree
+    for part in parts[:-1]:
+        node = node.setdefault(part, {})
+    node[parts[-1]] = value
+
+
+def _listify(table: Any) -> list:
+    if isinstance(table, dict):
+        try:
+            return luatable.as_list(table)
+        except ValueError:
+            return list(table.values())
+    return []
+
+
+# --------------------------------------------------------------------------
+# Commands
+# --------------------------------------------------------------------------
+
+
+def device_for(args: argparse.Namespace) -> Device:
+    root = C.repo_root(Path.cwd())
+    settings = Settings(root)
+    addon, db_var = addon_facts(root)
+    return Device(settings, make_transport(settings), addon, db_var)
+
+
+def cmd_flavors(args: argparse.Namespace) -> int:
+    rows = [
+        {"name": f["name"], "folder": f["folder"], "interface": f["band"], "product": f["product"]}
+        for f in C.FLAVORS
+    ]
+
+    def _text(o: dict) -> None:
+        for r in o["flavors"]:
+            print(f"{r['name']:16} {r['folder']:16} interface {r['interface']:14} {r['product']}")
+
+    C.emit({"flavors": rows}, args.json, _text)
+    return C.OK
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    dev = device_for(args)
+    lines = dev.t.processes()
+    rows = []
+    for flavor in resolve_flavors(args.flavors):
+        installed = dev.installed(flavor)
+        entry = {"flavor": flavor["name"], "folder": flavor["folder"], "installed": installed}
+        if installed:
+            entry["addonVersion"] = dev.installed_version(flavor)
+            entry["running"] = dev.running(flavor, lines)
+            present = dev.t.listdir(dev.addons_dir(flavor)) or []
+            entry["companions"] = [c for c in COMPANIONS if c in present]
+        rows.append(entry)
+
+    def _text(o: dict) -> None:
+        for r in o["flavors"]:
+            if not r["installed"]:
+                print(f"{r['flavor']:16} not installed")
+                continue
+            version = r["addonVersion"] if r["addonVersion"] is not None else "addon not installed"
+            run = "running" if r["running"] else "closed"
+            print(f"{r['flavor']:16} {run:8} {version}  companions: {', '.join(r['companions']) or 'none'}")
+
+    C.emit({"addon": dev.addon, "flavors": rows}, args.json, _text)
+    return C.OK
+
+
+def cmd_deploy(args: argparse.Namespace) -> int:
+    dev = device_for(args)
+    root = dev.s.root
+    if not args.no_build:
+        build = C.run(["make", dev.s.build_target], cwd=root, timeout=1200)
+        if build.returncode != 0:
+            print(build.stdout[-2000:] + build.stderr[-2000:], file=sys.stderr)
+            C.die(f"build failed: make {dev.s.build_target}", C.FAIL)
+    built = root / ".release" / dev.addon
+    if not built.is_dir():
+        C.die(f"build output not found: {built} (run the build, or set DECK_BUILD_TARGET)", C.FAIL)
+    lines = dev.t.processes()
+    results = []
+    for flavor in resolve_flavors(args.flavors):
+        if not dev.installed(flavor):
+            results.append({"flavor": flavor["name"], "status": "skipped: not installed"})
+            continue
+        running = dev.running(flavor, lines)
+        if args.dry_run:
+            results.append({"flavor": flavor["name"], "status": "dry run", "running": running})
+            continue
+        dev.t.sync_dir(built, f"{dev.addons_dir(flavor)}/{dev.addon}")
+        results.append({"flavor": flavor["name"], "status": "synced", "running": running})
+
+    def _text(o: dict) -> None:
+        for r in o["results"]:
+            note = "  (client running: /reload; restart if files or the TOC changed)" if r.get("running") else ""
+            print(f"{r['flavor']:16} {r['status']}{note}")
+
+    C.emit({"addon": dev.addon, "results": results}, args.json, _text)
+    return C.OK
+
+
+def collect_results(dev: Device, flavor: dict, path: str) -> dict | None:
+    sv = dev.load_sv(flavor)
+    if sv is None or dev.db_var not in sv:
+        return None
+    suites = dig(sv[dev.db_var], path) or {}
+    out = {}
+    for name, entry in suites.items():
+        if not isinstance(entry, dict):
+            continue
+        out[name] = {
+            "time": entry.get("time"),
+            "addonVersion": entry.get("addonVersion"),
+            "interface": entry.get("interface"),
+            "successes": entry.get("successes"),
+            "failures": entry.get("failures"),
+            "failed": _listify(entry.get("failed")),
+            "notes": _listify(entry.get("notes")),
+        }
+    return out
+
+
+def parse_since(text: str | None) -> float | None:
+    """Epoch seconds for an ISO date or datetime; a time with no zone is read as UTC."""
+    if not text:
+        return None
+    try:
+        when = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        C.die(f"--since needs an ISO date or time, e.g. 2026-11-28T16:00:00Z (got {text!r})", C.USAGE)
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return when.timestamp()
+
+
+def collect_bugs(dev: Device, flavor: dict, match: str, since: float | None = None) -> dict | None:
+    sv = dev.load_sv(flavor, BUGGRABBER_FILE)
+    if sv is None or "BugGrabberDB" not in sv:
+        return None
+    errors = _listify(sv["BugGrabberDB"].get("errors"))
+    matching = []
+    for err in errors:
+        text = f"{err.get('message', '')}\n{err.get('stack', '')}"
+        if since is not None and (err.get("time") or 0) < since:
+            continue
+        if match in text:
+            when = err.get("time")
+            iso = datetime.fromtimestamp(when, timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ") if when else None
+            matching.append(
+                {"time": iso, "count": err.get("counter"), "message": str(err.get("message", ""))[:300]}
+            )
+    return {"total": len(errors), "matching": matching}
+
+
+def cmd_results(args: argparse.Namespace) -> int:
+    dev = device_for(args)
+    flavor = flavor_entry(args.flavor)
+    results = collect_results(dev, flavor, args.path)
+    if results is None:
+        C.die(f"no saved variables for {dev.addon} on {flavor['name']} (reload the game first)", C.FAIL)
+    failing = [n for n, s in results.items() if (s["failures"] or 0) > 0]
+    obj = {"flavor": flavor["name"], "suites": results, "ok": not failing}
+
+    def _text(o: dict) -> None:
+        for name, s in o["suites"].items():
+            head = f"== {name}  [{s['time']}  {s['addonVersion']}  interface {s['interface']}]"
+            print(head)
+            if s["successes"] is not None:
+                print(f"   successes={s['successes']} failures={s['failures']}")
+            for f in s["failed"]:
+                print(f"   FAILED: {f}")
+            if not args.quiet:
+                for n in s["notes"]:
+                    print(f"   note: {n}")
+
+    C.emit(obj, args.json, _text)
+    return C.OK if not failing else C.FAIL
+
+
+def cmd_bugs(args: argparse.Namespace) -> int:
+    dev = device_for(args)
+    flavor = flavor_entry(args.flavor)
+    match = args.match or dev.addon
+    bugs = collect_bugs(dev, flavor, match, parse_since(args.since))
+    if bugs is None:
+        C.die(f"no BugGrabber saved variables on {flavor['name']} (is BugGrabber installed there?)", C.FAIL)
+    obj = {"flavor": flavor["name"], "match": match, **bugs}
+
+    def _text(o: dict) -> None:
+        print(f"{o['flavor']}: {o['total']} error(s) saved, {len(o['matching'])} mention {o['match']!r}")
+        for m in o["matching"]:
+            print(f"  [{m['time']}] x{m['count']} {m['message']}")
+
+    C.emit(obj, args.json, _text)
+    return C.OK if not bugs["matching"] else C.FAIL
+
+
+def cmd_matrix(args: argparse.Namespace) -> int:
+    dev = device_for(args)
+    since = parse_since(args.since)
+    rows = []
+    for flavor in resolve_flavors(args.flavors):
+        if not dev.installed(flavor):
+            continue
+        results = collect_results(dev, flavor, args.path)
+        bugs = collect_bugs(dev, flavor, dev.addon, since)
+        suites = {
+            n: {"successes": s["successes"], "failures": s["failures"]}
+            for n, s in (results or {}).items()
+            if s["successes"] is not None
+        }
+        rows.append(
+            {
+                "flavor": flavor["name"],
+                "saved": results is not None,
+                "suites": suites,
+                "bugs": None if bugs is None else len(bugs["matching"]),
+            }
+        )
+    ok = all(
+        r["saved"] and all((s["failures"] or 0) == 0 for s in r["suites"].values()) and not r["bugs"]
+        for r in rows
+    )
+
+    def _text(o: dict) -> None:
+        for r in o["flavors"]:
+            if not r["saved"]:
+                print(f"{r['flavor']:16} no saved results")
+                continue
+            parts = [f"{n} {s['successes']}/{s['failures']}" for n, s in sorted(r["suites"].items())]
+            bugs = "n/a" if r["bugs"] is None else str(r["bugs"])
+            print(f"{r['flavor']:16} " + " | ".join(parts) + f" | errors naming the addon: {bugs}")
+        print("all clean" if o["ok"] else "needs attention")
+
+    C.emit({"addon": dev.addon, "flavors": rows, "ok": ok}, args.json, _text)
+    return C.OK if ok else C.FAIL
+
+
+def cmd_companions(args: argparse.Namespace) -> int:
+    dev = device_for(args)
+    source = flavor_entry(args.source)
+    names = tuple(args.names.split(",")) if args.names else COMPANIONS
+    for name in names:
+        if not dev.t.isdir(f"{dev.addons_dir(source)}/{name}"):
+            C.die(f"{name} is not installed in {source['name']}", C.FAIL)
+    results = []
+    for flavor in resolve_flavors(args.to):
+        if flavor["name"] == source["name"] or not dev.installed(flavor):
+            results.append({"flavor": flavor["name"], "status": "skipped"})
+            continue
+        for name in names:
+            dst = f"{dev.addons_dir(flavor)}/{name}"
+            dev.t.remove(dst)
+            dev.t.copy(f"{dev.addons_dir(source)}/{name}", dst)
+        results.append({"flavor": flavor["name"], "status": "copied", "names": list(names)})
+
+    def _text(o: dict) -> None:
+        for r in o["results"]:
+            print(f"{r['flavor']:16} {r['status']}")
+
+    C.emit({"source": source["name"], "results": results}, args.json, _text)
+    return C.OK
+
+
+def flatten(tree: Any, prefix: str = "") -> dict[str, Any]:
+    """Map every leaf of nested dicts to its dotted path."""
+    out: dict[str, Any] = {}
+    if isinstance(tree, dict) and tree:
+        for key in sorted(tree, key=lambda k: (not isinstance(k, (int, float)), str(k))):
+            out.update(flatten(tree[key], f"{prefix}.{key}" if prefix else str(key)))
+    else:
+        out[prefix] = tree
+    return out
+
+
+def _short(value: Any) -> str:
+    text = "<missing>" if value is None else repr(value)
+    return text if len(text) <= 60 else text[:57] + "..."
+
+
+def cmd_diff_config(args: argparse.Namespace) -> int:
+    dev = device_for(args)
+    left, right = flavor_entry(args.source), flavor_entry(args.to)
+    sides = []
+    for flavor in (left, right):
+        sv = dev.load_sv(flavor)
+        if sv is None or dev.db_var not in sv:
+            C.die(f"no saved variables for {dev.addon} on {flavor['name']}", C.FAIL)
+        sides.append(sv[dev.db_var])
+    keys = [k.strip() for k in (args.keys or "global").split(",") if k.strip()]
+    skip = [k.strip() for k in args.skip.split(",") if k.strip()]
+    rows = []
+    for key in keys:
+        a, b = flatten(dig(sides[0], key), key), flatten(dig(sides[1], key), key)
+        for path in sorted(set(a) | set(b)):
+            if any(path == s or path.startswith(s + ".") for s in skip):
+                continue
+            if a.get(path) != b.get(path):
+                rows.append({"path": path, "from": a.get(path), "to": b.get(path)})
+    shown = rows[: args.limit]
+    obj = {"from": left["name"], "to": right["name"], "total": len(rows), "differences": shown}
+
+    def _text(o: dict) -> None:
+        print(f"{o['from']} -> {o['to']}: {o['total']} difference(s)")
+        for r in o["differences"]:
+            print(f"  {r['path']}  from={_short(r['from'])}  to={_short(r['to'])}")
+        if o["total"] > len(o["differences"]):
+            print(f"  ... {o['total'] - len(o['differences'])} more (raise --limit)")
+
+    C.emit(obj, args.json, _text)
+    return C.OK
+
+
+def cmd_sync_config(args: argparse.Namespace) -> int:
+    dev = device_for(args)
+    source = flavor_entry(args.source)
+    src_sv = dev.load_sv(source)
+    if src_sv is None or dev.db_var not in src_sv:
+        C.die(f"no saved variables for {dev.addon} on {source['name']}", C.FAIL)
+    keys = [k.strip() for k in args.keys.split(",") if k.strip()]
+    seed_keys = [k.strip() for k in (args.seed_keys or "").split(",") if k.strip()]
+    if not keys:
+        C.die("--keys is required (comma-separated dotted paths, e.g. global.frames,global.misc)", C.USAGE)
+    lines = dev.t.processes()
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    results = []
+    for flavor in resolve_flavors(args.to):
+        if flavor["name"] == source["name"]:
+            continue
+        if not dev.installed(flavor):
+            results.append({"flavor": flavor["name"], "status": "skipped: not installed"})
+            continue
+        if dev.running(flavor, lines) and not args.force:
+            results.append({"flavor": flavor["name"], "status": "skipped: client running (close it, or --force)"})
+            continue
+        target = dev.load_sv(flavor) or {}
+        db = target.setdefault(dev.db_var, {})
+        copied, missing = [], []
+        for key in keys:
+            value = dig(src_sv[dev.db_var], key)
+            if value is None:
+                missing.append(key)
+                continue
+            put(db, key, copy.deepcopy(value))
+            copied.append(key)
+        for key in seed_keys:
+            value = dig(src_sv[dev.db_var], key)
+            if value is not None and dig(db, key) is None:
+                put(db, key, copy.deepcopy(value))
+                copied.append(key + " (seeded)")
+        entry = {"flavor": flavor["name"], "copied": copied, "missing": missing}
+        if args.dry_run:
+            entry["status"] = "dry run"
+            results.append(entry)
+            continue
+        path = dev.sv_path(flavor)
+        if dev.t.read(path) is not None:
+            backup = f"{path}.pre-config-copy-{stamp}"
+            dev.t.copy(path, backup)
+            entry["backup"] = backup
+        text = luatable.dumps(target)
+        luatable.loads(text)  # must parse back before it is written
+        dev.t.write(path, text.encode("utf-8"))
+        entry["status"] = "written"
+        results.append(entry)
+
+    def _text(o: dict) -> None:
+        for r in o["results"]:
+            line = f"{r['flavor']:16} {r['status']}"
+            if r.get("copied"):
+                line += f"  copied: {', '.join(r['copied'])}"
+            if r.get("missing"):
+                line += f"  missing in source: {', '.join(r['missing'])}"
+            print(line)
+            if r.get("backup"):
+                print(f"                 backup: {r['backup']}")
+
+    C.emit({"source": source["name"], "results": results}, args.json, _text)
+    return C.OK
+
+
+# --------------------------------------------------------------------------
+# CLI
+# --------------------------------------------------------------------------
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Deploy to a device and read back in-game test results.")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    def add(name: str, fn, help_: str) -> argparse.ArgumentParser:
+        p = sub.add_parser(name, help=help_)
+        p.add_argument("--json", action="store_true", help="emit one JSON object")
+        p.set_defaults(fn=fn)
+        return p
+
+    add("flavors", cmd_flavors, "list flavors and their game folders")
+    p = add("status", cmd_status, "installs, addon version, running clients, companion addons")
+    p.add_argument("--flavors")
+    p = add("deploy", cmd_deploy, "build and sync the addon into each installed flavor")
+    p.add_argument("--flavors")
+    p.add_argument("--no-build", action="store_true")
+    p.add_argument("--dry-run", action="store_true")
+    p = add("results", cmd_results, "read the saved in-game test results for one flavor")
+    p.add_argument("--flavor", required=True)
+    p.add_argument("--path", default=RESULTS_PATH)
+    p.add_argument("--quiet", action="store_true", help="omit notes")
+    p = add("bugs", cmd_bugs, "BugGrabber errors for one flavor, filtered to the addon")
+    p.add_argument("--flavor", required=True)
+    p.add_argument("--match", help="text to look for (default: the addon name)")
+    p.add_argument("--since", help="only errors at or after this ISO time (UTC when no zone)")
+    p = add("matrix", cmd_matrix, "one line per installed flavor: suites and errors")
+    p.add_argument("--flavors")
+    p.add_argument("--since", help="only count errors at or after this ISO time (UTC when no zone)")
+    p.add_argument("--path", default=RESULTS_PATH)
+    p = add("companions", cmd_companions, "copy BugGrabber/BugSack from one flavor into others")
+    p.add_argument("--from", dest="source", required=True)
+    p.add_argument("--to", required=True)
+    p.add_argument("--names", help="comma-separated addon folders (default: !BugGrabber,BugSack)")
+    p = add("diff-config", cmd_diff_config, "list the saved-variable values that differ between two flavors")
+    p.add_argument("--from", dest="source", required=True)
+    p.add_argument("--to", required=True)
+    p.add_argument("--keys", help="comma-separated dotted paths to compare (default: global)")
+    p.add_argument("--skip", default="global.testResults", help="paths to leave out (default: global.testResults)")
+    p.add_argument("--limit", type=int, default=80)
+    p = add("sync-config", cmd_sync_config, "copy saved-variable keys from one flavor into others")
+    p.add_argument("--from", dest="source", required=True)
+    p.add_argument("--to", required=True)
+    p.add_argument("--keys", required=True, help="comma-separated dotted paths under the DB")
+    p.add_argument("--seed-keys", help="dotted paths copied only when the target lacks them")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--force", action="store_true", help="write even if the client looks running")
+
+    args = parser.parse_args()
+    return args.fn(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
