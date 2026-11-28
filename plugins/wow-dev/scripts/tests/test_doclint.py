@@ -388,7 +388,7 @@ class TestCheckRoster(unittest.TestCase):
         text = "Run the checks and report the result.\n"
         self.assertEqual(doclint.check_roster(Path("SKILL.md"), text), [])
 
-    def test_all_nine_names_recognised(self):
+    def test_every_roster_name_recognised(self):
         for name in doclint.AGENT_ROSTER_NAMES:
             with self.subTest(name=name):
                 text = f"Spawn {name} here.\n"
