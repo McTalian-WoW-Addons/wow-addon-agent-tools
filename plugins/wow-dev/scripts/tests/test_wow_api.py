@@ -169,6 +169,77 @@ class SyntheticRepoTestCase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.wow_root, ignore_errors=True)
 
 
+class RemoteOnlyRefsTestCase(unittest.TestCase):
+    """A clone that fetched the remote but has no local ``classic`` branch: the flavor
+    table names ``classic``, and only ``origin/classic`` exists."""
+
+    def setUp(self):
+        self.wow_root = _build_wow_ui_source()
+        self.addCleanup(shutil.rmtree, self.wow_root, ignore_errors=True)
+        _git(self.wow_root, "update-ref", "refs/remotes/origin/classic", "refs/heads/classic")
+        _git(self.wow_root, "branch", "-D", "classic")
+
+
+class TestRemoteOnlyRefs(RemoteOnlyRefsTestCase):
+    def test_find_falls_back_to_the_origin_ref(self):
+        cp = _run(
+            "find", "Bar", "--flavors", "retail,mop_classic", "--json",
+            cwd=self.wow_root, wow_root=self.wow_root,
+        )
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        by_flavor = {f["flavor"]: f for f in _helpers.json_out(cp)["flavors"]}
+        mop = by_flavor["mop_classic"]
+        self.assertTrue(mop["exists"])
+        self.assertEqual(mop["ref"], "classic")
+        self.assertEqual(mop["resolvedRef"], "origin/classic")
+        # live is a local branch here, so it is read as configured
+        self.assertEqual(by_flavor["retail"]["resolvedRef"], "live")
+
+    def test_find_still_reports_the_symbol_found_through_the_fallback(self):
+        cp = _run(
+            "find", "FOO_UPDATED", "--flavors", "mop_classic", "--json",
+            cwd=self.wow_root, wow_root=self.wow_root,
+        )
+        obj = _helpers.json_out(cp)
+        self.assertTrue(obj["flavors"][0]["present"])
+
+    def test_events_read_the_origin_ref(self):
+        cp = _run(
+            "events", "FOO_UPDATED", "--flavors", "mop_classic", "--json",
+            cwd=self.wow_root, wow_root=self.wow_root,
+        )
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        flavor = _helpers.json_out(cp)["flavors"][0]
+        self.assertTrue(flavor["exists"])
+        self.assertEqual(flavor["resolvedRef"], "origin/classic")
+        self.assertEqual(len(flavor["events"]), 1)
+
+    def test_text_output_says_which_ref_was_read(self):
+        cp = _run(
+            "events", "FOO_UPDATED", "--flavors", "mop_classic",
+            cwd=self.wow_root, wow_root=self.wow_root,
+        )
+        self.assertIn("classic (via origin/classic)", cp.stdout)
+
+    def test_show_reads_the_origin_ref(self):
+        cp = _run(
+            "show", "FOO_UPDATED", "--flavor", "mop_classic", "--json",
+            cwd=self.wow_root, wow_root=self.wow_root,
+        )
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertTrue(_helpers.json_out(cp)["found"])
+
+    def test_branches_report_the_flavor_as_existing(self):
+        cp = _run("branches", "--json", cwd=self.wow_root, wow_root=self.wow_root)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        rows = {r["name"]: r for r in _helpers.json_out(cp)["branches"]}
+        self.assertTrue(rows["mop_classic"]["exists"])
+        self.assertEqual(rows["mop_classic"]["resolvedRef"], "origin/classic")
+        # a ref that exists nowhere is still reported missing
+        self.assertFalse(rows["classic_era"]["exists"])
+        self.assertIsNone(rows["classic_era"]["resolvedRef"])
+
+
 class TestFind(SyntheticRepoTestCase):
     def test_bare_symbol_present_absent_deprecated(self):
         cp = _run(

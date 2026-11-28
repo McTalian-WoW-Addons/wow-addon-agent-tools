@@ -17,6 +17,7 @@ One owner per file; ownership never overlaps.
 ## Reviewers
 Spawn every reviewer whose trigger saw a diff, in one message. Name the ones skipped and why.
 - `wow-dev:lua-convention-reviewer` — any `<AddonDir>/**/*.lua`, `<SpecDir>/**`, `*.xml`, `*.toc`.
+- `wow-dev:flavor-compat-reviewer` — any `<AddonDir>/**/*.lua` when the profile lists two or more flavors.
 - `wow-dev:localization-reviewer` — `has.i18n` and any `<AddonDir>/**/*.lua` or `<AddonDir>/locale/**`.
 - `wow-dev:commit-type-reviewer` — every PR (commit range).
 - `wow-dev:skill-prose-reviewer` — `CLAUDE.md`, `.claude/**`, `docs/agent/**`, plugin `skills/**`, `agents/**`, `ROSTER.md`.

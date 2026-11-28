@@ -55,6 +55,7 @@ AGENT_ROSTER_NAMES: tuple[str, ...] = (
     "lua-feature-builder",
     "spec-author",
     "lua-convention-reviewer",
+    "flavor-compat-reviewer",
     "localization-reviewer",
     "commit-type-reviewer",
     "skill-prose-reviewer",

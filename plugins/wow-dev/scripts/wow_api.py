@@ -55,6 +55,29 @@ def ref_exists(src: Path, ref: str) -> bool:
     return proc.returncode == 0
 
 
+def resolve_ref(src: Path, ref: str) -> str | None:
+    """Return a ref that exists in *src* for the configured *ref*, or None.
+
+    The flavor table names refs the way the maintainer's checkout has them: some are
+    local branches (``classic_era``, ``classic``, ``live``). A clone that only fetched
+    the remote has them as ``origin/<name>`` instead, so try the name as given first
+    (a local branch wins, as before) and then ``origin/<name>``.
+    """
+    if ref_exists(src, ref):
+        return ref
+    if not ref.startswith("origin/") and ref_exists(src, f"origin/{ref}"):
+        return f"origin/{ref}"
+    return None
+
+
+def ref_label(row: dict) -> str:
+    """The configured ref, plus the ref actually read when it had to fall back."""
+    resolved = row.get("resolvedRef")
+    if resolved and resolved != row["ref"]:
+        return f"{row['ref']} (via {resolved})"
+    return row["ref"]
+
+
 def is_local_branch(src: Path, ref: str) -> bool:
     proc = C.run(["git", "show-ref", "--quiet", "--verify", f"refs/heads/{ref}"], cwd=src)
     return proc.returncode == 0
@@ -273,19 +296,21 @@ def cmd_branches(args: argparse.Namespace) -> int:
     rows: list[dict] = []
     for f in C.FLAVORS:
         ref = f["ref"]
-        exists = ref_exists(src, ref)
+        resolved = resolve_ref(src, ref)
+        exists = resolved is not None
         last_commit = None
         version = None
         behind = None
         if exists:
-            last_commit = git_log_date(src, ref)
-            version = read_version_txt(src, ref)
+            last_commit = git_log_date(src, resolved)
+            version = read_version_txt(src, resolved)
             if is_local_branch(src, ref):
                 behind = rev_list_count(src, f"{ref}..origin/{ref}")
         rows.append(
             {
                 "name": f["name"],
                 "ref": ref,
+                "resolvedRef": resolved,
                 "exists": exists,
                 "lastCommit": last_commit,
                 "version": version,
@@ -296,7 +321,7 @@ def cmd_branches(args: argparse.Namespace) -> int:
 
     def _text(o: dict) -> None:
         for row in o["branches"]:
-            line = f"{row['name']:16} ref={row['ref']:32} exists={row['exists']}"
+            line = f"{row['name']:16} ref={ref_label(row):32} exists={row['exists']}"
             if row["exists"]:
                 line += f" lastCommit={row['lastCommit']}"
                 if row["version"]:
@@ -317,11 +342,13 @@ def cmd_branches(args: argparse.Namespace) -> int:
 def _find_one_flavor(
     src: Path, flavor: dict, bare: str, namespace: str | None, usages: int
 ) -> dict:
-    ref = flavor["ref"]
-    exists = ref_exists(src, ref)
+    configured = flavor["ref"]
+    ref = resolve_ref(src, configured)
+    exists = ref is not None
     result = {
         "flavor": flavor["name"],
-        "ref": ref,
+        "ref": configured,
+        "resolvedRef": ref,
         "exists": exists,
         "present": False,
         "namespace": None,
@@ -419,7 +446,7 @@ def cmd_find(args: argparse.Namespace) -> int:
                 status = "present"
             else:
                 status = "absent"
-            print(f"  {f['flavor']:16} ref={f['ref']:32} {status}")
+            print(f"  {f['flavor']:16} ref={ref_label(f):32} {status}")
             for h in f["docHits"]:
                 print(f"    doc: {h['path']}:{h['line']}")
             if f["deprecated"]:
@@ -451,7 +478,8 @@ def cmd_show(args: argparse.Namespace) -> int:
             C.die(f"unknown flavor: {flavor_name}", C.USAGE)
         ref = by_name[flavor_name]["ref"]
 
-    if not ref_exists(src, ref):
+    resolved = resolve_ref(src, ref)
+    if resolved is None:
         obj = {
             "root": str(src),
             "symbol": args.symbol,
@@ -462,6 +490,7 @@ def cmd_show(args: argparse.Namespace) -> int:
         }
         C.emit(obj, args.json, lambda _o: print(f"ref not found: {ref}", file=sys.stderr))
         return C.FAIL
+    ref = resolved
 
     doc_hits = git_grep(src, ref, f'Name = "{bare}"', [DOC_DIR], fixed=True)
     chosen = None
@@ -526,8 +555,9 @@ def cmd_events(args: argparse.Namespace) -> int:
 
     results: list[dict] = []
     for flavor in flavors:
-        ref = flavor["ref"]
-        exists = ref_exists(src, ref)
+        configured = flavor["ref"]
+        ref = resolve_ref(src, configured)
+        exists = ref is not None
         events: list[dict] = []
         if exists:
             hits = git_grep(src, ref, f'Name = "{args.pattern}"', [DOC_DIR], fixed=False)
@@ -557,7 +587,13 @@ def cmd_events(args: argparse.Namespace) -> int:
                     }
                 )
         results.append(
-            {"flavor": flavor["name"], "ref": ref, "exists": exists, "events": events}
+            {
+                "flavor": flavor["name"],
+                "ref": configured,
+                "resolvedRef": ref,
+                "exists": exists,
+                "events": events,
+            }
         )
 
     summary = "; ".join(f"{r['flavor']}={len(r['events'])}" for r in results)
@@ -567,7 +603,7 @@ def cmd_events(args: argparse.Namespace) -> int:
         print(f"pattern: {o['pattern']}")
         for f in o["flavors"]:
             status = "missing-ref" if not f["exists"] else f"{len(f['events'])} event(s)"
-            print(f"  {f['flavor']:16} ref={f['ref']:32} {status}")
+            print(f"  {f['flavor']:16} ref={ref_label(f):32} {status}")
             for e in f["events"]:
                 label = e["literalName"] or e["name"]
                 print(f"    {label} — {e['path']}:{e['line']}")
