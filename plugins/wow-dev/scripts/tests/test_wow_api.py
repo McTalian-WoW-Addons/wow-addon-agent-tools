@@ -85,6 +85,22 @@ DEPRECATED_DOC = """DeprecatedFooAPI = {
 }
 """
 
+# Shaped like the real docs: the entry's Name differs from the Namespace it declares.
+NAMESPACE_DOC = """BazAPI = {
+\t{
+\t\tName = "BazSystem",
+\t\tType = "System",
+\t\tNamespace = "C_Baz",
+\t\tFunctions = {
+\t\t\t{
+\t\t\t\tName = "Qux",
+\t\t\t\tType = "Function",
+\t\t\t},
+\t\t},
+\t},
+}
+"""
+
 USAGE_LUA = """local ok = C_Foo.Bar(42)
 print(Bar)
 """
@@ -126,6 +142,11 @@ def _build_wow_ui_source() -> Path:
         root,
         "Interface/AddOns/Blizzard_APIDocumentationGenerated/FooDocumentation.lua",
         LIVE_DOC,
+    )
+    _write(
+        root,
+        "Interface/AddOns/Blizzard_APIDocumentationGenerated/BazDocumentation.lua",
+        NAMESPACE_DOC,
     )
     _write(root, "Interface/AddOns/SomeAddon/Usage.lua", USAGE_LUA)
     _write(root, "version.txt", "1.0.0\n")
@@ -238,6 +259,95 @@ class TestRemoteOnlyRefs(RemoteOnlyRefsTestCase):
         # a ref that exists nowhere is still reported missing
         self.assertFalse(rows["classic_era"]["exists"])
         self.assertIsNone(rows["classic_era"]["resolvedRef"])
+
+
+class StaleLocalBranchTestCase(unittest.TestCase):
+    """A local ``live`` that is one commit behind ``origin/live``."""
+
+    def setUp(self):
+        self.wow_root = _build_wow_ui_source()
+        self.addCleanup(shutil.rmtree, self.wow_root, ignore_errors=True)
+        _git(self.wow_root, "checkout", "-q", "-b", "ahead")
+        _write(self.wow_root, "version.txt", "1.2.0\n")
+        _git(self.wow_root, "add", "-A")
+        _git(self.wow_root, "commit", "-q", "-m", "origin: newer live")
+        _git(self.wow_root, "update-ref", "refs/remotes/origin/live", "refs/heads/ahead")
+        _git(self.wow_root, "checkout", "-q", "live")
+        _git(self.wow_root, "branch", "-D", "ahead")
+
+
+class TestStaleLocalBranch(StaleLocalBranchTestCase):
+    def test_find_reports_how_far_behind_the_local_branch_is(self):
+        cp = _run(
+            "find", "Bar", "--flavors", "retail", "--json", cwd=self.wow_root, wow_root=self.wow_root
+        )
+        retail = _helpers.json_out(cp)["flavors"][0]
+        self.assertEqual(retail["behind"], 1)
+        # a local branch is still the one read
+        self.assertEqual(retail["resolvedRef"], "live")
+
+    def test_events_report_it_too(self):
+        cp = _run(
+            "events", "FOO_UPDATED", "--flavors", "retail", "--json",
+            cwd=self.wow_root, wow_root=self.wow_root,
+        )
+        self.assertEqual(_helpers.json_out(cp)["flavors"][0]["behind"], 1)
+
+    def test_text_output_shows_the_staleness(self):
+        cp = _run("events", "FOO_UPDATED", "--flavors", "retail", cwd=self.wow_root, wow_root=self.wow_root)
+        self.assertIn("[1 behind origin]", cp.stdout)
+
+    def test_show_warns_on_stderr(self):
+        cp = _run(
+            "show", "FOO_UPDATED", "--flavor", "retail", "--json",
+            cwd=self.wow_root, wow_root=self.wow_root,
+        )
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertIn("1 commit(s) behind origin/live", cp.stderr)
+
+    def test_a_current_branch_reports_zero_and_prints_no_marker(self):
+        _git(self.wow_root, "merge", "-q", "--ff-only", "origin/live")
+        cp = _run("events", "FOO_UPDATED", "--flavors", "retail", cwd=self.wow_root, wow_root=self.wow_root)
+        self.assertNotIn("behind origin", cp.stdout)
+
+
+class TestFreshnessNotApplicable(RemoteOnlyRefsTestCase):
+    def test_an_origin_only_ref_has_no_behind_count(self):
+        cp = _run(
+            "find", "FOO_UPDATED", "--flavors", "mop_classic", "--json",
+            cwd=self.wow_root, wow_root=self.wow_root,
+        )
+        self.assertIsNone(_helpers.json_out(cp)["flavors"][0]["behind"])
+
+
+class TestBareNamespace(SyntheticRepoTestCase):
+    def test_a_namespace_is_found_through_its_declaring_entry(self):
+        cp = _run(
+            "find", "C_Baz", "--flavors", "retail,mop_classic", "--json",
+            cwd=self.wow_root, wow_root=self.wow_root,
+        )
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        by_flavor = {f["flavor"]: f for f in _helpers.json_out(cp)["flavors"]}
+        for name in ("retail", "mop_classic"):
+            self.assertTrue(by_flavor[name]["present"], name)
+            self.assertEqual(by_flavor[name]["namespace"], "C_Baz")
+            self.assertEqual(len(by_flavor[name]["docHits"]), 1)
+
+    def test_an_unknown_name_is_still_absent(self):
+        cp = _run(
+            "find", "C_Nope", "--flavors", "retail", "--json", cwd=self.wow_root, wow_root=self.wow_root
+        )
+        self.assertFalse(_helpers.json_out(cp)["flavors"][0]["present"])
+
+    def test_a_member_lookup_is_unchanged(self):
+        cp = _run(
+            "find", "C_Baz.Qux", "--flavors", "retail", "--json", cwd=self.wow_root, wow_root=self.wow_root
+        )
+        self.assertTrue(_helpers.json_out(cp)["flavors"][0]["present"])
+        cp = _run(
+            "find", "C_Baz.Missing", "--flavors", "retail", "--json", cwd=self.wow_root, wow_root=self.wow_root
+        )
+        self.assertFalse(_helpers.json_out(cp)["flavors"][0]["present"])
 
 
 class TestFind(SyntheticRepoTestCase):

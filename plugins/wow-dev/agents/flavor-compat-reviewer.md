@@ -19,7 +19,7 @@ effort: medium
    - an event name passed to `RegisterEvent`, `RegisterUnitEvent` or `RegisterBucketEvent` (ignore `RegisterMessage`);
    - a `C_Namespace.Function` call or a newly introduced global function call;
    - an `Enum.` member, `SetAtlas`, `CreateAtlasMarkup`, `|A:` or a texture path.
-5. Events: `wow_api.py events <NAME>`. Functions and enums: `wow_api.py find <Namespace.Name> --repo-flavors`; look up the member, since a bare namespace has no entry and reads absent everywhere. A symbol absent on a repo flavor is a candidate. For `forever`, also apply `## Forever gaps` in `${CLAUDE_PLUGIN_ROOT}/skills/wow-api/SKILL.md`.
+5. Events: `wow_api.py events <NAME>`. Functions and enums: `wow_api.py find <Namespace.Name> --repo-flavors`; a namespace can exist where a member does not, so look up the member. A symbol absent on a repo flavor is a candidate. For `forever`, also apply `## Forever gaps` in `${CLAUDE_PLUGIN_ROOT}/skills/wow-api/SKILL.md`.
 6. Per candidate, find the guard at the call site or in its adapter: a nil check of the namespace and function, an `IsValidEvent`/`HasAtlas`-style helper, `pcall`, or a flavor test that excludes every flavor lacking the symbol. A guard covering fewer flavors than the symbol lacks does not count. A registration inside `OnEnable` or `OnInitialize` that can throw must not sit before registrations that still need to run.
 7. Atlases and texture paths cannot be looked up here. An atlas used with no existence check is a finding naming the flavors with older clients; a missing atlas draws nothing.
 8. Sort findings by path then line; print.

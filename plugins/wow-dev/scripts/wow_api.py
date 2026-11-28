@@ -70,12 +70,29 @@ def resolve_ref(src: Path, ref: str) -> str | None:
     return None
 
 
+def behind_origin(src: Path, ref: str | None) -> int | None:
+    """Commits a local branch lacks compared with ``origin/<ref>``; None when not applicable.
+
+    Only a local branch that has an origin counterpart can be stale. A ref that is already
+    ``origin/...`` is as fresh as the last fetch.
+    """
+    if ref is None or ref.startswith("origin/") or not is_local_branch(src, ref):
+        return None
+    if not ref_exists(src, f"origin/{ref}"):
+        return None
+    return rev_list_count(src, f"{ref}..origin/{ref}")
+
+
 def ref_label(row: dict) -> str:
-    """The configured ref, plus the ref actually read when it had to fall back."""
+    """The configured ref, plus the ref actually read and how stale it is."""
+    label = row["ref"]
     resolved = row.get("resolvedRef")
     if resolved and resolved != row["ref"]:
-        return f"{row['ref']} (via {resolved})"
-    return row["ref"]
+        label += f" (via {resolved})"
+    behind = row.get("behind")
+    if behind:
+        label += f" [{behind} behind origin]"
+    return label
 
 
 def is_local_branch(src: Path, ref: str) -> bool:
@@ -349,6 +366,7 @@ def _find_one_flavor(
         "flavor": flavor["name"],
         "ref": configured,
         "resolvedRef": ref,
+        "behind": behind_origin(src, ref),
         "exists": exists,
         "present": False,
         "namespace": None,
@@ -377,6 +395,14 @@ def _find_one_flavor(
         kept_hits.append({"path": block["path"], "line": block["line"], "namespace": ns})
         if found_namespace is None:
             found_namespace = ns
+
+    if not kept_hits and namespace is None:
+        # A bare namespace (C_TooltipInfo) is not a documented Name; its members carry it.
+        ns_hits = git_grep(src, ref, f'Namespace = "{bare}"', [DOC_DIR], fixed=True)
+        for block in dedupe_hits_by_block(ns_hits, read_file):
+            kept_hits.append({"path": block["path"], "line": block["line"], "namespace": bare})
+        if kept_hits:
+            found_namespace = bare
 
     result["docHits"] = kept_hits
     result["present"] = len(kept_hits) > 0
@@ -490,6 +516,9 @@ def cmd_show(args: argparse.Namespace) -> int:
         }
         C.emit(obj, args.json, lambda _o: print(f"ref not found: {ref}", file=sys.stderr))
         return C.FAIL
+    behind = behind_origin(src, resolved)
+    if behind:
+        print(f"warning: {resolved} is {behind} commit(s) behind origin/{resolved}", file=sys.stderr)
     ref = resolved
 
     doc_hits = git_grep(src, ref, f'Name = "{bare}"', [DOC_DIR], fixed=True)
@@ -591,6 +620,7 @@ def cmd_events(args: argparse.Namespace) -> int:
                 "flavor": flavor["name"],
                 "ref": configured,
                 "resolvedRef": ref,
+                "behind": behind_origin(src, ref),
                 "exists": exists,
                 "events": events,
             }
