@@ -1,0 +1,456 @@
+"""Tests for deck.py: deploy, read back saved results and copy config between flavors.
+
+A local directory stands in for the device (DECK_LOCAL_ROOT), so no ssh or rsync runs.
+"""
+
+from __future__ import annotations
+
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+import _helpers
+import luatable
+
+ACCOUNT = "ACC"
+WOW = "World of Warcraft"
+
+SAVED = {
+    "AddonDB": {
+        "global": {
+            "frames": {1: {"sizing": {"rowHeight": 32}}},
+            "misc": {"showCounts": True},
+            "migrationVersion": 9,
+            "testResults": {
+                "Smoke Test": {"successes": 10, "failures": 0, "time": "t1", "addonVersion": "v1", "interface": 11509},
+                "Integration Test": {
+                    "successes": 5,
+                    "failures": 1,
+                    "failed": {1: "x: expected 1, got 2"},
+                    "notes": {1: "a note"},
+                },
+                "Debug Probe": {"notes": {1: "line"}},
+            },
+        }
+    }
+}
+
+
+def bug_db(*errors: dict) -> dict:
+    return {"BugGrabberDB": {"errors": {i + 1: e for i, e in enumerate(errors)}}}
+
+
+class DeckTestCase(unittest.TestCase):
+    def setUp(self):
+        self.repo = _helpers.make_temp_repo(
+            {
+                "Addon/Addon.toc": "## Interface: 11509\n## SavedVariables: AddonDB, Other\n## Version: v2\n",
+                "Addon/Core.lua": "return {}\n",
+                "Makefile": "help:\n\t@echo help\n",
+            },
+            commits=[{"message": "chore: init"}],
+        )
+        self.device = Path(tempfile.mkdtemp(prefix="deck-device-"))
+        self.addCleanup(shutil.rmtree, self.repo, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, self.device, ignore_errors=True)
+        self.processes = ""
+
+    # -- device helpers -------------------------------------------------
+    def install(self, folder: str, sv: dict | None = None, bugs: dict | None = None, addon: bool = True):
+        base = self.device / WOW / folder
+        (base / "Interface" / "AddOns").mkdir(parents=True, exist_ok=True)
+        (base / "WTF" / "Account" / ACCOUNT / "SavedVariables").mkdir(parents=True, exist_ok=True)
+        if addon:
+            d = base / "Interface" / "AddOns" / "Addon"
+            d.mkdir(exist_ok=True)
+            (d / "Addon.toc").write_text("## Version: v1\n", encoding="utf-8")
+        svdir = base / "WTF" / "Account" / ACCOUNT / "SavedVariables"
+        if sv is not None:
+            (svdir / "Addon.lua").write_text(luatable.dumps(sv), encoding="utf-8")
+        if bugs is not None:
+            (svdir / "!BugGrabber.lua").write_text(luatable.dumps(bugs), encoding="utf-8")
+        return base
+
+    def read_sv(self, folder: str) -> dict:
+        path = self.device / WOW / folder / "WTF" / "Account" / ACCOUNT / "SavedVariables" / "Addon.lua"
+        return luatable.loads(path.read_text(encoding="utf-8"))
+
+    def run_deck(self, *args: str, **extra_env: str):
+        env = {"DECK_LOCAL_ROOT": str(self.device), "DECK_FAKE_PROCESSES": self.processes}
+        env.update(extra_env)
+        return _helpers.run_script("deck.py", *args, cwd=self.repo, env=env)
+
+
+class TestFlavors(DeckTestCase):
+    def test_lists_every_flavor_with_its_folder(self):
+        cp = self.run_deck("flavors", "--json")
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        folders = {f["name"]: f["folder"] for f in _helpers.json_out(cp)["flavors"]}
+        self.assertEqual(
+            folders,
+            {
+                "forever": "_forever_",
+                "classic_era": "_classic_era_",
+                "tbc_anniversary": "_anniversary_",
+                "mop_classic": "_classic_",
+                "retail": "_retail_",
+            },
+        )
+
+
+class TestStatus(DeckTestCase):
+    def test_reports_installs_version_and_companions(self):
+        self.install("_retail_")
+        (self.device / WOW / "_retail_" / "Interface" / "AddOns" / "BugSack").mkdir()
+        cp = self.run_deck("status", "--json")
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        rows = {r["flavor"]: r for r in _helpers.json_out(cp)["flavors"]}
+        self.assertTrue(rows["retail"]["installed"])
+        self.assertEqual(rows["retail"]["addonVersion"], "v1")
+        self.assertEqual(rows["retail"]["companions"], ["BugSack"])
+        self.assertFalse(rows["classic_era"]["installed"])
+
+    def test_running_client_is_matched_to_its_own_folder_only(self):
+        self.install("_classic_")
+        self.install("_classic_era_")
+        self.processes = r"123 C:\Program Files (x86)\World of Warcraft\_classic_era_\WoWClassic.exe -launcherlogin"
+        rows = {r["flavor"]: r for r in _helpers.json_out(self.run_deck("status", "--json"))["flavors"]}
+        self.assertTrue(rows["classic_era"]["running"])
+        # "_classic_" is a prefix of "_classic_era_"; it must not read as running
+        self.assertFalse(rows["mop_classic"]["running"])
+
+    def test_addon_not_installed_in_a_flavor(self):
+        self.install("_retail_", addon=False)
+        rows = {r["flavor"]: r for r in _helpers.json_out(self.run_deck("status", "--json"))["flavors"]}
+        self.assertIsNone(rows["retail"]["addonVersion"])
+
+
+class TestResults(DeckTestCase):
+    def test_reads_suites_and_fails_when_one_has_failures(self):
+        self.install("_retail_", sv=SAVED)
+        cp = self.run_deck("results", "--flavor", "retail", "--json")
+        self.assertEqual(cp.returncode, 1, cp.stderr)
+        obj = _helpers.json_out(cp)
+        self.assertFalse(obj["ok"])
+        smoke = obj["suites"]["Smoke Test"]
+        self.assertEqual((smoke["successes"], smoke["failures"]), (10, 0))
+        integ = obj["suites"]["Integration Test"]
+        self.assertEqual(integ["failed"], ["x: expected 1, got 2"])
+        self.assertEqual(integ["notes"], ["a note"])
+
+    def test_passes_when_nothing_failed(self):
+        sv = {"AddonDB": {"global": {"testResults": {"Smoke Test": {"successes": 3, "failures": 0}}}}}
+        self.install("_retail_", sv=sv)
+        cp = self.run_deck("results", "--flavor", "retail", "--json")
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertTrue(_helpers.json_out(cp)["ok"])
+
+    def test_no_saved_variables_is_a_failure_with_a_hint(self):
+        self.install("_retail_")
+        cp = self.run_deck("results", "--flavor", "retail")
+        self.assertEqual(cp.returncode, 1)
+        self.assertIn("reload", cp.stderr)
+
+    def test_custom_path(self):
+        sv = {"AddonDB": {"profile": {"runs": {"Suite": {"successes": 1, "failures": 0}}}}}
+        self.install("_retail_", sv=sv)
+        cp = self.run_deck("results", "--flavor", "retail", "--path", "profile.runs", "--json")
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertIn("Suite", _helpers.json_out(cp)["suites"])
+
+    def test_unknown_flavor_is_a_usage_error(self):
+        cp = self.run_deck("results", "--flavor", "nope")
+        self.assertEqual(cp.returncode, 2)
+
+
+class TestBugs(DeckTestCase):
+    OLD = 1_700_000_000  # 2023
+    NEW = 1_800_000_000  # 2027
+
+    def bugs(self):
+        return bug_db(
+            {"message": "Addon: boom", "stack": "x", "time": self.OLD, "counter": 2},
+            {"message": "Other: unrelated", "stack": "y", "time": self.NEW, "counter": 1},
+            {"message": "plain", "stack": "Interface/AddOns/Addon/Core.lua:1", "time": self.NEW, "counter": 3},
+        )
+
+    def test_filters_to_errors_naming_the_addon(self):
+        self.install("_retail_", bugs=self.bugs())
+        obj = _helpers.json_out(self.run_deck("bugs", "--flavor", "retail", "--json"))
+        self.assertEqual(obj["total"], 3)
+        self.assertEqual(len(obj["matching"]), 2)
+
+    def test_exit_code_reflects_matches(self):
+        self.install("_retail_", bugs=self.bugs())
+        self.assertEqual(self.run_deck("bugs", "--flavor", "retail").returncode, 1)
+        self.assertEqual(self.run_deck("bugs", "--flavor", "retail", "--match", "nothing-here").returncode, 0)
+
+    def test_since_drops_older_errors(self):
+        self.install("_retail_", bugs=self.bugs())
+        obj = _helpers.json_out(self.run_deck("bugs", "--flavor", "retail", "--since", "2025-01-01", "--json"))
+        self.assertEqual(len(obj["matching"]), 1)
+        self.assertEqual(obj["matching"][0]["count"], 3)
+
+    def test_bad_since_is_a_usage_error(self):
+        self.install("_retail_", bugs=self.bugs())
+        self.assertEqual(self.run_deck("bugs", "--flavor", "retail", "--since", "yesterday-ish").returncode, 2)
+
+    def test_missing_buggrabber_is_a_failure(self):
+        self.install("_retail_")
+        self.assertEqual(self.run_deck("bugs", "--flavor", "retail").returncode, 1)
+
+
+class TestMatrix(DeckTestCase):
+    def test_clean_when_every_installed_flavor_passes(self):
+        sv = {"AddonDB": {"global": {"testResults": {"Smoke Test": {"successes": 3, "failures": 0}}}}}
+        self.install("_retail_", sv=sv, bugs=bug_db())
+        self.install("_classic_era_", sv=sv, bugs=bug_db())
+        cp = self.run_deck("matrix", "--json")
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        obj = _helpers.json_out(cp)
+        self.assertTrue(obj["ok"])
+        self.assertEqual({r["flavor"] for r in obj["flavors"]}, {"retail", "classic_era"})
+
+    def test_needs_attention_on_a_failing_suite(self):
+        self.install("_retail_", sv=SAVED, bugs=bug_db())
+        cp = self.run_deck("matrix", "--json")
+        self.assertEqual(cp.returncode, 1)
+        self.assertFalse(_helpers.json_out(cp)["ok"])
+
+    def test_old_errors_do_not_count_with_since(self):
+        sv = {"AddonDB": {"global": {"testResults": {"Smoke Test": {"successes": 3, "failures": 0}}}}}
+        bugs = bug_db({"message": "Addon: old", "stack": "", "time": 1_700_000_000, "counter": 1})
+        self.install("_retail_", sv=sv, bugs=bugs)
+        self.assertEqual(self.run_deck("matrix").returncode, 1)
+        self.assertEqual(self.run_deck("matrix", "--since", "2025-01-01").returncode, 0)
+
+    def test_flavor_with_no_saved_results_needs_attention(self):
+        self.install("_retail_", bugs=bug_db())
+        cp = self.run_deck("matrix", "--json")
+        self.assertEqual(cp.returncode, 1)
+        self.assertFalse(_helpers.json_out(cp)["flavors"][0]["saved"])
+
+
+class TestCompanions(DeckTestCase):
+    def test_copies_the_companion_addons_into_other_flavors(self):
+        src = self.install("_retail_")
+        for name in ("!BugGrabber", "BugSack"):
+            (src / "Interface" / "AddOns" / name).mkdir()
+            (src / "Interface" / "AddOns" / name / "f.lua").write_text(name, encoding="utf-8")
+        dst = self.install("_classic_era_")
+        cp = self.run_deck("companions", "--from", "retail", "--to", "classic_era", "--json")
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertEqual((dst / "Interface" / "AddOns" / "BugSack" / "f.lua").read_text(encoding="utf-8"), "BugSack")
+        self.assertTrue((dst / "Interface" / "AddOns" / "!BugGrabber").is_dir())
+
+    def test_missing_source_addon_is_a_failure(self):
+        self.install("_retail_")
+        self.install("_classic_era_")
+        self.assertEqual(self.run_deck("companions", "--from", "retail", "--to", "classic_era").returncode, 1)
+
+
+class TestDiffConfig(DeckTestCase):
+    def test_lists_only_the_values_that_differ(self):
+        a = {"AddonDB": {"global": {"frames": {1: {"sizing": {"rowHeight": 32, "maxRows": 8}}}, "misc": {"x": 1}}}}
+        b = {"AddonDB": {"global": {"frames": {1: {"sizing": {"rowHeight": 40}}}, "misc": {"x": 1}, "extra": 5}}}
+        self.install("_forever_", sv=a)
+        self.install("_retail_", sv=b)
+        obj = _helpers.json_out(self.run_deck("diff-config", "--from", "forever", "--to", "retail", "--json"))
+        rows = {r["path"]: (r["from"], r["to"]) for r in obj["differences"]}
+        self.assertEqual(
+            rows,
+            {
+                "global.frames.1.sizing.rowHeight": (32, 40),
+                "global.frames.1.sizing.maxRows": (8, None),
+                "global.extra": (None, 5),
+            },
+        )
+
+    def test_skips_test_results_by_default_and_honours_keys(self):
+        a = {"AddonDB": {"global": {"testResults": {"S": {"successes": 1}}, "misc": {"x": 1}}}}
+        b = {"AddonDB": {"global": {"testResults": {"S": {"successes": 2}}, "misc": {"x": 2}}}}
+        self.install("_forever_", sv=a)
+        self.install("_retail_", sv=b)
+        every = _helpers.json_out(self.run_deck("diff-config", "--from", "forever", "--to", "retail", "--json"))
+        self.assertEqual([r["path"] for r in every["differences"]], ["global.misc.x"])
+        only = _helpers.json_out(
+            self.run_deck("diff-config", "--from", "forever", "--to", "retail", "--keys", "global.misc", "--json")
+        )
+        self.assertEqual(only["total"], 1)
+
+    def test_limit_truncates_but_reports_the_total(self):
+        a = {"AddonDB": {"global": {"m": {i: i for i in range(1, 6)}}}}
+        b = {"AddonDB": {"global": {"m": {i: i + 1 for i in range(1, 6)}}}}
+        self.install("_forever_", sv=a)
+        self.install("_retail_", sv=b)
+        obj = _helpers.json_out(
+            self.run_deck("diff-config", "--from", "forever", "--to", "retail", "--limit", "2", "--json")
+        )
+        self.assertEqual((obj["total"], len(obj["differences"])), (5, 2))
+
+    def test_missing_saved_variables_is_a_failure(self):
+        self.install("_forever_", sv=SAVED)
+        self.install("_retail_")
+        self.assertEqual(self.run_deck("diff-config", "--from", "forever", "--to", "retail").returncode, 1)
+
+
+class TestSyncConfig(DeckTestCase):
+    def sync(self, *extra: str):
+        return self.run_deck(
+            "sync-config", "--from", "forever", "--to", "retail", "--keys", "global.frames,global.misc", "--json", *extra
+        )
+
+    def test_copies_keys_and_keeps_the_rest_of_the_target(self):
+        self.install("_forever_", sv=SAVED)
+        self.install("_retail_", sv={"AddonDB": {"global": {"frames": {1: {"old": True}}, "keep": "me"}, "char": {"c": 1}}})
+        cp = self.sync()
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        after = self.read_sv("_retail_")["AddonDB"]
+        self.assertEqual(after["global"]["frames"], SAVED["AddonDB"]["global"]["frames"])
+        self.assertEqual(after["global"]["misc"], {"showCounts": True})
+        self.assertEqual(after["global"]["keep"], "me")
+        self.assertEqual(after["char"], {"c": 1})
+        self.assertNotIn("testResults", after["global"])
+
+    def test_backs_up_the_existing_file(self):
+        self.install("_forever_", sv=SAVED)
+        self.install("_retail_", sv={"AddonDB": {"global": {"keep": "me"}}})
+        result = _helpers.json_out(self.sync())["results"][0]
+        backup = self.device / result["backup"]
+        self.assertTrue(backup.is_file())
+        self.assertEqual(luatable.loads(backup.read_text(encoding="utf-8"))["AddonDB"]["global"], {"keep": "me"})
+
+    def test_refuses_while_the_target_client_is_running(self):
+        self.install("_forever_", sv=SAVED)
+        self.install("_retail_", sv={"AddonDB": {"global": {"keep": "me"}}})
+        self.processes = r"9 C:\Program Files (x86)\World of Warcraft\_retail_\Wow.exe"
+        result = _helpers.json_out(self.sync())["results"][0]
+        self.assertIn("client running", result["status"])
+        self.assertEqual(self.read_sv("_retail_")["AddonDB"]["global"], {"keep": "me"})
+
+    def test_force_writes_anyway(self):
+        self.install("_forever_", sv=SAVED)
+        self.install("_retail_", sv={"AddonDB": {"global": {"keep": "me"}}})
+        self.processes = r"9 C:\Program Files (x86)\World of Warcraft\_retail_\Wow.exe"
+        result = _helpers.json_out(self.sync("--force"))["results"][0]
+        self.assertEqual(result["status"], "written")
+
+    def test_dry_run_writes_nothing(self):
+        self.install("_forever_", sv=SAVED)
+        self.install("_retail_", sv={"AddonDB": {"global": {"keep": "me"}}})
+        result = _helpers.json_out(self.sync("--dry-run"))["results"][0]
+        self.assertEqual(result["status"], "dry run")
+        self.assertEqual(self.read_sv("_retail_")["AddonDB"]["global"], {"keep": "me"})
+
+    def test_creates_the_file_for_a_fresh_install_and_seeds_missing_keys(self):
+        self.install("_forever_", sv=SAVED)
+        self.install("_retail_")
+        cp = self.run_deck(
+            "sync-config", "--from", "forever", "--to", "retail", "--keys", "global.frames",
+            "--seed-keys", "global.migrationVersion", "--json",
+        )
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        after = self.read_sv("_retail_")["AddonDB"]["global"]
+        self.assertEqual(after["migrationVersion"], 9)
+        self.assertIn(1, after["frames"])
+
+    def test_seed_keys_do_not_overwrite_existing_values(self):
+        self.install("_forever_", sv=SAVED)
+        self.install("_retail_", sv={"AddonDB": {"global": {"migrationVersion": 3}}})
+        self.run_deck(
+            "sync-config", "--from", "forever", "--to", "retail", "--keys", "global.frames",
+            "--seed-keys", "global.migrationVersion",
+        )
+        self.assertEqual(self.read_sv("_retail_")["AddonDB"]["global"]["migrationVersion"], 3)
+
+    def test_reports_keys_missing_in_the_source(self):
+        self.install("_forever_", sv=SAVED)
+        self.install("_retail_")
+        result = _helpers.json_out(
+            self.run_deck(
+                "sync-config", "--from", "forever", "--to", "retail", "--keys", "global.frames,global.nope", "--json"
+            )
+        )["results"][0]
+        self.assertEqual(result["missing"], ["global.nope"])
+
+    def test_skips_a_flavor_that_is_not_installed(self):
+        self.install("_forever_", sv=SAVED)
+        result = _helpers.json_out(self.sync())["results"][0]
+        self.assertIn("not installed", result["status"])
+
+    def test_keys_are_required(self):
+        self.install("_forever_", sv=SAVED)
+        cp = self.run_deck("sync-config", "--from", "forever", "--to", "retail", "--keys", " ")
+        self.assertEqual(cp.returncode, 2)
+
+
+class TestDeploy(DeckTestCase):
+    def build(self):
+        out = self.repo / ".release" / "Addon"
+        out.mkdir(parents=True)
+        (out / "Addon.toc").write_text("## Version: v9\n", encoding="utf-8")
+        (out / "Core.lua").write_text("new", encoding="utf-8")
+
+    def test_syncs_the_built_addon_into_installed_flavors(self):
+        self.build()
+        self.install("_retail_")
+        stale = self.device / WOW / "_retail_" / "Interface" / "AddOns" / "Addon" / "stale.lua"
+        stale.write_text("old", encoding="utf-8")
+        cp = self.run_deck("deploy", "--no-build", "--json")
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        results = {r["flavor"]: r["status"] for r in _helpers.json_out(cp)["results"]}
+        self.assertEqual(results["retail"], "synced")
+        self.assertEqual(results["classic_era"], "skipped: not installed")
+        addon = self.device / WOW / "_retail_" / "Interface" / "AddOns" / "Addon"
+        self.assertEqual((addon / "Core.lua").read_text(encoding="utf-8"), "new")
+        self.assertFalse((addon / "stale.lua").exists())
+
+    def test_dry_run_changes_nothing_and_reports_a_running_client(self):
+        self.build()
+        self.install("_retail_")
+        self.processes = r"9 C:\Program Files (x86)\World of Warcraft\_retail_\Wow.exe"
+        cp = self.run_deck("deploy", "--no-build", "--dry-run", "--flavors", "retail", "--json")
+        result = _helpers.json_out(cp)["results"][0]
+        self.assertEqual(result["status"], "dry run")
+        self.assertTrue(result["running"])
+        toc = self.device / WOW / "_retail_" / "Interface" / "AddOns" / "Addon" / "Addon.toc"
+        self.assertEqual(toc.read_text(encoding="utf-8"), "## Version: v1\n")
+
+    def test_missing_build_output_is_a_failure(self):
+        self.install("_retail_")
+        cp = self.run_deck("deploy", "--no-build")
+        self.assertEqual(cp.returncode, 1)
+        self.assertIn("build output not found", cp.stderr)
+
+    def test_a_failing_build_stops_the_deploy(self):
+        self.install("_retail_")
+        cp = self.run_deck("deploy")  # the fixture Makefile has no "dev" target
+        self.assertEqual(cp.returncode, 1)
+        self.assertIn("build failed", cp.stderr)
+
+
+class TestSettings(DeckTestCase):
+    def test_no_host_and_no_local_root_is_a_usage_error(self):
+        cp = _helpers.run_script("deck.py", "status", cwd=self.repo, env={})
+        self.assertEqual(cp.returncode, 2)
+        self.assertIn("DECK_HOST", cp.stderr)
+
+    def test_env_file_supplies_settings(self):
+        (self.repo / ".env").write_text(f"# comment\nDECK_LOCAL_ROOT='{self.device}'\n", encoding="utf-8")
+        self.install("_retail_")
+        cp = _helpers.run_script("deck.py", "status", "--json", cwd=self.repo, env={})
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+
+    def test_several_accounts_need_deck_account(self):
+        self.install("_retail_", sv=SAVED)
+        (self.device / WOW / "_retail_" / "WTF" / "Account" / "OTHER").mkdir()
+        cp = self.run_deck("results", "--flavor", "retail")
+        self.assertEqual(cp.returncode, 2)
+        self.assertIn("DECK_ACCOUNT", cp.stderr)
+        ok = self.run_deck("results", "--flavor", "retail", DECK_ACCOUNT=ACCOUNT)
+        self.assertEqual(ok.returncode, 1)  # the saved Integration Test has a failure
+
+
+if __name__ == "__main__":
+    unittest.main()

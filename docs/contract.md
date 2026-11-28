@@ -33,4 +33,17 @@ Consumers: **S** = plugin scripts, **M** = model via skills/agents.
            {"name":"untracked","cmd":"make check_untracked_files"},{"name":"trunk","cmd":"./trunk check --no-fix"}],
  "guardPaths":["RPGLootFeed/"],"localeVersionStyle":"","overrides":{}}
 ```
-Flavor table (owned by `_common.py`, single source): interface `16xxx`→`forever`/`origin/forever`/`wow_classic_beta` (provisional product; checked before `1xxxx`); `1xxxx`→`classic_era`/`classic_era`/`wow_classic_era`; `2xxxx`→`tbc_anniversary`/`origin/classic_anniversary`/`wow_anniversary`; `5xxxx`→`mop_classic`/`classic`/`wow_classic`; `11xxxx|12xxxx`→`retail`/`live`/`wow`; other bands → `name:"unknown-<n>"`, `ref:null`. Check order when detected: `test` → `all_checks` (else `i18n_check`) → `toc_check` → `check_untracked_files` → `./trunk check --no-fix`; go-tool: `make test` → `./trunk check --no-fix`.
+Flavor table (owned by `_common.py`, single source): interface `16xxx`→`forever`/`origin/forever`/`wow_classic_beta` (provisional product; checked before `1xxxx`); `1xxxx`→`classic_era`/`classic_era`/`wow_classic_era`; `2xxxx`→`tbc_anniversary`/`origin/classic_anniversary`/`wow_anniversary`; `5xxxx`→`mop_classic`/`classic`/`wow_classic`; `11xxxx|12xxxx`→`retail`/`live`/`wow`; other bands → `name:"unknown-<n>"`, `ref:null`. Each entry also carries `folder`, the game install directory under the WoW root (`_forever_`, `_classic_era_`, `_anniversary_`, `_classic_`, `_retail_`), used by `deck.py`. Check order when detected: `test` → `all_checks` (else `i18n_check`) → `toc_check` → `check_untracked_files` → `./trunk check --no-fix`; go-tool: `make test` → `./trunk check --no-fix`.
+
+## Device contract (`deck.py`)
+
+Settings come from `<repo>/.env` and the environment: `DECK_HOST` (ssh target, required), `DECK_WOW_DIR` (game root relative to the remote home, default `World of Warcraft`), `DECK_ACCOUNT` (WTF account folder; detected when exactly one exists), `DECK_BUILD_TARGET` (make target that builds the addon, default `dev`). `DECK_LOCAL_ROOT` replaces ssh with a local directory and is for tests.
+
+Saved test results live at `<DB>.global.testResults[<suite>]`, where `<DB>` is the first `## SavedVariables:` name in the addon TOC:
+
+```
+{"successes": 12, "failures": 0, "failed": ["name: expected X, got Y"], "notes": ["diagnostic line"],
+ "time": "2026-11-28 09:40:30", "addonVersion": "v1.2.3", "interface": 11509}
+```
+
+A suite that only records notes omits `successes` and `failures`. `deck.py results` exits 1 when any suite has `failures > 0`; `deck.py bugs` exits 1 when BugGrabber saved an error naming the addon; `deck.py matrix` combines both over every installed flavor.
