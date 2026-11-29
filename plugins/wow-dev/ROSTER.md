@@ -9,7 +9,8 @@ Skills cite this file by path; never inline it. `<AddonDir>` and `<SpecDir>` com
 ## Implementers
 | Owner | Owns | Self-check | Boundary reviewer |
 |---|---|---|---|
-| `wow-dev:lua-feature-builder` | `<AddonDir>/**/*.lua`, `*.xml`, `*.toc` | `make toc_check`; `make test` | `wow-dev:lua-convention-reviewer` |
+| `wow-dev:lua-feature-builder` | `<AddonDir>/**/*.lua`, `*.xml`, `*.toc`, except `<AddonDir>/GameTesting/` | `make toc_check`; `make test` | `wow-dev:lua-convention-reviewer` |
+| `wow-dev:ingame-test-author` | `<AddonDir>/GameTesting/**` | `make toc_check`; `make test` | `wow-dev:lua-convention-reviewer` |
 | `wow-dev:spec-author` | `<SpecDir>/**` | `make test-file FILE=<spec>` | `wow-dev:lua-convention-reviewer` |
 
 One owner per file; ownership never overlaps.
