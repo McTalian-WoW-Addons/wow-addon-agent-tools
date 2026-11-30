@@ -80,7 +80,7 @@ If the result is not none, the workflow bumps `version` in `plugins/wow-dev/.cla
 Rules for contributors:
 
 - Squash-merge only; the PR title is the commit subject and the release note, so it must be a conventional commit.
-- Do not edit `version` by hand. The `Release guard` PR check fails when it differs from the computed bump, when the title is not a conventional commit, or when `release.yml` is missing.
+- Do not edit `version` by hand (`main` is protected: PRs only, `test` and `guard` must pass; the release bot pushes through a ruleset bypass). The `Release guard` PR check fails when it differs from the computed bump, when the title is not a conventional commit, or when `release.yml` is missing.
 - Use `feat`/`fix`/`perf` for any change consumers should receive. A `chore:` or `docs:` that touches `plugins/wow-dev/` releases nothing (the guard warns).
 - Preview locally: `python3 .github/scripts/release.py plan`.
 
