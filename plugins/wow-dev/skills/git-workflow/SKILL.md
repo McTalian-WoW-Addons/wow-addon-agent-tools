@@ -88,6 +88,37 @@ uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" create --title "<title
 - Write bodies with `--body-file`; never inline `--body`.
 - Never `gh pr comment --edit-last`.
 
+## Resolve the locale placeholder
+
+Only when the diff adds keys under `--#region next` in `enUS.lua`. Needs the PR and its
+`release:*` label first; `next` must never merge.
+
+> **UNRELEASED DEPENDENCY: `wbt locale resolve`.** If the installed `wbt` lacks it, stop
+> after step 1 and tell the user `next` is still pending.
+
+1. Read the label:
+
+```bash
+uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" labels <pr-number>
+```
+
+2. `release` is `minor`, `patch` or `major` → resolve (the next version is the latest tag plus that bump):
+
+```bash
+wbt locale resolve --bump <release>
+```
+
+3. `release` is `none` or empty → no version exists to name; do not guess. Report that new
+   keys need a publishing type (retype the PR) or the keys must wait.
+4. Confirm no `next` remains, then commit and push:
+
+```bash
+git diff --stat && git commit -am "locale: resolve next region to pending version" && git push
+```
+
+CI (wow-addon-trunk-configs) fails a leftover `next`, a new key outside the top region, and
+a changed value that has translations. The commit message ends with the trailer above.
+
 ## Before merging
 
 ```bash
