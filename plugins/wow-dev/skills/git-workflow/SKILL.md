@@ -113,11 +113,23 @@ wbt locale resolve --bump <release>
 4. Confirm no `next` remains, then commit and push:
 
 ```bash
-git diff --stat && git commit -am "locale: resolve next region to pending version" && git push
+git add <localeDir> && git diff --cached --stat
 ```
 
-CI (wow-addon-trunk-configs) fails a leftover `next`, a new key outside the top region, and
-a changed value that has translations. The commit message ends with the trailer above.
+   `<localeDir>` is the profile's `localeDir` only; never `commit -a`. Commit with a
+   `chore:` subject (a `locale:` subject would become a release note), ending with the
+   trailer above:
+
+```
+chore: resolve the locale next region to <version>
+```
+
+   Then `git push`.
+
+The pre-push hook (wow-addon-trunk-configs) only warns on a leftover `next`. The PR CI check
+(wow-build-tools reusable pr-checks) fails it, plus a new key outside the top region and a
+changed value that has translations; that CI job is pending, so until it ships nothing
+blocks a merge with `next` left in.
 
 ## Before merging
 

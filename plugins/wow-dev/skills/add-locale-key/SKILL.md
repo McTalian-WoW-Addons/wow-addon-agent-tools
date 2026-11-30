@@ -37,8 +37,8 @@ uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/i18n.py" translations --key "
 | 0 | no other locale translates it | edit the value in place |
 | 1 | stdout lists locales with an uncommented line | do NOT edit; add a new key with `add`, point the code at it, leave the old key |
 
-Editing a translated value leaves translators' text describing the old English. CI fails
-changed values that have translations.
+Editing a translated value leaves translators' text describing the old English. The PR CI check
+(pending in wow-build-tools) fails changed values that have translations.
 
 ## In code
 
