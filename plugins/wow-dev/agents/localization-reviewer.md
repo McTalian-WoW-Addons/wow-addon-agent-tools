@@ -22,7 +22,7 @@ effort: low
    - a `--#region` with a version number added or renamed by the diff, instead of `next`, is misplaced.
    - for each key whose value line changed (same key, new text), run `i18n.py translations --key "<Key>"`; exit 1 means translators' text now describes old English.
    - no existing key is renamed or reused with new text.
-7. A `next` region still present is expected before the PR's `release:*` label exists; do not flag it. If the PR is labeled and ready to merge, flag it ⛔ (`wbt locale resolve` not run; command is unreleased, see git-workflow).
+7. A `next` region still present is expected before the PR's `release:*` label exists; do not flag it. If the PR is labeled and ready to merge, flag it ⛔ (`wbt locale resolve` not run; needs wbt v1.9.0 or newer, see git-workflow).
 8. Sort findings by path then line; print.
 
 ## Output

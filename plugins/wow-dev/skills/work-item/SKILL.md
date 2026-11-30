@@ -132,7 +132,7 @@ uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" labels <pr-number>
 ```
 
 If the diff added keys under `--#region next`, run `/wow-dev:git-workflow` §Resolve the
-locale placeholder now (needs the unreleased `wbt locale resolve`).
+locale placeholder now (needs `wbt` v1.9.0 or newer for `wbt locale resolve`).
 
 ## 10. Stop
 

@@ -1,6 +1,6 @@
 {
   "name": "wow-dev",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "WoW addon dev loop: capability-detected checks, commit typing and PR labels, WoW API lookup across flavors, locale keys, roster of Lua reviewers/implementers.",
   "author": {
     "name": "McTalian"
