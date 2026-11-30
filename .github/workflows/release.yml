@@ -1,0 +1,62 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - plugins/wow-dev/**
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Bump, tag and release wow-dev
+    # A bump commit pushed with GITHUB_TOKEN does not start another run; the
+    # subject check also keeps a token swap from looping.
+    if: ${{ !startsWith(github.event.head_commit.message, 'chore(release):') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Plan
+        id: plan
+        run: |
+          python3 .github/scripts/release.py plan > plan.json
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          p = json.load(open("plan.json"))
+          print(f"type={p['releaseType']}")
+          print(f"version={p['nextVersion']}")
+          print(f"tag={p['tag']}")
+          open("notes.md", "w").write(p["notes"])
+          PY
+          cat plan.json
+
+      - name: Bump, tag and push
+        if: steps.plan.outputs.type != 'none'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            echo "$TAG already exists; nothing to do"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ "$(python3 .github/scripts/release.py apply --version "$VERSION")" = changed ]; then
+            git add plugins/wow-dev/.claude-plugin/plugin.json
+            git commit -m "chore(release): wow-dev $VERSION [skip ci]"
+          fi
+          git tag -a "$TAG" -m "wow-dev $VERSION"
+          git push origin HEAD:main "$TAG"
+          gh release create "$TAG" --title "wow-dev $VERSION" --notes-file notes.md --verify-tag
