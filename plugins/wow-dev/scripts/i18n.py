@@ -20,7 +20,7 @@ import _common as C
 _REGION_RE = re.compile(r"^\s*--#region\s+(.*\S)\s*$")
 _ENDREGION_RE = re.compile(r"^\s*--#endregion\s*$")
 _KEY_LINE_RE = re.compile(r'^\s*L\[\s*"(?:[^"\\]|\\.)*"\s*\]\s*=')
-_TAG_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)")
+PLACEHOLDER = "next"
 
 
 def _to_posix(root: Path, path: Path) -> str:
@@ -69,39 +69,13 @@ def _key_exists(text: str, key: str) -> bool:
     return f'L["{key}"]' in text
 
 
-def _bump_minor(tag: str) -> str | None:
-    m = _TAG_RE.match(tag)
-    if not m:
-        return None
-    major, minor, _patch = (int(g) for g in m.groups())
-    return f"{major}.{minor + 1}.0"
+def _target_version(args) -> str:
+    """New keys go in the placeholder region unless a version is forced.
 
-
-def _target_version(args, root: Path, profile: dict, top_version: str | None) -> str:
-    if args.version:
-        return args.version
-
-    proc = C.run(["git", "describe", "--tags", "--abbrev=0"], cwd=root)
-    if proc.returncode != 0 or not proc.stdout.strip():
-        if top_version is None:
-            C.die("cannot determine version: no tags and no existing region", C.USAGE)
-        return top_version
-
-    tag = proc.stdout.strip()
-    bumped = _bump_minor(tag)
-    if bumped is None:
-        if top_version is None:
-            C.die(f"cannot parse tag as semver: {tag}", C.USAGE)
-        return top_version
-
-    style = profile.get("localeVersionStyle") or ""
-    if style:
-        prefix = style
-    elif top_version is not None:
-        prefix = "v" if top_version.startswith("v") else ""
-    else:
-        prefix = ""
-    return f"{prefix}{bumped}"
+    ``next`` is rewritten to the real version by ``wbt locale resolve`` once the
+    PR and its ``release:*`` label exist (see skills/git-workflow).
+    """
+    return args.version or PLACEHOLDER
 
 
 def cmd_add(args, root: Path) -> int:
@@ -117,7 +91,7 @@ def cmd_add(args, root: Path) -> int:
     regions = _parse_regions(lines)
     top_version = regions[0]["version"] if regions else None
 
-    target_version = _target_version(args, root, profile, top_version)
+    target_version = _target_version(args)
     escaped_text = _escape_lua_string(args.text)
     key_line = f'L["{args.key}"] = "{escaped_text}"'
 
@@ -197,6 +171,33 @@ def cmd_regions(args, root: Path) -> int:
     return C.OK
 
 
+def _translated_locales(locale_dir: Path, key: str) -> list[str]:
+    """Locales (other than enUS) with an uncommented ``L["key"] =`` line."""
+    needle = re.compile(r'^\s*L\[\s*"' + re.escape(_escape_lua_string(key)) + r'"\s*\]\s*=')
+    found = []
+    for path in sorted(locale_dir.glob("*.lua")):
+        if path.stem in ("enUS", "main"):
+            continue
+        lines = path.read_text(encoding="utf-8").splitlines()
+        if any(needle.match(line) for line in lines):
+            found.append(path.stem)
+    return found
+
+
+def cmd_translations(args, root: Path) -> int:
+    profile = C.load_profile(root)
+    path = _locale_file(root, profile)
+    locales = _translated_locales(path.parent, args.key)
+    result = {"key": args.key, "translated": locales, "locales": len(locales)}
+
+    def _text(obj: dict) -> None:
+        print(", ".join(obj["translated"]) if obj["translated"] else "none")
+
+    C.emit(result, args.json, _text)
+    # Exit 1 when translations exist so a caller can branch on it.
+    return C.FAIL if locales else C.OK
+
+
 def _add_common(p: argparse.ArgumentParser) -> None:
     # Text is always the default output mode, so the only switch that
     # matters is --json. ("add" also has its own --text argument for the
@@ -218,6 +219,10 @@ def main() -> int:
     p_add.add_argument("--version", default=None)
     _add_common(p_add)
 
+    p_tr = sub.add_parser("translations")
+    p_tr.add_argument("--key", required=True)
+    _add_common(p_tr)
+
     p_check = sub.add_parser("check")
     _add_common(p_check)
 
@@ -229,6 +234,8 @@ def main() -> int:
 
     if args.command == "add":
         return cmd_add(args, root)
+    if args.command == "translations":
+        return cmd_translations(args, root)
     if args.command == "check":
         return cmd_check(args, root)
     if args.command == "regions":

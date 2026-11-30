@@ -88,6 +88,49 @@ uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" create --title "<title
 - Write bodies with `--body-file`; never inline `--body`.
 - Never `gh pr comment --edit-last`.
 
+## Resolve the locale placeholder
+
+Only when the diff adds keys under `--#region next` in `enUS.lua`. Needs the PR and its
+`release:*` label first; `next` must never merge.
+
+> **UNRELEASED DEPENDENCY: `wbt locale resolve`.** If the installed `wbt` lacks it, stop
+> after step 1 and tell the user `next` is still pending.
+
+1. Read the label:
+
+```bash
+uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" labels <pr-number>
+```
+
+2. `release` is `minor`, `patch` or `major` → resolve (the next version is the latest tag plus that bump):
+
+```bash
+wbt locale resolve --bump <release>
+```
+
+3. `release` is `none` or empty → no version exists to name; do not guess. Report that new
+   keys need a publishing type (retype the PR) or the keys must wait.
+4. Confirm no `next` remains, then commit and push:
+
+```bash
+git add <localeDir> && git diff --cached --stat
+```
+
+   `<localeDir>` is the profile's `localeDir` only; never `commit -a`. Commit with a
+   `chore:` subject (a `locale:` subject would become a release note), ending with the
+   trailer above:
+
+```
+chore: resolve the locale next region to <version>
+```
+
+   Then `git push`.
+
+The pre-push hook (wow-addon-trunk-configs) only warns on a leftover `next`. The PR CI check
+(wow-build-tools reusable pr-checks) fails it, plus a new key outside the top region and a
+changed value that has translations; that CI job is pending, so until it ships nothing
+blocks a merge with `next` left in.
+
 ## Before merging
 
 ```bash

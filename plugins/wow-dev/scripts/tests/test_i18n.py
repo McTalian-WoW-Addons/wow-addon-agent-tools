@@ -83,153 +83,95 @@ class LocaleRepoMixin:
         return root
 
 
-class TestAddExistingTopRegion(LocaleRepoMixin, unittest.TestCase):
-    """No git tags -> falls back to the top region's own version, so the key
-    lands in the existing top region rather than creating a new one."""
+def _add(root: Path, key: str, text: str, *extra: str):
+    return _helpers.run_script(
+        "i18n.py", "add", "--root", str(root), "--key", key, "--text", text, *extra,
+        "--json", cwd=root,
+    )
 
-    def test_noprefix(self):
+
+def _lines(root: Path) -> list[str]:
+    return (root / "Addon" / "locale" / "enUS.lua").read_text(encoding="utf-8").splitlines()
+
+
+class TestAddNextRegion(LocaleRepoMixin, unittest.TestCase):
+    """New keys go in `--#region next`, created above the versioned regions."""
+
+    def test_creates_next_region_at_top_when_missing(self):
         root = self.make_repo(_locale_text("enUS_noprefix.lua"))
-        cp = _helpers.run_script(
-            "i18n.py",
-            "add",
-            "--root",
-            str(root),
-            "--key",
-            "NewKey",
-            "--text",
-            "New Text",
-            "--json",
-            cwd=root,
-        )
+        _tag(root, "1.25.0")  # tags are no longer consulted
+        cp = _add(root, "NewKey", "New Text")
         self.assertEqual(cp.returncode, 0, cp.stderr)
         out = _helpers.json_out(cp)
-        self.assertEqual(out["ok"], True)
-        self.assertEqual(out["key"], "NewKey")
+        self.assertEqual(out["version"], "next")
+        self.assertTrue(out["created_region"])
+        lines = _lines(root)
+        start = lines.index("--#region next")
+        end = lines.index("--#endregion", start)
+        self.assertEqual(lines[start + 1 : end], ['L["NewKey"] = "New Text"'])
+        self.assertLess(start, lines.index("--#region 1.2.0"))
+
+    def test_appends_to_existing_next_region(self):
+        root = self.make_repo(_locale_text("enUS_noprefix.lua"))
+        self.assertEqual(_add(root, "First", "One").returncode, 0)
+        cp = _add(root, "Second2", "Two")
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        out = _helpers.json_out(cp)
+        self.assertFalse(out["created_region"])
+        lines = _lines(root)
+        self.assertEqual(lines.count("--#region next"), 1)
+        start = lines.index("--#region next")
+        end = lines.index("--#endregion", start)
+        self.assertEqual(lines[start + 1 : end], ['L["First"] = "One"', 'L["Second2"] = "Two"'])
+
+    def test_mixed_prefix_style_is_ignored(self):
+        root = self.make_repo(
+            _locale_text("enUS_vprefix.lua"), repo_json={"localeVersionStyle": "v"}
+        )
+        out = _helpers.json_out(_add(root, "K", "V"))
+        self.assertEqual(out["version"], "next")
+
+    def test_explicit_version_still_targets_that_region(self):
+        root = self.make_repo(_locale_text("enUS_noprefix.lua"))
+        cp = _add(root, "Fresh", "Fresh Text", "--version", "1.2.0")
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        out = _helpers.json_out(cp)
         self.assertEqual(out["version"], "1.2.0")
         self.assertFalse(out["created_region"])
-        self.assertEqual(out["file"], "Addon/locale/enUS.lua")
-
-        text = (root / "Addon" / "locale" / "enUS.lua").read_text(encoding="utf-8")
-        lines = text.splitlines()
-        # New key sits as the last line inside the top region, before its
-        # --#endregion, after the pre-existing keys.
-        top_start = lines.index("--#region 1.2.0")
-        top_end = lines.index("--#endregion", top_start)
-        self.assertEqual(lines[top_end - 1], 'L["NewKey"] = "New Text"')
-        self.assertIn('L["Newest"] = "Newest"', lines[top_start:top_end])
-        self.assertIn('L["Second"] = "Second"', lines[top_start:top_end])
-        # Only one region still starts with "1.2.0" (no new region created).
-        self.assertEqual(lines.count("--#region 1.2.0"), 1)
-
-    def test_vprefix(self):
-        root = self.make_repo(_locale_text("enUS_vprefix.lua"))
-        cp = _helpers.run_script(
-            "i18n.py",
-            "add",
-            "--root",
-            str(root),
-            "--key",
-            "NewKey",
-            "--text",
-            "New Text",
-            "--json",
-            cwd=root,
-        )
-        self.assertEqual(cp.returncode, 0, cp.stderr)
-        out = _helpers.json_out(cp)
-        self.assertEqual(out["version"], "v1.2.0")
-        self.assertFalse(out["created_region"])
-
-        text = (root / "Addon" / "locale" / "enUS.lua").read_text(encoding="utf-8")
-        lines = text.splitlines()
-        top_start = lines.index("--#region v1.2.0")
-        top_end = lines.index("--#endregion", top_start)
-        self.assertEqual(lines[top_end - 1], 'L["NewKey"] = "New Text"')
-        self.assertEqual(lines.count("--#region v1.2.0"), 1)
+        self.assertNotIn("--#region next", _lines(root))
 
 
-class TestAddCreatesNewRegion(LocaleRepoMixin, unittest.TestCase):
-    def test_explicit_version_creates_region_at_top(self):
+class TestTranslations(LocaleRepoMixin, unittest.TestCase):
+    def _repo(self) -> Path:
         root = self.make_repo(_locale_text("enUS_noprefix.lua"))
-        cp = _helpers.run_script(
-            "i18n.py",
-            "add",
-            "--root",
-            str(root),
-            "--key",
-            "Fresh",
-            "--text",
-            "Fresh Text",
-            "--version",
-            "2.0.0",
-            "--json",
-            cwd=root,
+        loc = root / "Addon" / "locale"
+        (loc / "deDE.lua").write_text(
+            '--#region 1.2.0\nL["Newest"] = "Neueste"\n-- L["Second"] = "Second"\n--#endregion\n',
+            encoding="utf-8",
         )
-        self.assertEqual(cp.returncode, 0, cp.stderr)
-        out = _helpers.json_out(cp)
-        self.assertEqual(out["version"], "2.0.0")
-        self.assertTrue(out["created_region"])
-
-        text = (root / "Addon" / "locale" / "enUS.lua").read_text(encoding="utf-8")
-        lines = text.splitlines()
-        # New region sits directly above the previously-first region.
-        new_start = lines.index("--#region 2.0.0")
-        new_end = lines.index("--#endregion", new_start)
-        self.assertEqual(lines[new_start + 1 : new_end], ['L["Fresh"] = "Fresh Text"'])
-        old_start = lines.index("--#region 1.2.0")
-        self.assertGreater(old_start, new_end)
-        # Old region's own keys are untouched.
-        old_end = lines.index("--#endregion", old_start)
-        self.assertIn('L["Newest"] = "Newest"', lines[old_start:old_end])
-        self.assertIn('L["Second"] = "Second"', lines[old_start:old_end])
-
-    def test_profile_style_overrides_mirrored_prefix(self):
-        # Top region has no "v" prefix, but localeVersionStyle="v" forces one
-        # on the derived (git-tag-bumped) version.
-        text = _locale_text("enUS_noprefix.lua").replace("1.2.0", "1.20.0")
-        root = self.make_repo(text, repo_json={"localeVersionStyle": "v"})
-        _tag(root, "v1.25.0")
-
-        cp = _helpers.run_script(
-            "i18n.py",
-            "add",
-            "--root",
-            str(root),
-            "--key",
-            "Fresh",
-            "--text",
-            "Fresh Text",
-            "--json",
-            cwd=root,
+        (loc / "frFR.lua").write_text(
+            '--#region 1.2.0\n-- L["Newest"] = "Newest"\n--#endregion\n', encoding="utf-8"
         )
-        self.assertEqual(cp.returncode, 0, cp.stderr)
-        out = _helpers.json_out(cp)
-        self.assertEqual(out["version"], "v1.26.0")
-        self.assertTrue(out["created_region"])
+        return root
 
-    def test_mirrors_top_prefix_when_style_unset(self):
-        # Top region has a "v" prefix and no override is set, so the derived
-        # version mirrors that prefix even though the tag itself has none.
-        text = _locale_text("enUS_vprefix.lua").replace("v1.2.0", "v1.20.0")
-        root = self.make_repo(text)
-        _tag(root, "1.25.0")
-
-        cp = _helpers.run_script(
-            "i18n.py",
-            "add",
-            "--root",
-            str(root),
-            "--key",
-            "Fresh",
-            "--text",
-            "Fresh Text",
-            "--json",
-            cwd=root,
+    def _run(self, root: Path, key: str):
+        return _helpers.run_script(
+            "i18n.py", "translations", "--root", str(root), "--key", key, "--json", cwd=root
         )
+
+    def test_translated_key_lists_locale_and_exits_1(self):
+        cp = self._run(self._repo(), "Newest")
+        self.assertEqual(cp.returncode, 1, cp.stderr)
+        self.assertEqual(json.loads(cp.stdout)["translated"], ["deDE"])
+
+    def test_commented_translation_does_not_count(self):
+        cp = self._run(self._repo(), "Second")
         self.assertEqual(cp.returncode, 0, cp.stderr)
-        out = _helpers.json_out(cp)
-        self.assertEqual(out["version"], "v1.26.0")
-        self.assertTrue(out["created_region"])
+        self.assertEqual(json.loads(cp.stdout)["translated"], [])
+
+    def test_unknown_key(self):
+        cp = self._run(self._repo(), "Nope")
+        self.assertEqual(cp.returncode, 0)
 
 
 class TestAddDuplicateKey(LocaleRepoMixin, unittest.TestCase):
