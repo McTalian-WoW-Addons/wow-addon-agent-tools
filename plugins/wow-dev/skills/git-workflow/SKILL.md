@@ -93,7 +93,7 @@ uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" create --title "<title
 Only when the diff adds keys under `--#region next` in `enUS.lua`. Needs the PR and its
 `release:*` label first; `next` must never merge.
 
-> **UNRELEASED DEPENDENCY: `wbt locale resolve`.** If the installed `wbt` lacks it, stop
+> **Needs `wbt` v1.9.0 or newer (`wbt locale resolve`).** If the installed `wbt` lacks it, stop
 > after step 1 and tell the user `next` is still pending.
 
 1. Read the label:
@@ -128,8 +128,9 @@ chore: resolve the locale next region to <version>
 
 The pre-push hook (wow-addon-trunk-configs) only warns on a leftover `next`. The PR CI check
 (wow-build-tools reusable pr-checks) fails it, plus a new key outside the top region and a
-changed value that has translations; that CI job is pending, so until it ships nothing
-blocks a merge with `next` left in.
+changed value that has translations. The job runs only in repos whose pr-checks call sets
+`locale-changes-ref` (wow-addon-trunk-configs v0.3.0 or newer); without it nothing blocks a
+merge with `next` left in.
 
 ## Before merging
 
