@@ -23,7 +23,9 @@ Keep `START`; every later read filters errors to times after it. Name any flavor
 
 ## 2. Per flavor, with the user
 
-Ask the user to do these on one flavor, then say which flavor it was:
+If the repo documents its own one-command check (look for `docs/agent/verification.md` or a mention in `CLAUDE.md`, for example RPGLootFeed's `/rlf verify`), read that file and follow it instead of the generic steps below. It names the command, how the run ends, and which suites to read in step 3. Some commands cannot reload the UI from code (`ReloadUI` is protected), so the run ends with a click by the user; wait for them to say it is done.
+
+Otherwise ask the user to do these on one flavor, then say which flavor it was:
 1. Launch it, tick the addon at character select, log in.
 2. `/reload`. The suites that run at login finish a few seconds later.
 3. Run the integration check and any extra checks the repo has.
@@ -38,7 +40,7 @@ deck.py results --flavor <name> --quiet
 deck.py bugs --flavor <name> --since "$START"
 ```
 
-Both read the file as the game last wrote it. A suite whose `addonVersion` differs from the version `deck.py status` shows for that flavor ran on an older build: report it as stale and ask the user to repeat step 2.
+Both read the file as the game last wrote it. An item cache that was cold at login can leave checks skipped (a note says so); the count rises once the client has been exited, so re-read after the user logs out when a note reports a skipped check. A suite whose `addonVersion` differs from the version `deck.py status` shows for that flavor ran on an older build: report it as stale and ask the user to repeat step 2.
 
 Exit 1 from `results` means a suite has failures; from `bugs`, an error naming the addon since `START`. Print the `FAILED:` lines and each error message in full.
 
@@ -55,6 +57,10 @@ Exit 0 prints `all clean`. Report as a table: flavor, each suite's pass/fail cou
 - A suite missing from a flavor's results: the suite did not run there; check the flavor's `notes` entries.
 - Notes in the saved results carry the diagnostic lines the suites printed; read them before guessing.
 - A bug that only one flavor shows: look the symbol up with `/wow-dev:wow-api`; a flavor that lacks it needs a guard.
+
+## Recording it
+
+When the work is a PR, write each flavor's counts, build version and errors into the PR body's verification table with `gh pr edit --body-file`, only from results read on the matching build, and say in its notes what did not run (an addon that is not installed, an API the client lacks).
 
 ## Never
 
