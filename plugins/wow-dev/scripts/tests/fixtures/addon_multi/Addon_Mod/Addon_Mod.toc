@@ -1,0 +1,4 @@
+## Interface: 120100
+## Title: Addon Mod
+## Dependencies: Addon
+Mod.lua

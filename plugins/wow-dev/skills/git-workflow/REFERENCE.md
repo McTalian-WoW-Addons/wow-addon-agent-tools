@@ -9,7 +9,7 @@ from them appear on GitHub, CurseForge, WoWInterface, and Wago. A dev-only chang
 `fix:` invents a bug players never had and forces an unnecessary patch release; a
 genuinely player-visible change typed `chore:` vanishes from the notes and may ship with
 no release at all. That's the reasoning behind the packaged-dir test in `SKILL.md`
-§Commit type: did this change a file inside the packaged `<AddonName>/` directory?
+§Commit type: did this change a file inside the packaged `<AddonName>/` directory (any of them, in a repo with several addon folders)?
 Nothing outside it reaches the client.
 
 Adapted from `RPGLootFeed/docs/pr-title-rules.md`, the fullest write-up of these rules.

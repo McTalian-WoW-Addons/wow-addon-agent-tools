@@ -3,7 +3,7 @@
 # ///
 """Manage `--#region`-versioned `enUS.lua` locale keys.
 
-See docs/contract.md for the profile schema (``localeDir``,
+See docs/contract.md for the profile schema (``localeDir``, ``addons``,
 ``localeVersionStyle``) this depends on, and PLAN.md §4.2 for the CLI
 contract this implements.
 """
@@ -27,10 +27,31 @@ def _to_posix(root: Path, path: Path) -> str:
     return path.relative_to(root).as_posix()
 
 
-def _locale_file(root: Path, profile: dict) -> Path:
-    locale_dir = profile.get("localeDir")
-    if not locale_dir:
-        C.die("no localeDir in profile", C.USAGE)
+def _addons_with_locale(root: Path, profile: dict) -> dict[str, str]:
+    """Map addon name to localeDir for every addon that has an ``enUS.lua``."""
+    return {
+        a["name"]: a["localeDir"]
+        for a in profile.get("addons") or []
+        if a["localeDir"] and (root / a["localeDir"] / "enUS.lua").is_file()
+    }
+
+
+def _locale_file(root: Path, profile: dict, addon: str | None = None) -> Path:
+    """``enUS.lua`` of *addon*, or of the core addon when no name is given."""
+    if addon is None:
+        locale_dir = profile.get("localeDir")
+        if not locale_dir:
+            others = ", ".join(_addons_with_locale(root, profile))
+            hint = f" (pass --addon: {others})" if others else ""
+            C.die(f"no localeDir in profile{hint}", C.USAGE)
+    else:
+        valid = _addons_with_locale(root, profile)
+        if addon not in valid:
+            C.die(
+                f"no locale/enUS.lua for addon {addon!r}; valid: {', '.join(valid) or 'none'}",
+                C.USAGE,
+            )
+        locale_dir = valid[addon]
     path = root / locale_dir / "enUS.lua"
     if not path.is_file():
         C.die(f"locale file not found: {path}", C.USAGE)
@@ -80,7 +101,7 @@ def _target_version(args) -> str:
 
 def cmd_add(args, root: Path) -> int:
     profile = C.load_profile(root)
-    path = _locale_file(root, profile)
+    path = _locale_file(root, profile, args.addon)
     text = path.read_text(encoding="utf-8")
 
     if _key_exists(text, args.key):
@@ -116,6 +137,7 @@ def cmd_add(args, root: Path) -> int:
 
     result = {
         "ok": True,
+        "addon": args.addon or profile.get("addonDir"),
         "key": args.key,
         "version": target_version,
         "created_region": created_region,
@@ -158,7 +180,7 @@ def cmd_check(args, root: Path) -> int:
 
 def cmd_regions(args, root: Path) -> int:
     profile = C.load_profile(root)
-    path = _locale_file(root, profile)
+    path = _locale_file(root, profile, args.addon)
     lines = path.read_text(encoding="utf-8").splitlines()
     regions = _parse_regions(lines)
     result = [{"version": r["version"], "keys": r["keys"]} for r in regions]
@@ -186,7 +208,7 @@ def _translated_locales(locale_dir: Path, key: str) -> list[str]:
 
 def cmd_translations(args, root: Path) -> int:
     profile = C.load_profile(root)
-    path = _locale_file(root, profile)
+    path = _locale_file(root, profile, args.addon)
     locales = _translated_locales(path.parent, args.key)
     result = {"key": args.key, "translated": locales, "locales": len(locales)}
 
@@ -207,6 +229,10 @@ def _add_common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--json", action="store_true")
 
 
+def _add_addon(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--addon", default=None, help="addon folder name (default: the core addon)")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         prog="i18n.py", description="Manage --#region-versioned enUS.lua locale keys."
@@ -217,16 +243,19 @@ def main() -> int:
     p_add.add_argument("--key", required=True)
     p_add.add_argument("--text", required=True)
     p_add.add_argument("--version", default=None)
+    _add_addon(p_add)
     _add_common(p_add)
 
     p_tr = sub.add_parser("translations")
     p_tr.add_argument("--key", required=True)
+    _add_addon(p_tr)
     _add_common(p_tr)
 
     p_check = sub.add_parser("check")
     _add_common(p_check)
 
     p_regions = sub.add_parser("regions")
+    _add_addon(p_regions)
     _add_common(p_regions)
 
     args = parser.parse_args()

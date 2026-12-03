@@ -9,7 +9,7 @@ effort: medium
 ## Input
 - absolute tree path (`TREE`); `cd` there before any git or make command
 - contract slice: what to check, on which flavors, the suite name
-- `AddonDir` from `repo_profile.py`
+- `AddonDir` — `addonDir` (the core) from `repo_profile.py`, or the `dir` of the `addons` entry the contract names
 
 ## Procedure
 1. `cd "$TREE"`
