@@ -23,7 +23,7 @@ A target shown `running` is skipped by `sync-config`. The user closes that clien
 deck.py diff-config --from forever --to retail --keys global
 ```
 
-`--keys` takes dotted paths under the addon's saved-variables table; `--skip` leaves paths out (default `global.testResults`). Read the output with the user and decide, per difference, which side to keep.
+`--keys` takes dotted paths under the saved-variables table of the core addon (`addonDir`); `--skip` leaves paths out (default `global.testResults`). Read the output with the user and decide, per difference, which side to keep.
 
 ## 3. Choose keys
 

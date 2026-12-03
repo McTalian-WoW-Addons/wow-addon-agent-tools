@@ -36,7 +36,8 @@ def _to_posix(root: Path, path: Path) -> str:
     return path.relative_to(root).as_posix()
 
 
-def _find_addon_dir(root: Path) -> str | None:
+def _find_addon_dirs(root: Path) -> list[str]:
+    """Every top-level ``<Name>/`` holding ``<Name>/<Name>.toc``, sorted by name."""
     candidates = []
     for child in sorted(root.iterdir()):
         if not child.is_dir() or child.name.startswith("."):
@@ -44,7 +45,7 @@ def _find_addon_dir(root: Path) -> str | None:
         toc = child / f"{child.name}.toc"
         if toc.is_file():
             candidates.append(child.name)
-    return candidates[0] if candidates else None
+    return candidates
 
 
 def _parse_make_targets(makefile_path: Path) -> list[str]:
@@ -80,6 +81,38 @@ def _parse_interfaces(toc_path: Path) -> list[int]:
         if tok.isdigit():
             out.append(int(tok))
     return out
+
+
+def _addon_entry(root: Path, name: str) -> dict:
+    """The ``addons`` entry for one detected addon folder."""
+    addon_path = root / name
+    toc_path = addon_path / f"{name}.toc"
+    spec_path = root / f"{name}_spec"
+    locale_path = addon_path / "locale"
+    return {
+        "name": name,
+        "dir": name,
+        "toc": _to_posix(root, toc_path),
+        "specDir": _to_posix(root, spec_path) if spec_path.is_dir() else None,
+        "localeDir": _to_posix(root, locale_path) if locale_path.is_dir() else None,
+        "interfaces": _parse_interfaces(toc_path),
+    }
+
+
+def _interface_warnings(addons: list[dict]) -> list[str]:
+    """Module interfaces the core does not list: the module can never load there."""
+    if not addons or not addons[0]["interfaces"]:
+        return []
+    core = addons[0]
+    warnings = []
+    for addon in addons[1:]:
+        extra = [str(i) for i in addon["interfaces"] if i not in core["interfaces"]]
+        if extra:
+            warnings.append(
+                f"{addon['name']} lists interface {', '.join(extra)} that the core addon "
+                f"{core['name']} does not; it cannot load there"
+            )
+    return warnings
 
 
 def _has_trunk(root: Path) -> bool:
@@ -149,8 +182,16 @@ def build_profile(root: Path) -> dict:
     """Detect the repo at *root* and return the repo_profile.py schema dict."""
     root = Path(root).resolve()
 
+    overrides = _load_override(root)
+
     is_go_tool = (root / "go.mod").is_file()
-    addon_dir = None if is_go_tool else _find_addon_dir(root)
+    addon_names = [] if is_go_tool else _find_addon_dirs(root)
+    # The core addon is first. An `addonDir` override naming a detected folder picks it.
+    core_override = overrides.get("addonDir")
+    if core_override in addon_names:
+        addon_names.remove(core_override)
+        addon_names.insert(0, core_override)
+    addon_dir = addon_names[0] if addon_names else None
     has_busted = (root / ".busted").is_file()
     make_targets = _parse_make_targets(root / "Makefile")
     generic_spec_dir = _find_generic_spec_dir(root)
@@ -165,32 +206,28 @@ def build_profile(root: Path) -> dict:
     else:
         kind = "unknown"
 
+    addons = [_addon_entry(root, name) for name in addon_names] if kind == "addon" else []
     toc = None
     interfaces: list[int] = []
     flavors: list[dict] = []
     spec_dir = None
     locale_dir = None
-    has_i18n = False
 
-    if kind == "addon" and addon_dir is not None:
-        addon_path = root / addon_dir
-        toc_path = addon_path / f"{addon_dir}.toc"
-        toc = _to_posix(root, toc_path)
-        interfaces = _parse_interfaces(toc_path)
+    if addons:
+        core = addons[0]
+        toc, interfaces = core["toc"], core["interfaces"]
+        spec_dir, locale_dir = core["specDir"], core["localeDir"]
         for i in interfaces:
             f = C.flavor_for(i)
             flavors.append(
                 {"interface": i, "name": f["name"], "ref": f["ref"], "product": f["product"]}
             )
-        spec_candidate = root / f"{addon_dir}_spec"
-        if spec_candidate.is_dir():
-            spec_dir = _to_posix(root, spec_candidate)
-        locale_candidate = addon_path / "locale"
-        if locale_candidate.is_dir():
-            locale_dir = _to_posix(root, locale_candidate)
-            has_i18n = (locale_candidate / "enUS.lua").is_file()
     elif generic_spec_dir is not None:
         spec_dir = generic_spec_dir
+
+    has_i18n = any(
+        a["localeDir"] and (root / a["localeDir"] / "enUS.lua").is_file() for a in addons
+    )
 
     has_trunk = _has_trunk(root)
 
@@ -207,7 +244,7 @@ def build_profile(root: Path) -> dict:
     ci = _detect_ci(root)
 
     if kind == "addon":
-        guard_paths = [f"{addon_dir}/"]
+        guard_paths = [f"{a['dir']}/" for a in addons]
     elif kind == "go-tool":
         guard_paths = ["cmd/", "internal/", "go.mod", "go.sum"]
     else:
@@ -215,8 +252,6 @@ def build_profile(root: Path) -> dict:
 
     checks = _build_checks(root, kind, make_targets, has)
     locale_version_style = ""
-
-    overrides = _load_override(root)
 
     if "kind" in overrides:
         kind = overrides["kind"]
@@ -232,6 +267,18 @@ def build_profile(root: Path) -> dict:
         skip = set(overrides["skipChecks"])
         checks = [c for c in checks if c.get("name") not in skip]
 
+    # An override naming a folder detection did not find stands in for the core entry.
+    if kind == "addon" and addon_dir is not None and addon_dir not in addon_names:
+        override_entry = {
+            "name": addon_dir,
+            "dir": addon_dir,
+            "toc": toc,
+            "specDir": spec_dir,
+            "localeDir": locale_dir,
+            "interfaces": interfaces,
+        }
+        addons = [override_entry, *addons[1:]]
+
     return {
         "root": str(root),
         "kind": kind,
@@ -239,6 +286,7 @@ def build_profile(root: Path) -> dict:
         "toc": toc,
         "specDir": spec_dir,
         "localeDir": locale_dir,
+        "addons": addons,
         "interfaces": interfaces,
         "flavors": flavors,
         "makeTargets": make_targets,
@@ -247,6 +295,7 @@ def build_profile(root: Path) -> dict:
         "checks": checks,
         "guardPaths": guard_paths,
         "localeVersionStyle": locale_version_style,
+        "warnings": _interface_warnings(addons),
         "overrides": overrides,
     }
 
@@ -255,6 +304,8 @@ def _print_text(profile: dict) -> None:
     print(f"root: {profile['root']}")
     print(f"kind: {profile['kind']}")
     print(f"addonDir: {profile['addonDir']}")
+    if len(profile["addons"]) > 1:
+        print("addons: " + ", ".join(a["name"] for a in profile["addons"]))
     if profile["flavors"]:
         names = ", ".join(f["name"] for f in profile["flavors"])
         print(f"flavors: {names}")
@@ -282,6 +333,8 @@ def main() -> int:
     root = args.root.resolve() if args.root else C.repo_root(Path.cwd())
     profile = build_profile(root)
     C.emit(profile, args.json, _print_text)
+    for warning in profile["warnings"]:
+        print(f"warning: {warning}", file=sys.stderr)
     return C.OK
 
 

@@ -15,6 +15,9 @@ environment:
 
 Tests set DECK_LOCAL_ROOT to treat a local directory as the remote home.
 
+``deploy`` and ``status`` cover every addon folder in the repo. Saved results and config are
+read from the core (first) addon's SavedVariables.
+
 Saved results follow the in-game test contract: ``<DB>.global.testResults[suite]`` holds
 ``successes``, ``failures``, ``failed`` (list), ``notes`` (list), ``time``, ``addonVersion``
 and ``interface``. ``<DB>`` is the first ``## SavedVariables:`` name in the addon's TOC.
@@ -232,8 +235,8 @@ def resolve_flavors(arg: str | None) -> list[dict]:
     return [flavor_entry(n.strip()) for n in arg.split(",") if n.strip()]
 
 
-def addon_facts(root: Path) -> tuple[str, str]:
-    """Return (addon directory name, first SavedVariables name from its TOC)."""
+def addon_facts(root: Path) -> tuple[list[str], str]:
+    """Return (addon directory names, core first; first SavedVariables name from the core TOC)."""
     profile = C.load_profile(root)
     addon = profile.get("addonDir")
     if not addon:
@@ -244,16 +247,18 @@ def addon_facts(root: Path) -> tuple[str, str]:
         m = re.search(r"^##\s*SavedVariables:\s*(.+)$", toc.read_text(encoding="utf-8"), re.M | re.I)
         if m:
             db_var = m.group(1).split(",")[0].strip()
-    return addon, db_var
+    modules = [a["dir"] for a in (profile.get("addons") or [])[1:]]
+    return [addon, *modules], db_var
 
 
 class Device:
     """One device: paths into each flavor's install, and what is running."""
 
-    def __init__(self, settings: Settings, transport: Transport, addon: str, db_var: str) -> None:
+    def __init__(self, settings: Settings, transport: Transport, addons: list[str], db_var: str) -> None:
         self.s = settings
         self.t = transport
-        self.addon = addon
+        self.addons = addons
+        self.addon = addons[0]  # the core addon: saved variables and results are its
         self.db_var = db_var
         self._account = settings.account
 
@@ -295,8 +300,9 @@ class Device:
             return None
         return luatable.loads(raw.decode("utf-8", errors="replace"))
 
-    def installed_version(self, flavor: dict) -> str | None:
-        raw = self.t.read(f"{self.addons_dir(flavor)}/{self.addon}/{self.addon}.toc")
+    def installed_version(self, flavor: dict, addon: str | None = None) -> str | None:
+        name = addon or self.addon
+        raw = self.t.read(f"{self.addons_dir(flavor)}/{name}/{name}.toc")
         if raw is None:
             return None
         m = re.search(r"^##\s*Version:\s*(.+)$", raw.decode(errors="replace"), re.M)
@@ -338,8 +344,8 @@ def _listify(table: Any) -> list:
 def device_for(args: argparse.Namespace) -> Device:
     root = C.repo_root(Path.cwd())
     settings = Settings(root)
-    addon, db_var = addon_facts(root)
-    return Device(settings, make_transport(settings), addon, db_var)
+    addons, db_var = addon_facts(root)
+    return Device(settings, make_transport(settings), addons, db_var)
 
 
 def cmd_flavors(args: argparse.Namespace) -> int:
@@ -356,6 +362,10 @@ def cmd_flavors(args: argparse.Namespace) -> int:
     return C.OK
 
 
+def _version_label(version: str | None) -> str:
+    return version if version is not None else "addon not installed"
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     dev = device_for(args)
     lines = dev.t.processes()
@@ -364,7 +374,9 @@ def cmd_status(args: argparse.Namespace) -> int:
         installed = dev.installed(flavor)
         entry = {"flavor": flavor["name"], "folder": flavor["folder"], "installed": installed}
         if installed:
-            entry["addonVersion"] = dev.installed_version(flavor)
+            versions = [{"name": a, "version": dev.installed_version(flavor, a)} for a in dev.addons]
+            entry["addonVersion"] = versions[0]["version"]
+            entry["addons"] = versions
             entry["running"] = dev.running(flavor, lines)
             present = dev.t.listdir(dev.addons_dir(flavor)) or []
             entry["companions"] = [c for c in COMPANIONS if c in present]
@@ -375,11 +387,13 @@ def cmd_status(args: argparse.Namespace) -> int:
             if not r["installed"]:
                 print(f"{r['flavor']:16} not installed")
                 continue
-            version = r["addonVersion"] if r["addonVersion"] is not None else "addon not installed"
             run = "running" if r["running"] else "closed"
+            version = _version_label(r["addonVersion"])
             print(f"{r['flavor']:16} {run:8} {version}  companions: {', '.join(r['companions']) or 'none'}")
+            for module in r["addons"][1:]:
+                print(f"{'':25} {module['name']}: {_version_label(module['version'])}")
 
-    C.emit({"addon": dev.addon, "flavors": rows}, args.json, _text)
+    C.emit({"addon": dev.addon, "addons": dev.addons, "flavors": rows}, args.json, _text)
     return C.OK
 
 
@@ -391,9 +405,11 @@ def cmd_deploy(args: argparse.Namespace) -> int:
         if build.returncode != 0:
             print(build.stdout[-2000:] + build.stderr[-2000:], file=sys.stderr)
             C.die(f"build failed: make {dev.s.build_target}", C.FAIL)
-    built = root / ".release" / dev.addon
-    if not built.is_dir():
-        C.die(f"build output not found: {built} (run the build, or set DECK_BUILD_TARGET)", C.FAIL)
+    built = {addon: root / ".release" / addon for addon in dev.addons}
+    # Every addon must have been built before any is synced, so a device never gets half a build.
+    missing = [str(path) for path in built.values() if not path.is_dir()]
+    if missing:
+        C.die(f"build output not found: {', '.join(missing)} (run the build, or set DECK_BUILD_TARGET)", C.FAIL)
     lines = dev.t.processes()
     results = []
     for flavor in resolve_flavors(args.flavors):
@@ -404,15 +420,18 @@ def cmd_deploy(args: argparse.Namespace) -> int:
         if args.dry_run:
             results.append({"flavor": flavor["name"], "status": "dry run", "running": running})
             continue
-        dev.t.sync_dir(built, f"{dev.addons_dir(flavor)}/{dev.addon}")
+        for addon, path in built.items():
+            dev.t.sync_dir(path, f"{dev.addons_dir(flavor)}/{addon}")
         results.append({"flavor": flavor["name"], "status": "synced", "running": running})
 
     def _text(o: dict) -> None:
+        if len(o["addons"]) > 1:
+            print(f"addons: {', '.join(o['addons'])}")
         for r in o["results"]:
             note = "  (client running: /reload; restart if files or the TOC changed)" if r.get("running") else ""
             print(f"{r['flavor']:16} {r['status']}{note}")
 
-    C.emit({"addon": dev.addon, "results": results}, args.json, _text)
+    C.emit({"addon": dev.addon, "addons": dev.addons, "results": results}, args.json, _text)
     return C.OK
 
 
@@ -450,7 +469,8 @@ def parse_since(text: str | None) -> float | None:
     return when.timestamp()
 
 
-def collect_bugs(dev: Device, flavor: dict, match: str, since: float | None = None) -> dict | None:
+def collect_bugs(dev: Device, flavor: dict, matches: list[str], since: float | None = None) -> dict | None:
+    """Saved errors whose message or stack contains any of *matches*."""
     sv = dev.load_sv(flavor, BUGGRABBER_FILE)
     if sv is None or "BugGrabberDB" not in sv:
         return None
@@ -460,7 +480,7 @@ def collect_bugs(dev: Device, flavor: dict, match: str, since: float | None = No
         text = f"{err.get('message', '')}\n{err.get('stack', '')}"
         if since is not None and (err.get("time") or 0) < since:
             continue
-        if match in text:
+        if any(match in text for match in matches):
             when = err.get("time")
             iso = datetime.fromtimestamp(when, timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ") if when else None
             matching.append(
@@ -497,11 +517,11 @@ def cmd_results(args: argparse.Namespace) -> int:
 def cmd_bugs(args: argparse.Namespace) -> int:
     dev = device_for(args)
     flavor = flavor_entry(args.flavor)
-    match = args.match or dev.addon
-    bugs = collect_bugs(dev, flavor, match, parse_since(args.since))
+    matches = [args.match] if args.match else dev.addons
+    bugs = collect_bugs(dev, flavor, matches, parse_since(args.since))
     if bugs is None:
         C.die(f"no BugGrabber saved variables on {flavor['name']} (is BugGrabber installed there?)", C.FAIL)
-    obj = {"flavor": flavor["name"], "match": match, **bugs}
+    obj = {"flavor": flavor["name"], "match": ", ".join(matches), **bugs}
 
     def _text(o: dict) -> None:
         print(f"{o['flavor']}: {o['total']} error(s) saved, {len(o['matching'])} mention {o['match']!r}")
@@ -520,7 +540,7 @@ def cmd_matrix(args: argparse.Namespace) -> int:
         if not dev.installed(flavor):
             continue
         results = collect_results(dev, flavor, args.path)
-        bugs = collect_bugs(dev, flavor, dev.addon, since)
+        bugs = collect_bugs(dev, flavor, dev.addons, since)
         suites = {
             n: {"successes": s["successes"], "failures": s["failures"]}
             for n, s in (results or {}).items()
@@ -712,9 +732,9 @@ def main() -> int:
         return p
 
     add("flavors", cmd_flavors, "list flavors and their game folders")
-    p = add("status", cmd_status, "installs, addon version, running clients, companion addons")
+    p = add("status", cmd_status, "installs, addon versions, running clients, companion addons")
     p.add_argument("--flavors")
-    p = add("deploy", cmd_deploy, "build and sync the addon into each installed flavor")
+    p = add("deploy", cmd_deploy, "build and sync every addon into each installed flavor")
     p.add_argument("--flavors")
     p.add_argument("--no-build", action="store_true")
     p.add_argument("--dry-run", action="store_true")

@@ -1,0 +1,4 @@
+## Interface: 120100
+## Title: Addon Bare
+## Dependencies: Addon
+Bare.lua

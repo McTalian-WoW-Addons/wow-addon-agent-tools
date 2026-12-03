@@ -26,7 +26,7 @@ Keep `START`; every later read filters errors to times after it. Name any flavor
 If the repo documents its own one-command check (look for `docs/agent/verification.md` or a mention in `CLAUDE.md`, for example RPGLootFeed's `/rlf verify`), read that file and follow it instead of the generic steps below. It names the command, how the run ends, and which suites to read in step 3. Some commands cannot reload the UI from code (`ReloadUI` is protected), so the run ends with a click by the user; wait for them to say it is done.
 
 Otherwise ask the user to do these on one flavor, then say which flavor it was:
-1. Launch it, tick the addon at character select, log in.
+1. Launch it, tick every addon `deck.py status` lists at character select, log in.
 2. `/reload`. The suites that run at login finish a few seconds later.
 3. Run the integration check and any extra checks the repo has.
 4. `/reload` once more. Saved variables reach the disk only on a reload or logout.
@@ -40,9 +40,9 @@ deck.py results --flavor <name> --quiet
 deck.py bugs --flavor <name> --since "$START"
 ```
 
-Both read the file as the game last wrote it. An item cache that was cold at login can leave checks skipped (a note says so); the count rises once the client has been exited, so re-read after the user logs out when a note reports a skipped check. A suite whose `addonVersion` differs from the version `deck.py status` shows for that flavor ran on an older build: report it as stale and ask the user to repeat step 2.
+Both read the file as the game last wrote it. An item cache that was cold at login can leave checks skipped (a note says so); the count rises once the client has been exited, so re-read after the user logs out when a note reports a skipped check. A suite whose `addonVersion` differs from the core version `deck.py status` shows for that flavor ran on an older build: report it as stale and ask the user to repeat step 2. `results` reads the core addon's saved variables.
 
-Exit 1 from `results` means a suite has failures; from `bugs`, an error naming the addon since `START`. Print the `FAILED:` lines and each error message in full.
+Exit 1 from `results` means a suite has failures; from `bugs`, an error naming any of the repo's addons since `START`. Print the `FAILED:` lines and each error message in full.
 
 ## 4. When every flavor is done
 

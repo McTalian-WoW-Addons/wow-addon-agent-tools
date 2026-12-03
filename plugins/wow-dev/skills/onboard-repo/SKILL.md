@@ -12,7 +12,9 @@ disable-model-invocation: true
 uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/repo_profile.py" --json
 ```
 
-Use `kind`, `addonDir`, `has.*`, and `makeTargets` from the output for every later step.
+Use `kind`, `addonDir`, `addons`, `has.*`, and `makeTargets` from the output for every later step.
+Several `addons` entries: `addonDir` must be the core; if it is not, set `addonDir` in
+`.claude/repo.json`. Report every `warnings` line.
 
 ## 2. Settings
 

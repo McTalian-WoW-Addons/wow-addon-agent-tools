@@ -9,14 +9,14 @@ effort: low
 ## Input
 - `TREE` — absolute path to the checked-out tree.
 - `BASE` — base ref to diff against (e.g. `origin/main`).
-- `AddonDir`, `SpecDir` — from `repo_profile.py`.
+- `AddonDirs`, `SpecDirs` — every `addons[].dir` and non-null `addons[].specDir` from `repo_profile.py`.
 
 ## Procedure
 1. `cd "$TREE"`
 2. Read `docs/agent/conventions.md`.
-3. `git diff "$BASE" -- "$AddonDir" "$SpecDir"` to list changed hunks.
+3. `git diff "$BASE" -- <AddonDirs> <SpecDirs>` to list changed hunks.
 4. For each rule group in `conventions.md` (`Structure`, `WoW API`, `Strings`, `Testing`, `Packaging`), scan the diff for a violation; record file, line, rule.
-5. `git ls-files --others --exclude-standard -- "$AddonDir"` — any hit is a file the include chain does not register; findings.
+5. `git ls-files --others --exclude-standard -- <AddonDirs>` — any hit is a file the include chain does not register; findings.
 6. Sort findings by path then line; print.
 
 ## Output

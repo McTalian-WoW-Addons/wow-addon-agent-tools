@@ -10,6 +10,11 @@ New keys never carry a version. They go in `--#region next` (closed by `--#endre
 the top of `enUS.lua`; the script creates the region when it is missing. The PR step in
 `/wow-dev:git-workflow` §Resolve the locale placeholder rewrites `next` to the real version.
 
+## Pick the addon
+
+Each addon folder owns its `locale/enUS.lua`. `add` and `translations` default to the core.
+For a string used by another `addons` entry (`repo_profile.py`), append `--addon <name>`.
+
 ## Add a new key
 
 ```bash

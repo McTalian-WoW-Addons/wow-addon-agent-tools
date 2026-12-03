@@ -9,13 +9,13 @@ effort: medium
 ## Input
 - `TREE` — absolute path to the checked-out tree.
 - `BASE` — base ref to diff against (e.g. `origin/main`).
-- `AddonDir` — from `repo_profile.py`.
+- `AddonDirs` — every `addons[].dir` from `repo_profile.py`.
 
 ## Procedure
 1. `cd "$TREE"`
 2. `uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/repo_profile.py" --json` — read `flavors`. Fewer than two: stop and emit `No compatibility findings (single flavor).`
 3. `uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/wow_api.py" branches` — a flavor whose ref shows `exists=False` is unchecked; never assume it has a symbol.
-4. `git diff "$BASE" -- "$AddonDir"` — collect added lines, with their enclosing function, that contain:
+4. `git diff "$BASE" -- <AddonDirs>` — collect added lines, with their enclosing function, that contain:
    - an event name passed to `RegisterEvent`, `RegisterUnitEvent` or `RegisterBucketEvent` (ignore `RegisterMessage`);
    - a `C_Namespace.Function` call or a newly introduced global function call;
    - an `Enum.` member, `SetAtlas`, `CreateAtlasMarkup`, `|A:` or a texture path.

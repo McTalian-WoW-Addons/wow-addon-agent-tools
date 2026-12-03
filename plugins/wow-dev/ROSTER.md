@@ -1,6 +1,6 @@
 # wow-dev roster
 
-Skills cite this file by path; never inline it. `<AddonDir>` and `<SpecDir>` come from `repo_profile.py`.
+Skills cite this file by path; never inline it. `<AddonDir>` and `<SpecDir>` are the `dir` and `specDir` of every `addons` entry from `repo_profile.py` (core first).
 
 ## Researchers
 - `wow-dev:wow-api-researcher` — given symbols/flavors, returns per-flavor presence, signature, deprecation, Blizzard usage pattern.
