@@ -159,6 +159,13 @@ class DroppedTests(GhCase):
         draft = reviews[4] | {"id": 307, "body": f"{MARKER}\nunsent"}
         self.assertIsNone(self.fetch(reviews=[*reviews, draft])["lastAddressReply"])
 
+    def test_marker_with_fields(self):
+        reply = load("address_reply.json")
+        reply["body"] = "<!-- wow-dev:address-comments round=1 -->\ndone"
+        result = self.fetch(issue=[*load("issue_comments.json"), reply])
+        self.assertEqual(dropped(result)[110], "own-reply")
+        self.assertEqual(result["lastAddressReply"]["id"], 110)
+
 
 class InlineTests(GhCase):
     def test_outdated_comment_is_kept(self):
@@ -306,6 +313,14 @@ class LiveReportTests(GhCase):
                 self.assertEqual(comments._where(cell), ("a.lua", 3))
         self.assertEqual(comments._where("a.toc, b.lua:9"), ("a.toc", None))
 
+    def test_v1_report_is_ordinary_conversation(self):
+        v1 = load("issue_comments.json")[1]
+        v1["body"] = "## wow-dev review \u2014 abc1234\n\n### Findings\n\nNo findings."
+        result = self.fetch(issue=[v1], inline=[])
+        self.assertIsNone(result["liveReport"])
+        self.assertEqual([c["id"] for c in result["conversation"]], [102])
+        self.assertIn(("conversation", 102), owed(result))
+
 
 class ThreadsCallTests(GhCase):
     def test_current_repo_uses_filled_placeholders(self):
@@ -352,6 +367,12 @@ class ReplyTests(GhCase):
         cp = run_script("comments.py", "reply", "--pr", "7", "--body", "reply.md", cwd=root)
         self.assertEqual(cp.returncode, 2, cp.stderr)
         self.assertIn(MARKER, cp.stderr)
+
+    def test_accepts_a_marker_with_fields(self):
+        runner = self.fake()
+        text = "<!-- wow-dev:address-comments round=1 -->\ndone\n"
+        comments.reply(7, self.body(text))
+        self.assertEqual(runner.posts[0][1], text)
 
     def test_conversation_comment(self):
         runner = self.fake()
