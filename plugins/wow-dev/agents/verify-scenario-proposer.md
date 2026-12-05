@@ -50,7 +50,7 @@ Exactly one fenced `json` block, nothing else:
 - `steps`: array of strings, one action each, in order.
 - `source`: `diff`, `flavor-compat:<finding id, else F<n> in given order>`, or `pitfall:<id in PITFALLS.md>`.
 - `flavors`: every profile flavor once; scenario flavors use these names.
-- `words`: the space-joined union of the `tags` of that flavor's scripted scenarios, without `core`; `""` when empty or not required. Use `verify.full` instead only when the change reaches most steps and it is not `null`.
+- `words`: the space-joined union of the `tags` of that flavor's scripted scenarios, `core` included: typed words run only the steps they tag. `""` (runs `core` and `recent`) when empty or not required. Use `verify.full`, if not `null`, when the change reaches most steps or a cited step has no tags.
 - `id`s are unique (`S1`, `S2`, …). No string contains `-->`.
 - An empty `scenarios` list is valid: every flavor `required:false`, `why` saying what the diff holds.
 
