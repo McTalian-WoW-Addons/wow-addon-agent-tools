@@ -583,17 +583,22 @@ def _lua_text(value: Any) -> str:
 
 def entry_time(value: Any, offset: timedelta) -> float | None:
     """Epoch seconds for a saved entry time; a date string with no zone is the device's local time."""
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value) if value >= MIN_EPOCH else None
-    if not isinstance(value, str):
-        return None
     try:
-        when = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-    except ValueError:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            if value < MIN_EPOCH:
+                return None
+            epoch = float(value)
+        elif isinstance(value, str):
+            when = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone(offset))
+            epoch = when.timestamp()
+        else:
+            return None
+        datetime.fromtimestamp(epoch, timezone.utc)  # e.g. milliseconds, or past year 9999 in UTC
+    except (ValueError, OverflowError, OSError):
         return None
-    if when.tzinfo is None:
-        when = when.replace(tzinfo=timezone(offset))
-    return when.timestamp()
+    return epoch
 
 
 def _utc(epoch: float | None) -> str | None:

@@ -266,6 +266,17 @@ class TestLog(DeckTestCase):
         self.assertEqual(self.messages(cp), ["undated"])
         self.assertIn("1 entries have no readable time", " ".join(_helpers.json_out(cp)["warnings"]))
 
+    def test_unrepresentable_times_count_as_undated(self):
+        self.install_log(
+            {"timestamp": 1_800_000_000_000, "message": "milliseconds"},
+            {"timestamp": "9999-12-31 23:59:59", "message": "past-the-end"},
+        )
+        cp = self.log("--since", "2025-01-01", DECK_FAKE_UTC_OFFSET="-0700")
+        self.assertEqual(self.messages(cp), ["milliseconds", "past-the-end"])
+        obj = _helpers.json_out(cp)
+        self.assertIsNone(obj["first"])
+        self.assertIn("2 entries have no readable time", " ".join(obj["warnings"]))
+
     def test_warns_when_the_file_predates_since(self):
         self.install_log()
         warnings = " ".join(_helpers.json_out(self.log("--since", "2026-11-29T00:00:00Z"))["warnings"])
