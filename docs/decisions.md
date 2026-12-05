@@ -28,6 +28,8 @@
 
 **N. Several addon folders — additive profile fields, core stays singular.** A repo may ship a core addon plus one addon per module (RPGLootFeed#716). Discovery uses the rule that repo's Makefile uses (any top-level `<Name>/<Name>.toc`), with no naming scheme. `addons` is added to the profile; `addonDir`, `specDir`, `localeDir` and `flavors` keep meaning the core, because skills and agents read them and single-addon repos must see no change. The core is the first folder in sorted order, which holds for `<Core>_<Module>` names; the existing `addonDir` override covers the rest, so no new override key. `flavors` is not a union: a module depends on the core, so it cannot load on a client the core does not list, and `warnings` reports a module that claims one. `deck.py deploy` refuses to sync anything unless every addon was built. Results and config stay in the core's SavedVariables.
 
+**R. One shared `gh` module and hidden-comment markers.** Review rounds and the later scripts (`verify.py`, `comments.py`, `org.py`, `ci.py`, `worktrees.py`) need the same PR facts and GitHub writes, so `_gh.py` holds them as plain `gh` calls behind one module-level `RUNNER` that tests replace; no test touches the network, and a new call is added there, not inline. State that must survive between runs lives in the PR itself as hidden `<!-- wow-dev:… -->` comments (`_markers.py`): invisible when rendered, readable by any machine with `gh`, and no on-disk ledger to drift from the PR. A report counts only when line 1 is its sentinel and it carries the reviewed digest, so a quoted marker is not state, and only the comment author's login decides whose report it is.
+
 ## Displaced rationale
 
 Appended by implementers when rationale is removed from hot-path files.
