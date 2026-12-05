@@ -27,6 +27,7 @@ SPAWNED_BRANCH_PREFIX = "worktree-bridge-cse_"
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
 _HUNK_RE = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@")
 _VERDICT_RE = re.compile(r"^>\s*\*\*(Changes needed|Clean — needs in-game check|Clean)\*\*", re.M)
+_FENCE_RE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)")
 _C_ESCAPE_RE = re.compile(rb"\\([0-7]{3}|.)", re.DOTALL)
 _C_ESCAPES = {b"a": b"\a", b"b": b"\b", b"t": b"\t", b"n": b"\n", b"v": b"\v", b"f": b"\f", b"r": b"\r"}
 _VERDICTS = {
@@ -83,6 +84,23 @@ def intake(number: int) -> dict:
     }
 
 
+def _unfenced_lines(text: str) -> list[str]:
+    """Lines of markdown *text* outside fenced code blocks."""
+    out: list[str] = []
+    fence = ""
+    for line in text.splitlines():
+        match = _FENCE_RE.fullmatch(line)
+        if fence:
+            # Only a bare run of the same character, at least as long, closes it.
+            if match and match.group(1).startswith(fence) and not match.group(2).strip():
+                fence = ""
+        elif match:
+            fence = match.group(1)
+        else:
+            out.append(line)
+    return out
+
+
 def live_report(comment: dict) -> dict | None:
     """Return ``{id,url,reviewedSha,verdict}`` for a live review report, else None."""
     body = comment["body"]
@@ -93,8 +111,9 @@ def live_report(comment: dict) -> dict | None:
     digest = next(
         (
             _markers.parse(line, "reviewed")
-            for line in preamble.splitlines()
-            if _markers.first_line_is(line.strip(), "reviewed")
+            for line in _unfenced_lines(preamble)
+            # An indented line is a code block or a quote, never state.
+            if line.startswith("<!--") and _markers.first_line_is(line, "reviewed")
         ),
         None,
     )

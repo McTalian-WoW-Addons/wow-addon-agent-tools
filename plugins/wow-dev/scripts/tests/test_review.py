@@ -287,6 +287,27 @@ class PriorTests(unittest.TestCase):
         ):
             self.assertIsNone(self.prior(comment(1, "me", body))["ownLastReport"], body)
 
+    def test_digest_in_a_code_block_is_not_state(self):
+        digest = f"<!-- wow-dev:reviewed sha={SHA_B} mode=full since=- -->"
+        for block in (
+            f"```\n{digest}\n```",
+            f"```markdown\n{digest}\n```",
+            f"~~~~\n~~~\n{digest}\n~~~~",
+            f"````\n```\n{digest}\n````",
+            f"  ```\n{digest}\n  ```",
+            f"```\n{digest}",
+            f"text\n\n    {digest}",
+            f"text\n\n\t{digest}",
+        ):
+            body = f"<!-- wow-dev:review-pr -->\n{block}"
+            self.assertIsNone(self.prior(comment(1, "me", body))["ownLastReport"], block)
+
+    def test_digest_after_a_closed_fence_counts(self):
+        quoted = f"```\n<!-- wow-dev:reviewed sha={SHA_B} mode=full since=- -->\n```\n"
+        body = report(SHA_A).replace("review-pr -->\n", "review-pr -->\n" + quoted, 1)
+        result = self.prior(comment(1, "me", body))
+        self.assertEqual(result["ownLastReport"]["reviewedSha"], SHA_A)
+
     def test_real_digest_wins_over_an_earlier_quoted_one(self):
         quoted = f"> <!-- wow-dev:reviewed sha={SHA_B} mode=full since=- -->\n"
         body = report(SHA_A).replace("review-pr -->\n", "review-pr -->\n" + quoted, 1)
