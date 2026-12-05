@@ -446,6 +446,43 @@ class TestCreate(unittest.TestCase):
         self.assertEqual(out["title"], "feat: add thing")
         self.assertEqual(out["url"], "https://example.com/pr/7")
 
+    def _create_args(self, *extra: str) -> list[str]:
+        """Run `create` against a gh stub and return the argv of its `pr create`."""
+        log = self.bindir / "create.log"
+        _helpers.shim(
+            self.bindir,
+            "gh",
+            (
+                'if [ "$1 $2" = "pr create" ]; then\n'
+                f'  printf "%s\\n" "$@" > "{log}"\n'
+                "  exit 0\n"
+                "fi\n"
+                "echo '{\"number\":7,\"title\":\"feat: add thing\"}'"
+            ),
+        )
+        cp = _helpers.run_script(
+            "pr.py",
+            "create",
+            "--title",
+            "feat: add thing",
+            "--body-file",
+            str(self.body_file),
+            *extra,
+            cwd=self.root,
+            env=self._env(),
+        )
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        return log.read_text(encoding="utf-8").splitlines()
+
+    def test_create_is_draft_by_default(self):
+        self.assertIn("--draft", self._create_args())
+        self.assertIn("--draft", self._create_args("--draft"))
+
+    def test_create_ready_omits_draft(self):
+        argv = self._create_args("--ready")
+        self.assertNotIn("--draft", argv)
+        self.assertNotIn("--ready", argv)
+
     def test_invalid_title_never_calls_gh(self):
         _helpers.shim(self.bindir, "gh", 'echo "gh should not be called" >&2; exit 1')
         cp = _helpers.run_script(

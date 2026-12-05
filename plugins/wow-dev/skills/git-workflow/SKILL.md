@@ -83,6 +83,7 @@ git rebase -i --autosquash origin/main
 uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" create --title "<title>" --body-file <file>
 ```
 
+- PRs open as drafts (`create` adds `--draft`; `--ready` opts out).
 - Body follows `.github/pull_request_template.md` headings.
 - `Closes #N` goes in the body only, never the title.
 - Write bodies with `--body-file`; never inline `--body`.
@@ -144,10 +145,12 @@ uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" labels <pr-number>
 
 - `rebaseValid:false` → squash merge only.
 - `mismatchSuspected:true` → title and commits disagree on release type; fix before merge.
+- A draft is marked ready (`gh pr ready <pr-number>`) once review and CI are clean; the
+  owner decides, so ask first.
 
-## Pre-commit gates
+## Hook gates: commit, push, PR
 
-The commit hook (`guard_commit.py`) blocks `git commit` on any of:
+The hook (`guard_commit.py`) blocks `git commit` on any of:
 
 - **R1** current branch is `main` → create a branch first (`## Branch` above).
 - **R2** `--no-verify`/`-n` is present → not permitted.
@@ -156,5 +159,13 @@ The commit hook (`guard_commit.py`) blocks `git commit` on any of:
   then retry.
 - **R5** `-m` type is a publishing type with no packaged file staged → use a dev type instead.
 - **R6** `git add`/`rm`/`mv` runs before `git commit` in one command → run the commit separately.
+
+It also blocks:
+
+- **R7** `gh pr create` without `--draft` → add it.
+- **R8** a literal `gh pr create`/`edit` title that fails `lint-title` → fix the title.
+- **R9** `git commit --amend` with `HEAD` on `origin/main` → make a new commit.
+- **R10** a force push over `main`/`master` or a branch tip on `origin/main` → never
+  rewrite published history.
 
 Rationale: REFERENCE.md
