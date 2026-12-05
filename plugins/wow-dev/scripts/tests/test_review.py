@@ -270,6 +270,21 @@ class PriorTests(unittest.TestCase):
         )
         self.assertEqual(result["mode"], "incremental-eligible")
 
+    def test_quoted_digest_is_not_state(self):
+        digest = f"<!-- wow-dev:reviewed sha={SHA_B} mode=full since=- -->"
+        for body in (
+            f"<!-- wow-dev:review-pr -->\nsee `{digest}`",
+            f"<!-- wow-dev:review-pr -->\n> {digest}",
+            f"<!-- wow-dev:review-pr -->\n### Notes\n{digest}",
+        ):
+            self.assertIsNone(self.prior(comment(1, "me", body))["ownLastReport"], body)
+
+    def test_real_digest_wins_over_an_earlier_quoted_one(self):
+        quoted = f"> <!-- wow-dev:reviewed sha={SHA_B} mode=full since=- -->\n"
+        body = report(SHA_A).replace("review-pr -->\n", "review-pr -->\n" + quoted, 1)
+        result = self.prior(comment(1, "me", body.replace("\n", "\r\n")))
+        self.assertEqual(result["ownLastReport"]["reviewedSha"], SHA_A)
+
     def test_foreign_report_is_context_only(self):
         table = (
             "| ID | sev | where | problem | fix | reviewer |\n"

@@ -82,7 +82,16 @@ def live_report(comment: dict) -> dict | None:
     body = comment["body"]
     if not _markers.first_line_is(body, "review-pr"):
         return None
-    digest = _markers.parse(body, "reviewed")
+    # State sits above the first section; text below it may quote a marker or a box.
+    preamble = body.split("\n### ", 1)[0]
+    digest = next(
+        (
+            _markers.parse(line, "reviewed")
+            for line in preamble.splitlines()
+            if _markers.first_line_is(line.strip(), "reviewed")
+        ),
+        None,
+    )
     if digest is None or not _SHA_RE.fullmatch(digest.get("sha", "")):
         return None
     if digest.get("mode") not in ("full", "incremental"):
@@ -90,8 +99,7 @@ def live_report(comment: dict) -> dict | None:
     since = digest.get("since", "")
     if since != "-" and not _SHA_RE.fullmatch(since):
         return None
-    # The verdict box sits above the first section; text below it may quote one.
-    box = _VERDICT_RE.search(body.split("\n### ", 1)[0])
+    box = _VERDICT_RE.search(preamble)
     return {
         "id": comment["id"],
         "url": comment["url"],
