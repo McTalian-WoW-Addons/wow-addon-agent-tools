@@ -155,5 +155,6 @@ The commit hook (`guard_commit.py`) blocks `git commit` on any of:
 - **R4** staged packaged-dir content has no fresh passing check run → run `/wow-dev:run-checks`
   then retry.
 - **R5** `-m` type is a publishing type with no packaged file staged → use a dev type instead.
+- **R6** `git add`/`rm`/`mv` runs before `git commit` in one command → run the commit separately.
 
 Rationale: REFERENCE.md

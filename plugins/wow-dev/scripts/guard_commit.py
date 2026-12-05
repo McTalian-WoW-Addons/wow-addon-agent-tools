@@ -8,7 +8,7 @@ Reads one JSON hook payload from stdin (see docs/contract.md and DESIGN.md
 §1.5). Exits 0 (silently) to allow the tool call; exits 2 with a short
 message on stderr to block it. Never raises: any problem reading the
 payload, resolving the repo, or loading the profile is treated as "let the
-commit through" — this hook only blocks on its five explicit rules (R1-R5).
+commit through" — this hook only blocks on its six explicit rules (R1-R6).
 
 Deliberately has no dependency on checks.py or pr.py: the two tiny pieces it
 needs from them (reading the checks record, and deciding whether a set of
@@ -19,55 +19,56 @@ _common.py.
 from __future__ import annotations
 
 import re
-import shlex
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _common as C
+from _shell import split_commands
 
-# Matches a `git commit` invocation anywhere in a shell command string,
-# optionally preceded by `-C <path>`. Anchored to command start or a shell
-# separator (`;`, `&`, `|`) so `git commit` embedded in unrelated text (e.g.
-# inside a quoted string) mostly does not false-positive on its own -- exact
-# quoting is not attempted here, this is a fast pre-filter only.
-COMMIT_RE = re.compile(r"(^|[;&|]\s*)git\s+(-C\s+\S+\s+)?commit\b")
+# Fallback for a command that cannot be split (unterminated quoting): enough to
+# know a commit is being attempted, so R1, R3 and R4 still apply.
+COMMIT_RE = re.compile(r"(?:^|[;&|\n]\s*)git\s+(?:-C\s+\S+\s+)?commit\b")
 
-# Same shape, but capturing the -C path (if any) so the repo root can be
-# resolved relative to it rather than to the hook's `cwd`.
-COMMIT_CPATH_RE = re.compile(r"(?:^|[;&|]\s*)git\s+(?:-C\s+(?P<cpath>\S+)\s+)?commit\b")
+# Words that can precede `git` without changing which program runs.
+_PREFIX_WORDS = ("!", "{", "do", "elif", "else", "if", "then", "time", "until", "while")
+_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
 
-_SHELL_SEPARATORS = (";", "&", "&&", "|", "||")
+# git's global options that take their value as the next word.
+_GIT_VALUE_OPTIONS = ("-c", "--config-env", "--git-dir", "--namespace", "--work-tree")
+
+_STAGING_SUBCOMMANDS = ("add", "mv", "rm")
 
 
-def _extract_commit_args(command: str) -> list[str]:
-    """Return the argv tokens that follow the first `git ... commit` in
-    *command*, stopping at the next shell separator token or end of input.
-
-    Returns [] when the command cannot be tokenized (malformed quoting) or
-    no `git commit` invocation is found among the tokens -- callers must
-    treat that as "no flags detected", never as a reason to block.
-    """
-    try:
-        tokens = shlex.split(command)
-    except ValueError:
-        return []
-    n = len(tokens)
+def _parse_git(words: list[str]) -> tuple[str, list[str], list[str]] | None:
+    """Return (subcommand, args, -C paths) when *words* is a git invocation."""
     i = 0
-    while i < n:
-        if tokens[i] == "git":
-            j = i + 1
-            if j < n and tokens[j] == "-C" and j + 1 < n:
-                j += 2
-            if j < n and tokens[j] == "commit":
-                k = j + 1
-                args: list[str] = []
-                while k < n and tokens[k] not in _SHELL_SEPARATORS:
-                    args.append(tokens[k])
-                    k += 1
-                return args
+    while i < len(words) and (words[i] in _PREFIX_WORDS or _ASSIGNMENT_RE.match(words[i])):
         i += 1
-    return []
+    if i >= len(words) or words[i] != "git":
+        return None
+    i += 1
+    cpaths: list[str] = []
+    while i < len(words) and words[i].startswith("-"):
+        if words[i] == "-C":
+            cpaths += words[i + 1 : i + 2]
+            i += 2
+        elif words[i] in _GIT_VALUE_OPTIONS:
+            i += 2
+        else:
+            i += 1
+    if i >= len(words):
+        return None
+    return words[i], words[i + 1 :], cpaths
+
+
+def _git_calls(command: str, tool_name: str) -> list[tuple[str, list[str], list[str]]]:
+    """Return every git invocation in *command*, in the order they appear."""
+    try:
+        commands = split_commands(command, backslash_escapes=tool_name != "PowerShell")
+    except (ValueError, RecursionError):
+        return [("commit", [], [])] if COMMIT_RE.search(command) else []
+    return [call for words in commands if (call := _parse_git(words))]
 
 
 def _parse_commit_flags(args: list[str]) -> dict:
@@ -131,16 +132,26 @@ def _commit_type(message: str | None) -> str | None:
     return m.group(1).lower()
 
 
-def _resolve_start(command: str, cwd_raw: str) -> Path:
-    """Return the directory to resolve the repo root from: *cwd_raw*, or
-    *cwd_raw* joined with a `-C <path>` argument found in *command*."""
-    cwd = Path(cwd_raw)
-    m = COMMIT_CPATH_RE.search(command)
-    cpath = m.group("cpath") if m else None
-    if not cpath:
-        return cwd
-    p = Path(cpath)
-    return p if p.is_absolute() else cwd / p
+def _resolve_start(cpaths: list[str], cwd_raw: str) -> Path:
+    """Return the directory a git call runs in: *cwd_raw*, moved by each of its
+    `-C <path>` options in turn."""
+    start = Path(cwd_raw)
+    for cpath in cpaths:
+        start = start / cpath
+    return start
+
+
+def _staged_before_commit(calls: list[tuple[str, list[str], list[str]]], cwd_raw: str) -> str | None:
+    """Return the first staging subcommand that runs before a commit in the same
+    directory, or None."""
+    staged: dict[Path, str] = {}
+    for subcommand, _args, cpaths in calls:
+        where = _resolve_start(cpaths, cwd_raw).resolve()
+        if subcommand in _STAGING_SUBCOMMANDS:
+            staged.setdefault(where, subcommand)
+        elif subcommand == "commit" and where in staged:
+            return staged[where]
+    return None
 
 
 def _matches_guard(path: str, guard_paths: list[str]) -> bool:
@@ -180,12 +191,12 @@ def _block(*lines: str) -> None:
     sys.exit(2)
 
 
-def _check_rules(command: str, root: Path, profile: dict) -> None:
+def _check_rules(calls: list[tuple[str, list[str], list[str]]], cwd_raw: str, root: Path, profile: dict) -> None:
     kind = profile.get("kind")
     guard_paths = profile.get("guardPaths") or []
 
-    commit_args = _extract_commit_args(command)
-    flags = _parse_commit_flags(commit_args)
+    commits = [_parse_commit_flags(args) for subcommand, args, _ in calls if subcommand == "commit"]
+    flags = commits[0]
 
     # R1: current branch is main/master.
     branch = C.git("rev-parse", "--abbrev-ref", "HEAD", cwd=root)
@@ -196,7 +207,7 @@ def _check_rules(command: str, root: Path, profile: dict) -> None:
         )
 
     # R2: --no-verify / -n bypasses commit hooks.
-    if flags["no_verify"]:
+    if any(c["no_verify"] for c in commits):
         _block(
             "R2 blocked: --no-verify/-n bypasses commit hooks",
             "remove the flag and commit normally",
@@ -204,6 +215,15 @@ def _check_rules(command: str, root: Path, profile: dict) -> None:
 
     if kind == "unknown" or not guard_paths:
         return
+
+    # R6: the hook runs before the command, so staging done by the same command
+    # is invisible to R3 to R5. Checked first: their messages would mislead.
+    staging = _staged_before_commit(calls, cwd_raw)
+    if staging:
+        _block(
+            f"R6 blocked: 'git {staging}' and 'git commit' in one command, so staged files can't be checked",
+            f"run 'git {staging}' by itself, then 'git commit' as a separate command",
+        )
 
     # R3: untracked files under the packaged dir(s) break the in-game build.
     untracked = _untracked_under(root, guard_paths)
@@ -217,7 +237,7 @@ def _check_rules(command: str, root: Path, profile: dict) -> None:
 
     staged = _staged_files(root)
     effective = set(staged)
-    if flags["all"]:
+    if any(c["all"] for c in commits):
         effective |= set(_modified_tracked_files(root))
     effective_list = sorted(effective)
 
@@ -258,7 +278,7 @@ def main() -> int:
         return C.OK
 
     command = tool_input.get("command")
-    if not isinstance(command, str) or not COMMIT_RE.search(command):
+    if not isinstance(command, str) or "commit" not in command:
         return C.OK
 
     cwd_raw = payload.get("cwd")
@@ -266,7 +286,11 @@ def main() -> int:
         return C.OK
 
     try:
-        start = _resolve_start(command, cwd_raw)
+        calls = _git_calls(command, tool_name)
+        cpaths = next((c for subcommand, _, c in calls if subcommand == "commit"), None)
+        if cpaths is None:
+            return C.OK
+        start = _resolve_start(cpaths, cwd_raw)
         root = C.repo_root(start)
     except SystemExit:
         return C.OK
@@ -281,7 +305,7 @@ def main() -> int:
         return C.OK
 
     try:
-        _check_rules(command, root, profile)
+        _check_rules(calls, cwd_raw, root, profile)
     except SystemExit as exc:
         # Only our own _block() raises SystemExit(2) inside _check_rules;
         # propagate that (and only that) as the hook's real exit code.

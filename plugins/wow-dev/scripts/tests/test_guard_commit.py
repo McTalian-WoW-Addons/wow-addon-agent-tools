@@ -196,6 +196,134 @@ class TestR5PublishingType(GuardCommitTestCase):
         self.assertEqual(cp.returncode, 0, cp.stderr)
 
 
+class TestCommandSplitting(GuardCommitTestCase):
+    def _branch_repo(self) -> Path:
+        root = self._addon_repo()
+        self._feature_branch(root)
+        return root
+
+    def test_flags_of_later_commands_are_ignored(self):
+        root = self._branch_repo()
+        for command in (
+            "git commit -F msg; find . -iname x",
+            "git commit -F msg\nfind . -iname x",
+            "git commit -F msg && find . -iname x",
+            "git commit -F msg | head -n 3",
+            "git commit -m x&&ls -n",
+            "git commit -F msg 2>&1 | grep -n x",
+            "git commit -F msg # not -n",
+            "echo $(git commit -F msg) -n",
+        ):
+            with self.subTest(command=command):
+                cp = self._run(root, command)
+                self.assertEqual(cp.returncode, 0, cp.stderr)
+
+    def test_real_no_verify_blocks_around_separators(self):
+        root = self._branch_repo()
+        for command in (
+            "git commit -n -F msg; ls",
+            "ls; git commit -F msg -n",
+            "ls\ngit commit -n -F msg",
+            "git commit -m a; git commit -n -m b",
+            "git commit -F msg 2>&1 -n",
+            "git commit \\\n  -n -F msg",
+            "git -c a=b commit -n",
+            "git --no-pager commit -n",
+            "GIT_EDITOR=true git commit -n",
+            "if true; then git commit -n; fi",
+            'echo "$(git commit -n)"',
+            "(( x = 1 << 2 ))\ngit commit -n",
+            "cat <<EOF\nit's\nEOF\ngit commit -n",
+            "cat <<-EOF\n\ttext\n\tEOF\ngit commit -n",
+        ):
+            with self.subTest(command=command):
+                cp = self._run(root, command)
+                self.assertEqual(cp.returncode, 2, cp.stderr)
+                self.assertIn("R2", cp.stderr)
+
+    def test_commit_text_that_never_runs_is_ignored(self):
+        # On main, so any detected commit would block on R1.
+        root = self._addon_repo()
+        for command in (
+            "cat > notes.md <<'EOF'\ngit commit -n\nEOF",
+            "echo 'git commit -n'",
+            'echo "a; git commit -n"',
+            "ls # ; git commit",
+            "git log --grep commit",
+        ):
+            with self.subTest(command=command):
+                cp = self._run(root, command)
+                self.assertEqual(cp.returncode, 0, cp.stderr)
+
+    def test_commit_detected_after_newline_and_global_options(self):
+        root = self._addon_repo()
+        for command in ("ls\ngit commit -m 'docs: x'", "git -c a=b commit -m 'docs: x'"):
+            with self.subTest(command=command):
+                cp = self._run(root, command)
+                self.assertEqual(cp.returncode, 2)
+                self.assertIn("R1", cp.stderr)
+
+    def test_unterminated_quote_still_applies_r1(self):
+        root = self._addon_repo()
+        cp = self._run(root, "git commit -m 'docs: x")
+        self.assertEqual(cp.returncode, 2)
+        self.assertIn("R1", cp.stderr)
+
+    def test_heredoc_message_with_quotes_is_not_a_flag(self):
+        root = self._branch_repo()
+        command = "git commit -m \"$(cat <<'EOF'\ndocs: it's a \" -n thing\nEOF\n)\""
+        cp = self._run(root, command)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+
+    def test_powershell_keeps_backslashes_in_paths(self):
+        root = self._branch_repo()
+        cp = self._run(root, 'git commit -F "C:\\tmp\\" -n', tool_name="PowerShell")
+        self.assertEqual(cp.returncode, 2)
+        self.assertIn("R2", cp.stderr)
+
+
+class TestR6StageAndCommit(GuardCommitTestCase):
+    def _modified_repo(self) -> Path:
+        root = self._addon_repo()
+        self._feature_branch(root)
+        toc = root / "Addon" / "Addon.toc"
+        toc.write_text(toc.read_text(encoding="utf-8") + "## Notes: bump\n", encoding="utf-8")
+        return root
+
+    def test_blocks_staging_before_commit(self):
+        root = self._modified_repo()
+        for command in (
+            'git add Addon && git commit -m "chore: x"',
+            'git add Addon && git commit -m "feat: x"',
+            'git add -A\ngit commit -m "chore: x"',
+            'git rm Addon/Addon.toc; git commit -m "chore: x"',
+            'git mv a b && git commit -m "chore: x"',
+            'git -C . add Addon && git commit -m "chore: x"',
+            'git commit -m "docs: a" && git add Addon && git commit -m "chore: b"',
+        ):
+            with self.subTest(command=command):
+                cp = self._run(root, command)
+                self.assertEqual(cp.returncode, 2)
+                self.assertIn("R6", cp.stderr)
+
+    def test_blocks_before_r3_for_a_new_file(self):
+        root = self._modified_repo()
+        (root / "Addon" / "New.lua").write_text("-- new\n", encoding="utf-8")
+        cp = self._run(root, 'git add Addon && git commit -m "feat: x"')
+        self.assertEqual(cp.returncode, 2)
+        self.assertIn("R6", cp.stderr)
+
+    def test_allows_staging_after_commit_or_elsewhere(self):
+        root = self._modified_repo()
+        for command in (
+            'git commit -m "docs: x" && git add Addon',
+            'git -C ../other add x && git commit -m "docs: x"',
+        ):
+            with self.subTest(command=command):
+                cp = self._run(root, command)
+                self.assertEqual(cp.returncode, 0, cp.stderr)
+
+
 class TestUnknownKind(GuardCommitTestCase):
     def test_unknown_kind_on_feature_branch_allows(self):
         root = _helpers.make_temp_repo(
