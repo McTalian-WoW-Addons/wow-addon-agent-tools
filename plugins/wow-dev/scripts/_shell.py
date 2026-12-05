@@ -16,6 +16,9 @@ class _Splitter:
         self.pos = 0
         self.escapes = backslash_escapes
         self.commands: list[list[str]] = []
+        # Per command: the operators written before it, or None inside ``$( ... )``.
+        self.joins: list[str | None] = []
+        self.gap = ""
 
     def at(self, prefix: str) -> bool:
         return self.text.startswith(prefix, self.pos)
@@ -47,6 +50,8 @@ class _Splitter:
             end_word()
             if words:
                 self.commands.append(words)
+                self.joins.append(self.gap)
+                self.gap = ""
                 words = []
 
         def add(piece: str) -> None:
@@ -62,6 +67,7 @@ class _Splitter:
                 self.pos += 1
             elif ch == "\n":
                 end_command()
+                self.gap += ch
                 self.pos += 1
                 for delimiter, strip_tabs in heredocs:
                     self.skip_heredoc(delimiter, strip_tabs)
@@ -97,13 +103,16 @@ class _Splitter:
                 pending = operator
             elif ch in _SEPARATORS:
                 end_command()
+                self.gap += ch
                 self.pos += 1
             elif ch == "(":
                 end_command()
+                self.gap += ch
                 depth += 1
                 self.pos += 1
             elif ch == ")":
                 end_command()
+                self.gap += ch
                 self.pos += 1
                 if depth:
                     depth -= 1
@@ -129,7 +138,11 @@ class _Splitter:
         """Consume ``$( ... )``, collecting its commands, and return it as written."""
         start = self.pos
         self.pos += 2
+        outer, first = self.gap, len(self.commands)
+        self.gap = ""
         self.scan(nested=True)
+        self.gap = outer
+        self.joins[first:] = [None] * (len(self.commands) - first)
         return self.text[start : self.pos]
 
     def arithmetic(self) -> str:
@@ -166,14 +179,21 @@ class _Splitter:
         raise ValueError("unterminated double quote")
 
 
-def split_commands(text: str, backslash_escapes: bool = True) -> list[list[str]]:
-    """Return the argv of each simple command in *text*.
+def split_chain(text: str, backslash_escapes: bool = True) -> list[tuple[list[str], str | None]]:
+    """Return (argv, join) for each simple command in *text*.
 
-    Commands inside ``$( ... )`` are listed before the command that contains
-    them. Heredoc bodies, comments and redirections are dropped. Pass
+    *join* is the run of separator characters (``;``, ``&``, ``|``, newline,
+    parentheses) between the previous command and this one, or None for a
+    command inside ``$( ... )``, which is listed before the command that
+    contains it. Heredoc bodies, comments and redirections are dropped. Pass
     ``backslash_escapes=False`` for PowerShell, where ``\\`` is a path character.
     Raises ValueError on unterminated quoting.
     """
     splitter = _Splitter(text, backslash_escapes)
     splitter.scan()
-    return splitter.commands
+    return list(zip(splitter.commands, splitter.joins))
+
+
+def split_commands(text: str, backslash_escapes: bool = True) -> list[list[str]]:
+    """Return only the argv of each command in :func:`split_chain`."""
+    return [words for words, _join in split_chain(text, backslash_escapes)]

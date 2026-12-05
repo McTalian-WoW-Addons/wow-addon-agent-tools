@@ -531,6 +531,153 @@ class TestR10ForcePush(PublishedRepoTestCase):
         self.assertAllows(root, "git -C /no/such/dir push -f origin feature/test")
 
 
+class TestReviewBypasses(PublishedRepoTestCase):
+    def _ahead_repo(self) -> Path:
+        """Published main, and feature/test one commit ahead and not yet pushed."""
+        root = self._published_repo()
+        self._local_commit(root)
+        return root
+
+    def _other_worktree(self, root: Path, name: str, *, ahead: bool) -> Path:
+        path = root / ".worktrees" / name
+        _git(root, "worktree", "add", "-b", name, str(path), "refs/remotes/origin/main")
+        if ahead:
+            self._local_commit(path)
+        return path
+
+    def test_forced_matching_refspec_blocks(self):
+        root = self._ahead_repo()
+        self.assertBlocks(root, "R10", "git push -f origin :", "git push origin +:", "git push --force origin :")
+        self.assertAllows(root, "git push origin :")
+
+    def test_forced_wildcard_under_heads_blocks(self):
+        root = self._ahead_repo()
+        self.assertBlocks(
+            root,
+            "R10",
+            "git push origin '+refs/heads/*:refs/heads/*'",
+            "git push -f origin 'refs/heads/*'",
+            "git push -f origin 'refs/*:refs/*'",
+        )
+        self.assertAllows(
+            root,
+            "git push origin 'refs/heads/*:refs/heads/*'",
+            "git push -f origin 'refs/tags/*:refs/tags/*'",
+        )
+
+    def test_every_false_spelling_of_draft_blocks(self):
+        root = self._addon_repo()
+        spellings = ("0", "f", "F", "false", "FALSE", "False")
+        self.assertBlocks(root, "R7", *(f"gh pr create --draft={v} --fill" for v in spellings))
+        self.assertBlocks(root, "R7", *(f"gh pr create -d={v} --fill" for v in spellings))
+        self.assertAllows(root, "gh pr create --draft=true --fill", "gh pr create -d=T --fill")
+
+    def test_amend_is_exempt_only_after_a_commit_joined_by_and(self):
+        root = self._published_repo()
+        self.assertBlocks(
+            root,
+            "R9",
+            "git commit -m 'docs: x'; git commit --amend",
+            "git commit -m 'docs: x'\ngit commit --amend",
+            "git commit -m 'docs: x' || git commit --amend",
+            "git commit -m 'docs: x' | cat && git commit --amend",
+            "git commit -m 'docs: x' || true && git commit --amend",
+            "git commit --dry-run && git commit --amend",
+            "! git commit -m 'docs: x' && git commit --amend",
+            "echo $(git commit -m 'docs: x') && git commit --amend",
+        )
+        self.assertAllows(
+            root,
+            "git commit -m 'docs: x' && ls && git commit --amend",
+            "git commit -m 'docs: x' &&\ngit commit --amend",
+            "git commit -m 'docs: x' && git commit --amend -m \"$(date)\"",
+        )
+
+    def test_amend_follows_a_literal_cd(self):
+        root = self._published_repo()
+        local = self._other_worktree(root, "local", ahead=True)
+        self.assertAllows(root, f"cd {local} && git commit --amend", "cd .worktrees/local; git commit --amend")
+        self.assertBlocks(local, "R9", f"cd {root} && git commit --amend", f"cd {local} && git -C {root} commit --amend")
+
+    def test_force_push_follows_a_literal_cd(self):
+        root = self._published_repo()
+        local = self._other_worktree(root, "local", ahead=True)
+        self._track(local, "local")
+        published = self._other_worktree(root, "published", ahead=False)
+        self._track(published, "published")
+        _git(local, "update-ref", "refs/remotes/origin/local", "HEAD")
+        self.assertAllows(published, f"cd {local} && git push -f")
+        self.assertBlocks(local, "R10", f"cd {published} && git push -f")
+
+    def test_unfollowable_cd_allows_what_needs_the_directory(self):
+        root = self._published_repo()
+        self.assertAllows(
+            root,
+            'cd "$DIR" && git commit --amend',
+            "cd - && git commit --amend",
+            "cd /no/such/dir; git commit --amend",
+            "(cd sub && ls); git commit --amend",
+            "cd Addon | cat; git commit --amend",
+            'cd "$DIR" && git push -f',
+        )
+        self.assertBlocks(root, "R10", 'cd "$DIR" && git push -f origin main')
+        self.assertBlocks(root, "R9", f'cd "$DIR" && git -C {root} commit --amend')
+
+    def test_powershell_backtick_continuation(self):
+        root = self._ahead_repo()
+        cp = self._run(root, "gh pr create `\n  --draft --fill", tool_name="PowerShell")
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        for command in ("git push `\n  -f origin main", "git push `\r\n  -f origin main"):
+            cp = self._run(root, command, tool_name="PowerShell")
+            self.assertEqual(cp.returncode, 2, cp.stderr)
+            self.assertIn("R10", cp.stderr)
+
+    def test_abbreviated_long_options(self):
+        root = self._published_repo()
+        self.assertBlocks(root, "R9", "git commit --amen", "git commit --am --no-edit")
+        self.assertBlocks(root, "R10", "git push --force-w origin main", "git push --forc origin main")
+        self.assertAllows(root, "git push --fol origin main", "git commit --al -m 'docs: x'")
+
+    def test_mirror_is_forced(self):
+        root = self._ahead_repo()
+        self.assertBlocks(root, "R10", "git push --mirror", "git push --mirror origin")
+        self.assertAllows(root, "git push --mirror --dry-run origin")
+
+    def test_wrapped_and_absolute_programs(self):
+        root = self._ahead_repo()
+        self.assertBlocks(root, "R10", "command git push -f origin main", "/usr/bin/git push -f origin main")
+        self.assertBlocks(root, "R7", "env GH_PAGER= gh pr create --fill", "/usr/bin/gh pr create --fill")
+        self.assertBlocks(root, "R10", "env -u X -i git push -f origin main")
+        self.assertAllows(root, "command -v git push -f origin main", "env | grep gh")
+
+    def test_web_message_names_a_working_command(self):
+        root = self._addon_repo()
+        for command in ("gh pr create --web", "gh pr create -w"):
+            cp = self._run(root, command)
+            self.assertEqual(cp.returncode, 2, cp.stderr)
+            self.assertIn("drop --web", cp.stderr)
+
+    def test_bare_force_push_under_matching_blocks(self):
+        root = self._ahead_repo()
+        _git(root, "config", "push.default", "matching")
+        self.assertBlocks(root, "R10", "git push -f", "git push -f origin")
+        self.assertAllows(root, "git push", "git push -f origin feature/test")
+
+
+class TestRuleGroupsRunSeparately(PublishedRepoTestCase):
+    def test_bad_repo_json_still_applies_later_rules_without_noise(self):
+        root = self._addon_repo()
+        (root / ".claude").mkdir()
+        (root / ".claude" / "repo.json").write_text('{"nope": 1}', encoding="utf-8")
+        for rule, command in (
+            ("R7", "git commit -m x && gh pr create --fill"),
+            ("R10", "git commit -m x && git push -f origin main"),
+        ):
+            cp = self._run(root, command)
+            self.assertEqual(cp.returncode, 2, cp.stderr)
+            self.assertTrue(cp.stderr.startswith(f"{rule} blocked"), cp.stderr)
+
+
 class TestUnknownKind(GuardCommitTestCase):
     def test_unknown_kind_on_feature_branch_allows(self):
         root = _helpers.make_temp_repo(

@@ -20,6 +20,8 @@ _common.py. The title lint is imported from pr.py so the two cannot disagree.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import re
 import sys
 from pathlib import Path
@@ -27,7 +29,7 @@ from typing import NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _common as C
-from _shell import split_commands
+from _shell import split_chain
 from pr import _lint_title
 
 # Fallback for a command that cannot be split (unterminated quoting): enough to
@@ -45,6 +47,15 @@ _STAGING_SUBCOMMANDS = ("add", "mv", "rm")
 
 _PROTECTED_BRANCHES = ("main", "master")
 _PUBLISHED_REF = "refs/remotes/origin/main"
+
+# The spellings Go's flag parser (and so `gh`) reads as false.
+_GO_FALSE = ("0", "f", "F", "false", "FALSE", "False")
+
+# Commands that move the shell; only a plain `cd <literal path>` is followed.
+_DIR_COMMANDS = ("cd", "chdir", "popd", "pushd", "pop-location", "push-location", "set-location", "sl")
+
+# `git commit` options under which nothing is committed.
+_COMMIT_DRY_RUN_OPTIONS = ("--dry-run", "--long", "--porcelain", "--short")
 
 # `git push` options that take their value as the next word.
 _PUSH_VALUE_OPTIONS = ("--exec", "--push-option", "--receive-pack", "--repo")
@@ -66,7 +77,7 @@ _GH_SHORT_OPTIONS = {
     "create": {
         "a": "--assignee", "B": "--base", "b": "--body", "F": "--body-file", "H": "--head",
         "l": "--label", "m": "--milestone", "p": "--project", "R": "--repo", "r": "--reviewer",
-        "T": "--template", "t": "--title", "d": "--draft", "h": "--help",
+        "T": "--template", "t": "--title", "d": "--draft", "h": "--help", "w": "--web",
     },
     "edit": {
         "B": "--base", "b": "--body", "F": "--body-file", "m": "--milestone", "R": "--repo",
@@ -79,12 +90,35 @@ class _Blocked(Exception):
     """A rule matched; the arguments are the lines to show."""
 
 
+def _program_name(word: str) -> str:
+    return word.rsplit("/", 1)[-1]
+
+
+def _skip_env_options(words: list[str], i: int) -> int:
+    """Return the index after `env`'s options, or the end when they move the
+    command elsewhere (`-C`) or hide it in a string (`-S`)."""
+    while i < len(words) and words[i].startswith("-"):
+        if words[i].startswith(("-C", "-S", "--chdir", "--split-string")):
+            return len(words)
+        i += 2 if words[i] in ("-u", "--unset") else 1
+    return i
+
+
 def _program_args(words: list[str], program: str) -> list[str] | None:
     """Return the arguments of *words* when it runs *program*, else None."""
     i = 0
-    while i < len(words) and (words[i] in _PREFIX_WORDS or _ASSIGNMENT_RE.match(words[i])):
-        i += 1
-    if i >= len(words) or words[i] != program:
+    while i < len(words):
+        if words[i] in _PREFIX_WORDS or _ASSIGNMENT_RE.match(words[i]):
+            i += 1
+        elif _program_name(words[i]) == "env":
+            i = _skip_env_options(words, i + 1)
+        elif _program_name(words[i]) == "command":
+            i += 1
+            while i < len(words) and words[i] in ("-p", "--"):
+                i += 1
+        else:
+            break
+    if i >= len(words) or _program_name(words[i]) != program:
         return None
     return words[i + 1 :]
 
@@ -161,12 +195,77 @@ def _parse_gh_options(action: str, args: list[str]) -> dict[str, str | None]:
     return found
 
 
-def _split(command: str, tool_name: str) -> list[list[str]] | None:
-    """Return the argv of each command in *command*, or None when it cannot be read."""
+def _split(command: str, tool_name: str) -> list[tuple[list[str], str | None]] | None:
+    """Return (argv, join) for each command, or None when it cannot be read."""
+    powershell = tool_name == "PowerShell"
+    if powershell:
+        command = re.sub(r"(?<!`)`\r?\n", " ", command)  # line continuation
     try:
-        return split_commands(command, backslash_escapes=tool_name != "PowerShell")
+        return split_chain(command, backslash_escapes=not powershell)
     except (ValueError, RecursionError):
         return None
+
+
+def _operator(join: str) -> str:
+    """Return the shell operator in *join*: "&&", "||", "|", "&", ";" or ""."""
+    return re.sub(r"[\n()]", "", join)
+
+
+def _is_dynamic(word: str) -> bool:
+    """True when the shell would expand *word*, so its value cannot be read here."""
+    return "$" in word or "`" in word
+
+
+def _change_dir(words: list[str], here: Path | None) -> Path | None:
+    """Return where *words*, a directory command, leaves the shell, or None when
+    that is not a plain `cd` to a literal, existing directory."""
+    if words[0] != "cd":
+        return None
+    args = [w for w in words[1:] if w not in ("-L", "-P", "--")]
+    if len(args) != 1 or args[0] == "-" or _is_dynamic(args[0]):
+        return None
+    target = Path(args[0]).expanduser()
+    if not target.is_absolute():
+        if here is None:
+            return None
+        target = here / target
+    return target if target.is_dir() else None
+
+
+def _locate(chain: list[tuple[list[str], str | None]], cwd_raw: str) -> list[tuple[list[str], str | None, Path | None]]:
+    """Return (argv, join, directory) for each command of *chain*.
+
+    A literal `cd` is followed. The directory becomes None (unknown, so rules
+    that need it allow) after any other directory command: a dynamic or missing
+    path, `pushd`, one in a subshell, pipeline, background job, `||` branch,
+    conditional block or `$( ... )`.
+    """
+    subshell = any(join and ("(" in join or ")" in join) for _, join in chain)
+    here: Path | None = Path(cwd_raw)
+    moved_inside = False
+    located = []
+    for index, (words, join) in enumerate(chain):
+        located.append((words, join, None if join is None and moved_inside else here))
+        name = next((w for w in words if w not in _PREFIX_WORDS), "")
+        if name.lower() not in _DIR_COMMANDS:
+            continue
+        if join is None:
+            moved_inside = True
+            continue
+        after = next((j for _, j in chain[index + 1 :] if j is not None), "")
+        plain = not subshell and all(_operator(j) in ("", "&&", ";") for j in (join, after))
+        here = _change_dir(words, here) if plain else None
+    return located
+
+
+def _directory(cpaths: list[str], here: Path | None) -> Path | None:
+    """Return *here* moved by each `-C <path>`; an absolute one makes it known."""
+    for cpath in cpaths:
+        if Path(cpath).is_absolute():
+            here = Path(cpath)
+        elif here is not None:
+            here = here / cpath
+    return here
 
 
 def _git_calls(command: str, commands: list[list[str]] | None) -> list[tuple[str, list[str], list[str]]]:
@@ -179,7 +278,8 @@ def _git_calls(command: str, commands: list[list[str]] | None) -> list[tuple[str
 def _parse_commit_flags(args: list[str]) -> dict:
     """Parse commit argv tokens into the flags this hook cares about.
 
-    Returns {"no_verify": bool, "all": bool, "amend": bool, "message": str | None}.
+    Returns {"no_verify": bool, "all": bool, "amend": bool, "dry_run": bool,
+    "message": str | None}.
     The value of `-m`/`--message` (in any spelling) is taken verbatim as a
     single opaque token and never itself scanned for flags, matching the
     "not inside -m text" requirement for R2.
@@ -187,6 +287,7 @@ def _parse_commit_flags(args: list[str]) -> dict:
     no_verify = False
     all_flag = False
     amend = False
+    dry_run = False
     message: str | None = None
     skip_next = False
     for tok in args:
@@ -200,8 +301,10 @@ def _parse_commit_flags(args: list[str]) -> dict:
             no_verify = True
         elif tok == "--all":
             all_flag = True
-        elif tok == "--amend":
+        elif tok.startswith("--am") and "--amend".startswith(tok):
             amend = True
+        elif tok in _COMMIT_DRY_RUN_OPTIONS:
+            dry_run = True
         elif tok in ("-m", "--message"):
             skip_next = True
         elif tok.startswith("--message="):
@@ -225,7 +328,7 @@ def _parse_commit_flags(args: list[str]) -> dict:
                         skip_next = True
                     break
                 j += 1
-    return {"no_verify": no_verify, "all": all_flag, "amend": amend, "message": message}
+    return {"no_verify": no_verify, "all": all_flag, "amend": amend, "dry_run": dry_run, "message": message}
 
 
 def _commit_type(message: str | None) -> str | None:
@@ -378,28 +481,44 @@ def _check_commits(calls: list[tuple[str, list[str], list[str]]], cwd_raw: str) 
     _check_rules(calls, cwd_raw, root, C.load_profile(root))
 
 
-def _query(where: Path, *args: str) -> str | None:
-    """Return the output of a git query in *where*, or None when it fails."""
-    proc = C.run(["git", *args], cwd=where)
+def _query(where: Path | None, *args: str) -> str | None:
+    """Return the output of a git query in *where*, or None when it fails or
+    the directory is unknown or missing."""
+    if where is None:
+        return None
+    try:
+        proc = C.run(["git", *args], cwd=where)
+    except OSError:
+        return None
     return proc.stdout.strip() if proc.returncode == 0 else None
 
 
-def _is_published(where: Path, ref: str) -> bool:
+def _is_published(where: Path | None, ref: str) -> bool:
     """True only when *ref* and origin/main both exist and *ref* is its ancestor."""
     return _query(where, "merge-base", "--is-ancestor", ref, _PUBLISHED_REF) is not None
 
 
-def _check_amend(calls: list[tuple[str, list[str], list[str]]], cwd_raw: str) -> None:
+def _check_amend(located: list[tuple[list[str], str | None, Path | None]]) -> None:
     """R9: amending a commit that is already on origin/main."""
+    # Directories where an earlier commit must have succeeded for the shell to
+    # get this far (joined by `&&` only), so HEAD there is a new, local commit.
     committed: set[Path] = set()
-    for subcommand, args, cpaths in calls:
-        if subcommand != "commit":
+    for words, join, here in located:
+        if join is not None and _operator(join) != "&&":
+            committed.clear()
+        call = _parse_git(words)
+        if call is None or call[0] != "commit":
             continue
-        where = _resolve_start(cpaths, cwd_raw).resolve()
-        # After an earlier commit in this command, HEAD is a new, unpublished one.
-        if where not in committed and _parse_commit_flags(args)["amend"] and _is_published(where, "HEAD"):
+        where = _directory(call[2], here)
+        if where is None:
+            continue
+        where = where.resolve()
+        flags = _parse_commit_flags(call[1])
+        exempt = join is not None and where in committed
+        if flags["amend"] and not exempt and _is_published(where, "HEAD"):
             _block("R9 blocked: amend of a published commit", "HEAD is published; make a new commit")
-        committed.add(where)
+        if join is not None and words[0] != "!" and not flags["dry_run"]:
+            committed.add(where)
 
 
 def _parse_push(args: list[str]) -> dict:
@@ -417,12 +536,14 @@ def _parse_push(args: list[str]) -> dict:
                 value = next(words, "")
             if name == "--repo":
                 repo = value
-            elif name in _PUSH_FORCE_OPTIONS:
-                push["force"] = True
+            elif name.startswith("--forc") and any(o.startswith(name) for o in _PUSH_FORCE_OPTIONS):
+                push["force"] = True  # git accepts abbreviated long options
             elif name == "--dry-run":
                 push["dry_run"] = True
-            elif name in ("--all", "--branches", "--mirror"):
+            elif name in ("--all", "--branches"):
                 push["all"] = True
+            elif name.startswith("--m") and "--mirror".startswith(name):
+                push["all"] = push["force"] = True
             elif name == "--tags":
                 push["tags"] = True
         elif tok.startswith("-") and len(tok) > 1:
@@ -442,12 +563,7 @@ def _parse_push(args: list[str]) -> dict:
     return push
 
 
-def _is_dynamic(word: str) -> bool:
-    """True when the shell would expand *word*, so its value cannot be read here."""
-    return "$" in word or "`" in word
-
-
-def _default_target(where: Path, remote: str | None) -> tuple[str, str | None] | None:
+def _default_target(where: Path | None, remote: str | None) -> tuple[str, str | None] | None:
     """Return (branch, remote-tracking ref) that a push without a refspec updates."""
     current = _query(where, "symbolic-ref", "--quiet", "--short", "HEAD")
     if current is None:
@@ -460,7 +576,7 @@ def _default_target(where: Path, remote: str | None) -> tuple[str, str | None] |
     return current, f"refs/remotes/{remote}/{current}" if remote else None
 
 
-def _forced_targets(push: dict, where: Path) -> list[tuple[str, str | None]]:
+def _forced_targets(push: dict, where: Path | None) -> list[tuple[str, str | None]]:
     """Return (branch, remote-tracking ref) for each branch *push* would force."""
     remote = push["remote"]
     if not push["refspecs"]:
@@ -482,17 +598,39 @@ def _forced_targets(push: dict, where: Path) -> list[tuple[str, str | None]]:
     return targets
 
 
-def _check_pushes(calls: list[tuple[str, list[str], list[str]]], cwd_raw: str) -> None:
-    """R10: a force push that rewrites published history."""
-    for subcommand, args, cpaths in calls:
-        if subcommand != "push":
+def _forces_every_branch(push: dict, where: Path | None) -> bool:
+    """True when *push* force-updates branches without naming them, main included."""
+    if push["force"] and push["all"]:
+        return True
+    if push["force"] and not push["refspecs"] and not push["tags"]:
+        return _query(where, "config", "--get", "push.default") == "matching"
+    for refspec in push["refspecs"]:
+        if not (push["force"] or refspec.startswith("+")):
             continue
-        push = _parse_push(args)
+        refspec = refspec.removeprefix("+")
+        if refspec == ":":
+            return True
+        destination = refspec.rpartition(":")[2]
+        if "*" in destination and (
+            not destination.startswith("refs/") or destination.startswith(("refs/heads/", "refs/*"))
+        ):
+            return True
+    return False
+
+
+def _check_pushes(located: list[tuple[list[str], str | None, Path | None]]) -> None:
+    """R10: a force push that rewrites published history."""
+    for words, _join, here in located:
+        call = _parse_git(words)
+        if call is None or call[0] != "push":
+            continue
+        push = _parse_push(call[1])
         if push["dry_run"]:
             continue
-        if push["all"] and push["force"]:
+        # An unknown directory still lets a push that names main be judged.
+        where = _directory(call[2], here)
+        if _forces_every_branch(push, where):
             _block("R10 blocked: force push of all branches", "never rewrite published history")
-        where = _resolve_start(cpaths, cwd_raw)
         for branch, ref in _forced_targets(push, where):
             if branch in _PROTECTED_BRANCHES or (ref and _is_published(where, ref)):
                 _block(f"R10 blocked: force push to '{branch}'", "never rewrite published history")
@@ -508,8 +646,11 @@ def _check_gh(commands: list[list[str]]) -> None:
         options = _parse_gh_options(action, args)
         if "--help" in options:
             continue
-        if action == "create" and ("--draft" not in options or options["--draft"] in ("false", "0")):
-            _block("R7 blocked: 'gh pr create' without --draft", "open PRs as drafts: add --draft")
+        if action == "create" and ("--draft" not in options or options["--draft"] in _GO_FALSE):
+            fix = "open PRs as drafts: add --draft"
+            if "--web" in options:
+                fix = "gh rejects --draft with --web: drop --web and pass --draft with --title and --body-file"
+            _block("R7 blocked: 'gh pr create' without --draft", fix)
         title = options.get("--title")
         if title is None or _is_dynamic(title):
             continue
@@ -540,20 +681,25 @@ def main() -> int:
         return C.OK
 
     try:
-        commands = _split(command, tool_name)
+        chain = _split(command, tool_name)
+        commands = None if chain is None else [words for words, _ in chain]
         calls = _git_calls(command, commands)
+        located = _locate(chain or [], cwd_raw)
     except Exception:
         return C.OK
 
     checks = (
         lambda: _check_commits(calls, cwd_raw),
-        lambda: _check_amend(calls, cwd_raw),
-        lambda: _check_pushes(calls, cwd_raw),
+        lambda: _check_amend(located),
+        lambda: _check_pushes(located),
         lambda: _check_gh(commands or []),
     )
     for check in checks:
         try:
-            check()
+            # C.die() prints before raising; a skipped rule must not add its
+            # error text to a later rule's block message.
+            with contextlib.redirect_stderr(io.StringIO()):
+                check()
         except _Blocked as blocked:
             print(*blocked.args, sep="\n", file=sys.stderr)
             return 2
