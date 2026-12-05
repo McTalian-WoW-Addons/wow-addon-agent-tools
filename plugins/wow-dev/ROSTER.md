@@ -16,7 +16,7 @@ Skills cite this file by path; never inline it. `<AddonDir>` and `<SpecDir>` are
 One owner per file; ownership never overlaps.
 
 ## Reviewers
-Spawn every reviewer whose trigger saw a diff, in one message. Name the ones skipped and why. `review.py select` reads these lines: `` - `wow-dev:<name>` — `<glob>`[, `<glob>`…][; if <cond>] ``; `**` crosses `/`, `*` does not; `<cond>` is `flavors>=2`, `has.i18n` or `always` (runs whatever changed).
+Spawn every reviewer whose trigger saw a diff, in one message. Name the ones skipped and why. `review.py select` reads these lines: `` - `wow-dev:<name>` — `<glob>`[, `<glob>`…][; if <cond>] ``; A `**` segment spans zero or more folders (`**/x` matches a root `x`; a trailing `/**` needs a path below); `*` never crosses `/`. `<cond>` is `flavors>=2` (two or more distinct flavor names in the repo profile), `has.i18n` or `always` (runs whatever changed).
 - `wow-dev:lua-convention-reviewer` — `<AddonDir>/**/*.lua`, `<SpecDir>/**`, `**/*.xml`, `**/*.toc`
 - `wow-dev:flavor-compat-reviewer` — `<AddonDir>/**/*.lua`; if flavors>=2
 - `wow-dev:localization-reviewer` — `<AddonDir>/**/*.lua`, `<AddonDir>/locale/**`; if has.i18n
