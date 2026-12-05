@@ -1,0 +1,167 @@
+"""Agent registration agreement: agent files, ROSTER.md, AGENT_ROSTER_NAMES, workflows.
+
+Every check takes a plugin dir and returns a list of problem strings, so the
+same code runs against the real plugin and against planted-failure fixtures.
+
+Run: uv run --no-project python -m unittest \
+    plugins/wow-dev/scripts/tests/test_roster.py -v
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+import sys
+import unittest
+from collections import Counter
+from pathlib import Path
+
+SCRIPTS_DIR = Path(__file__).resolve().parent.parent
+PLUGIN_DIR = SCRIPTS_DIR.parent
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "roster"
+
+sys.path.insert(0, str(SCRIPTS_DIR))
+
+import doclint  # noqa: E402
+
+MENTION_RE = re.compile(r"`wow-dev:([A-Za-z0-9_-]+)`")
+# A registration row: the name opens a bullet, a numbered item or a table row.
+# Other mentions (a boundary-reviewer cell, prose) are references, not rows.
+ROW_RE = re.compile(r"^(?:-|\d+\.|\|)\s*`wow-dev:([A-Za-z0-9_-]+)`", re.MULTILINE)
+AGENT_TYPE_RE = re.compile(r"""\bagentType\s*:\s*(['"])wow-dev:(.*?)\1""")
+MODEL_RE = re.compile(r"""\bmodel\s*:\s*(['"])(.*?)\1""")
+
+
+def agent_stems(plugin_dir: Path) -> set[str]:
+    return {p.stem for p in (plugin_dir / "agents").glob("*.md")}
+
+
+def roster_names(plugin_dir: Path) -> tuple[str, ...]:
+    """Read AGENT_ROSTER_NAMES from the plugin dir's doclint.py without importing it."""
+    tree = ast.parse((plugin_dir / "scripts" / "doclint.py").read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.AnnAssign):
+            targets = [node.target]
+        elif isinstance(node, ast.Assign):
+            targets = node.targets
+        else:
+            continue
+        if any(isinstance(t, ast.Name) and t.id == "AGENT_ROSTER_NAMES" for t in targets):
+            return tuple(ast.literal_eval(node.value))
+    raise AssertionError(f"AGENT_ROSTER_NAMES not found under {plugin_dir}")
+
+
+def workflow_files(plugin_dir: Path) -> list[Path]:
+    """Every workflow under *plugin_dir*, skipping the planted ones in test fixtures."""
+    return sorted(
+        p
+        for p in plugin_dir.glob("**/*.workflow.js")
+        if "fixtures" not in p.relative_to(plugin_dir).parts
+    )
+
+
+def check_roster_rows(plugin_dir: Path) -> list[str]:
+    text = (plugin_dir / "ROSTER.md").read_text(encoding="utf-8")
+    stems = agent_stems(plugin_dir)
+    rows = Counter(ROW_RE.findall(text))
+    problems = [
+        f"agents/{stem}.md has {rows[stem]} ROSTER.md rows, need exactly 1"
+        for stem in sorted(stems)
+        if rows[stem] != 1
+    ]
+    problems += [
+        f"ROSTER.md names wow-dev:{name} but agents/{name}.md does not exist"
+        for name in sorted(set(MENTION_RE.findall(text)) - stems)
+    ]
+    return problems
+
+
+def check_roster_names(plugin_dir: Path) -> list[str]:
+    stems = agent_stems(plugin_dir)
+    names = set(roster_names(plugin_dir))
+    problems = [f"AGENT_ROSTER_NAMES is missing {n}" for n in sorted(stems - names)]
+    problems += [
+        f"AGENT_ROSTER_NAMES lists {n} but agents/{n}.md does not exist"
+        for n in sorted(names - stems)
+    ]
+    return problems
+
+
+def check_workflow_agent_types(plugin_dir: Path) -> list[str]:
+    stems = agent_stems(plugin_dir)
+    return [
+        f"{path.name}: agentType wow-dev:{name} has no agent file"
+        for path in workflow_files(plugin_dir)
+        for _, name in AGENT_TYPE_RE.findall(path.read_text(encoding="utf-8"))
+        if name not in stems
+    ]
+
+
+def check_workflow_models(plugin_dir: Path) -> list[str]:
+    return [
+        f"{path.name}: model {model!r} is not one of {sorted(doclint.VALID_MODELS)}"
+        for path in workflow_files(plugin_dir)
+        for _, model in MODEL_RE.findall(path.read_text(encoding="utf-8"))
+        if model not in doclint.VALID_MODELS
+    ]
+
+
+class RealPluginTests(unittest.TestCase):
+    def require_workflows(self) -> None:
+        if not workflow_files(PLUGIN_DIR):
+            self.skipTest("no *.workflow.js files in the plugin")
+
+    def test_roster_rows_match_agent_files(self) -> None:
+        self.assertEqual(check_roster_rows(PLUGIN_DIR), [])
+
+    def test_agent_roster_names_match_agent_files(self) -> None:
+        self.assertEqual(check_roster_names(PLUGIN_DIR), [])
+
+    def test_workflow_agent_types_resolve(self) -> None:
+        self.require_workflows()
+        self.assertEqual(check_workflow_agent_types(PLUGIN_DIR), [])
+
+    def test_workflow_models_are_aliases(self) -> None:
+        self.require_workflows()
+        self.assertEqual(check_workflow_models(PLUGIN_DIR), [])
+
+
+class FixtureTests(unittest.TestCase):
+    def test_clean_fixture_passes_every_check(self) -> None:
+        plugin = FIXTURES / "clean"
+        self.assertTrue(workflow_files(plugin))
+        for check in (
+            check_roster_rows,
+            check_roster_names,
+            check_workflow_agent_types,
+            check_workflow_models,
+        ):
+            with self.subTest(check=check.__name__):
+                self.assertEqual(check(plugin), [])
+
+    def test_agent_file_missing_from_roster_fails(self) -> None:
+        problems = check_roster_rows(FIXTURES / "unregistered")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("agents/gamma-verifier.md has 0", problems[0])
+
+    def test_stale_roster_names_entry_fails(self) -> None:
+        problems = check_roster_names(FIXTURES / "stale_names")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("gone-reviewer", problems[0])
+
+    def test_unresolved_workflow_agent_type_fails(self) -> None:
+        problems = check_workflow_agent_types(FIXTURES / "workflow_bad")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("missing-reviewer", problems[0])
+
+    def test_full_model_id_in_workflow_fails(self) -> None:
+        problems = check_workflow_models(FIXTURES / "workflow_bad")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("claude-opus-4", problems[0])
+
+    def test_workflow_checks_see_nothing_without_workflow_files(self) -> None:
+        self.assertEqual(workflow_files(FIXTURES / "unregistered"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

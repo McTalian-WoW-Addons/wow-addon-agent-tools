@@ -32,7 +32,7 @@ BUDGET_CLAUDE_MD: int = 2048
 BUDGET_SKILL_MD: int = 6144
 BUDGET_SKILL_MD_LARGE: int = 8192
 BUDGET_AGENT_MD: int = 4096
-BUDGET_ROSTER_MD: int = 2560
+BUDGET_ROSTER_MD: int = 4096
 BUDGET_CONVENTIONS_MD: int = 4096
 
 LARGE_SKILLS: frozenset[str] = frozenset({"work-item", "review-pr"})
