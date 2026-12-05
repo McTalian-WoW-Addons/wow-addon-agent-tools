@@ -1,26 +1,43 @@
 ---
 name: review-pr
-description: Review one open PR in an addon repo without changing it — check out the head in a worktree, run the canonical checks and commit lint, fan out the reviewer roster by changed paths, verify claims in the PR body, and post one findings report comment. Trigger on /wow-dev:review-pr <pr-number>, or "review PR N", "self-review before merge".
+description: Review one open PR by number without changing it — check out the head in a worktree, run checks and commit lint, fan out the reviewer roster, verify PR body claims, and post one findings comment. Start only when a PR number is given: /wow-dev:review-pr <n>, "review PR <n>", or "use the wow-dev:review-pr skill to review PR <n>". Never start on a vague mention of reviewing.
 argument-hint: <pr-number>
-disable-model-invocation: true
 ---
 
 # /wow-dev:review-pr — review one open PR without changing it
 
 ## 1. Fetch
 
+No PR number in the request: stop and ask for one. Never guess a PR.
+
 ```bash
 gh pr view <pr-number> --json number,title,body,headRefName,baseRefName,files
 ```
 
-Use `EnterWorktree` to get an isolated checkout, then run inside it:
+Choose where to check out. Run in the current directory; it prints the git dir, the common
+dir and the branch:
+
+```bash
+git rev-parse --path-format=absolute --git-dir --git-common-dir --abbrev-ref HEAD
+```
+
+| Result | Mode |
+| --- | --- |
+| Git dir differs from common dir (linked worktree) **and** branch starts with `worktree-bridge-cse_` | In place |
+| Anything else | New worktree |
+
+- **In place:** `git status --porcelain` must print nothing; otherwise stop and report it.
+  Do not call `EnterWorktree`.
+- **New worktree:** use `EnterWorktree` to get an isolated checkout and work inside it.
+
+Then, in either mode:
 
 ```bash
 gh pr checkout <pr-number>
 ```
 
-Record the worktree's absolute path as `TREE`. Every command and every reviewer prompt
-below runs against `TREE`.
+Record the checkout's absolute path (`git rev-parse --show-toplevel`) as `TREE`. Every
+command and every reviewer prompt below runs against `TREE`.
 
 ## 2. Mechanical
 
@@ -71,5 +88,6 @@ Never `gh pr comment --edit-last`. Never pass the report inline with `--body`.
 
 ## 6. Teardown
 
-Use `ExitWorktree` to release `TREE`, then report the PR URL, its labels, and the skipped
-reviewers. Never fix, commit, or push anything in `TREE` — this skill only posts findings.
+Call `ExitWorktree` only if step 1 called `EnterWorktree`. In place, leave the checkout as
+it is: the worktree belongs to the session. Then report the PR URL, its labels, and the
+skipped reviewers. Never fix, commit, or push anything in `TREE` — this skill only posts findings.
