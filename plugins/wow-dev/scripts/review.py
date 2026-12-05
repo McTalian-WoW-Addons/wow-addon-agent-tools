@@ -197,7 +197,12 @@ def head(number: int, expect: str) -> dict:
 def _own_comments(number: int, me: str) -> list[dict]:
     """Comments authored by *me*, oldest first; the only ones ever written to."""
     own = [c for c in _gh.issue_comments(number) if c["login"] == me]
-    return sorted(own, key=lambda c: (c["createdAt"], c["id"]))
+    return sorted(own, key=_age)
+
+
+def _age(comment: dict) -> tuple[str, int]:
+    """Sort key: creation order."""
+    return comment["createdAt"], comment["id"]
 
 
 def _placeholders(comments: list[dict]) -> list[dict]:
@@ -300,15 +305,16 @@ def finish(number: int, body: str) -> dict:
     me = _gh.whoami()
     own = _own_comments(number, me)
     placeholders = _placeholders(own)
-    target = placeholders.pop() if placeholders else None
-    posted = None
-    if target is None:
-        # An earlier run of this call already published these exact words.
-        posted = next(
-            (c for c, _ in reversed(_live_reports(own)) if _same_text(c["body"], body)), None
-        )
+    # An earlier run of this call may have published these exact words already.
+    # A placeholder newer than that report belongs to a new round instead.
+    posted = next(
+        (c for c, _ in reversed(_live_reports(own)) if _same_text(c["body"], body)), None
+    )
+    if posted is not None and placeholders and _age(placeholders[-1]) > _age(posted):
+        posted = None
     reposted = False
     if posted is None:
+        target = placeholders.pop() if placeholders else None
         posted, reposted = _write_over(number, target, body)
     superseded = []
     for comment, report in _live_reports(own):

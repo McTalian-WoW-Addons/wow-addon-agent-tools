@@ -617,6 +617,19 @@ class FinishTests(PostingTestCase):
         self.assertEqual(self.live_ids(fake), [100])
         self.assertEqual(fake.pr_labels, [])
 
+    def test_rerun_after_a_failed_orphan_delete_keeps_the_report(self):
+        marker = f"<!-- wow-dev:review-pr:in-progress sha={SHA_A} -->"
+        fake = self.github(comment(1, "me", marker), comment(2, "me", marker))
+        fake.fail = {("DELETE", 1)}
+        self.finish(report(SHA_A), expect=1)
+        fake.fail = set()
+        fake.writes.clear()
+        result = self.finish(report(SHA_A))
+        self.assertEqual((result["commentId"], result["reposted"]), (2, False))
+        self.assertEqual((result["superseded"], result["orphanedPlaceholders"]), ([], [1]))
+        self.assertEqual(fake.writes, [("DELETE", 1)])
+        self.assertEqual(self.live_ids(fake), [2])
+
     def test_restored_stub_is_not_wrapped_twice(self):
         stub = review.superseded_body(
             report(SHA_A), {"verdict": "clean", "reviewedSha": SHA_A}, "uOld"
