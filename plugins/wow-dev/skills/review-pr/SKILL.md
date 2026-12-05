@@ -30,10 +30,10 @@ git rev-parse --path-format=absolute --git-dir --git-common-dir --abbrev-ref HEA
   Do not call `EnterWorktree`.
 - **New worktree:** use `EnterWorktree` to get an isolated checkout and work inside it.
 
-Then, in either mode:
+Then, in either mode, check out detached (another worktree may hold the PR branch):
 
 ```bash
-gh pr checkout <pr-number>
+gh pr checkout <pr-number> --detach
 ```
 
 Record the checkout's absolute path (`git rev-parse --show-toplevel`) as `TREE`. Every
