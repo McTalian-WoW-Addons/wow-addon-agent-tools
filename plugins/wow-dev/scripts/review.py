@@ -217,7 +217,7 @@ def hunks(root: Path, range_: str) -> dict:
         C.die(f"--range must look like A..B: {range_}", C.USAGE)
     diff = _git(
         root, "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
-        "--find-renames", "--src-prefix=a/", "--dst-prefix=b/", range_, "--",
+        "--inter-hunk-context=0", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/", range_, "--",
     )  # fmt: skip
     return parse_hunks(diff)
 

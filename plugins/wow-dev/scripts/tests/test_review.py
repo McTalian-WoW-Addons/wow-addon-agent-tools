@@ -150,6 +150,14 @@ class HunksTests(RepoTestCase):
         self.assertEqual(cp.returncode, 0, cp.stderr)
         self.assertEqual(json_out(cp), {name: [[1, 1]] for name in names})
 
+    def test_configured_inter_hunk_context_is_ignored(self):
+        commit(self.root, "gap.txt", "1\n2\n3\n4\n5\n")
+        commit(self.root, "gap.txt", "ONE\n2\n3\n4\nFIVE\n")
+        git(self.root, "config", "diff.interHunkContext", "10")
+        cp = run_script("review.py", "hunks", "--range", "HEAD~1..HEAD", "--json", cwd=self.root)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertEqual(json_out(cp), {"gap.txt": [[1, 1], [5, 5]]})
+
     def test_not_a_range_is_usage(self):
         cp = run_script("review.py", "hunks", "--range", "HEAD", cwd=self.root)
         self.assertEqual(cp.returncode, 2)
