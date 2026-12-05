@@ -83,3 +83,69 @@ A bug introduced and fixed within the same unreleased branch never shipped to a 
 so there is nothing to announce. Typing it `fix:` would manufacture a release note for a
 bug that never existed in a release. Fold the correction into the commit that introduced
 the bug (squash), or type the standalone correction `chore:` if squashing isn't practical.
+
+## Locale checks
+
+The pre-push hook (wow-addon-trunk-configs) only warns on a leftover `next`. The PR CI check
+(wow-build-tools reusable pr-checks) fails it, plus a new key outside the top region and a
+changed value that has translations. The job runs only in repos whose pr-checks call sets
+`locale-changes-ref` (wow-addon-trunk-configs v0.3.0 or newer); without it nothing blocks a
+merge with `next` left in.
+
+## §worktree-sweep
+
+`worktrees.py sweep [--apply] [--idle-days N] [--json]` runs anywhere inside a repo and works
+from the main checkout. It runs `git fetch origin --prune`, so even a dry run drops stale
+remote-tracking refs. The base is `origin/main`.
+
+Rows: every linked worktree, then every local branch no worktree holds (`main` and `master`
+excluded). Actions are `removable`, `keep` and `report` (kept; a person decides).
+
+### Rules, first match wins
+
+| Case | Action | Reason |
+|---|---|---|
+| fetch failed, or no `origin/main` | keep | `fetch-failed`, `no-base: …` |
+| locked worktree (a running session's) | keep | `locked` |
+| worktree directory gone | report | `prunable: run git worktree prune` |
+| the sweep's cwd is inside it | keep | `current` |
+| a process has its cwd inside it, or `/proc` is unreadable | keep | `in-use` |
+| another worktree is nested in it | report | `unclassified: contains another worktree` |
+| `git status` non-empty or failing, or a rebase, merge, cherry-pick, revert or bisect half done | report | `dirty` |
+| commits not on the upstream; with no upstream, commits beyond base that no PR head contains | report | `unpushed` |
+| an open PR has this branch as head | keep | `open-pr` |
+| HEAD commit or worktree directory touched within `--idle-days` (default 3) | keep | `recent` |
+| HEAD is on the first-parent history of base | removable | `no-commits` |
+| HEAD is otherwise an ancestor of base | removable | `merged` |
+| newest PR merged, and its head is HEAD | removable | `pr-merged` |
+| newest PR closed unmerged, and its head is HEAD | report | `pr-closed` |
+| anything else | report | `unclassified` |
+| `gh` or git could not answer | keep | `gh-failed`, `unreadable` |
+
+- Merged status for a squash merge comes from the PR state; ancestry cannot show it.
+- An untracked `.claude/.last-checks.json` on its own is not dirt; `--apply` deletes it so
+  that `git worktree remove` accepts the tree.
+- No upstream means none configured, one that is gone, a local one, or `origin/main` itself.
+- A detached HEAD has no PR to look up: removable only when base contains it, `unpushed` when
+  no `origin` ref contains it, else `unclassified` (a review worktree at a PR head).
+- A process whose cwd cannot be read (another user's) is not counted.
+
+### `--apply`
+
+1. Writes `<main>/.claude/worktrees/.state/sweep-recovery-<UTC time>.json`: per removal
+   `path`, `branch`, `sha` and the `restore` commands. If the write fails, nothing is removed.
+2. Rechecks each tree (clean, not in use, HEAD unmoved), then `git worktree remove`, never
+   with `--force`.
+3. Deletes the branch with `git branch -d`; when only a stale local `main` makes `-d` refuse,
+   it sets the branch's upstream to `origin/main` and retries `-d`. A `pr-merged` branch gets
+   `git branch -D`, only while its tip equals the merged PR head.
+
+A step that fails turns the row into `report` (`remove-failed: …`, `branch-delete-failed: …`).
+Removed rows carry `"removed": true`. No remote branch is ever deleted.
+
+Limits:
+
+- `git worktree remove` deletes ignored files (`.env`, build output) with the tree; the
+  recovery file cannot bring them back.
+- A restore needs the commit to still exist. After `git gc` drops a squash-merged one, fetch it
+  first with `git fetch origin pull/<number>/head`.

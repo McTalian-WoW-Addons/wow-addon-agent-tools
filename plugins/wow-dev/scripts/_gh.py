@@ -220,3 +220,10 @@ def check_runs(sha: str, repo: str | None = None) -> list[dict]:
 
 def mark_ready(n: int, repo: str | None = None) -> None:
     _call(["gh", "pr", "ready", str(n), *_repo_flag(repo)])
+
+
+def prs_for_head(branch: str, repo: str | None = None) -> list[dict]:
+    """Every PR, in any state, whose head branch is named *branch*."""
+    argv = ["gh", "pr", "list", "--head", branch, "--state", "all", "--limit", "100"]
+    argv += ["--json", "number,state,headRefOid,mergedAt", *_repo_flag(repo)]
+    return _json(argv)
