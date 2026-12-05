@@ -12,7 +12,7 @@ Checks ran on the PR head <sha7>, not on a merge with <base>. Base since the bra
 | untracked | <PASS \| FAIL \| SKIP> |
 | trunk | <PASS \| FAIL \| SKIP> |
 | title | <PASS \| FAIL> |
-| mergeable | <PASS \| FAIL — conflicting paths \| UNKNOWN> |
+| mergeable | <PASS \| FAIL — conflicting paths \| UNKNOWN — merge-tree clean \| UNKNOWN — unresolved> |
 
 ### Commit lint
 
@@ -25,6 +25,7 @@ Checks ran on the PR head <sha7>, not on a merge with <base>. Base since the bra
 #### orchestrator
 
 <conflicting-path>:- — ⛔ — conflicts with <base> — merge <base> into the branch and resolve the conflict
+-:- — ⛔ — mergeability against <base> is unresolved — re-run the review once GitHub or `git merge-tree` answers
 
 #### <reviewer-name>
 

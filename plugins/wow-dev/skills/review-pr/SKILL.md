@@ -1,6 +1,6 @@
 ---
 name: review-pr
-description: Review one open PR by number without changing it — check out the head in a worktree, run checks and commit lint, fan out the reviewer roster, verify PR body claims, and post one findings comment. Start only when a PR number is given: /wow-dev:review-pr <n>, "review PR <n>", or "use the wow-dev:review-pr skill to review PR <n>". Never start on a vague mention of reviewing. The number authorizes that comment: post it without asking.
+description: Review one open PR by number without changing it — check out the head in a worktree, run checks and commit lint, fan out the reviewer roster, verify PR body claims, and post one findings comment. Trigger on /wow-dev:review-pr <n>, "review PR <n>", or "use the wow-dev:review-pr skill to review PR <n>". Start only when a PR number is given, never on a vague mention. The number authorizes that comment: post it without asking.
 argument-hint: <pr-number>
 ---
 
@@ -71,21 +71,26 @@ Count the base commits since the branch point (`0`: the base has not moved):
 git rev-list --count HEAD..origin/<base>
 ```
 
-Set the `mergeable` row from `mergeable` in step 1. On `UNKNOWN`, run intake once more.
-
-| `mergeable` | Row |
-| --- | --- |
-| `MERGEABLE` | `PASS` |
-| `CONFLICTING` | `FAIL` with the conflicting paths |
-| `UNKNOWN` | `UNKNOWN` |
-
-On `CONFLICTING`, list the paths; they are the lines after the tree id on line 1:
+Read `mergeable` from step 1; on `UNKNOWN`, run intake once more. On `CONFLICTING` or
+`UNKNOWN`, probe the merge locally:
 
 ```bash
 git merge-tree --write-tree --name-only --no-messages origin/<base> HEAD
 ```
 
-A `FAIL` is a blocking finding that you own. Merge conflicts are never a reviewer's finding:
+Exit 0 is a clean merge. Exit 1 with a tree id on line 1 and a path list after it is the
+expected conflict result, not a command failure; those lines are the conflicting paths.
+Anything else is a failed probe.
+
+| `mergeable` | Probe | Row |
+| --- | --- | --- |
+| `MERGEABLE` | not run | `PASS` |
+| `CONFLICTING` | any | `FAIL` with the conflicting paths |
+| `UNKNOWN` | conflict | `FAIL` with the conflicting paths |
+| `UNKNOWN` | clean | `UNKNOWN — merge-tree clean` |
+| `UNKNOWN` | failed | `UNKNOWN — unresolved` |
+
+A `FAIL` or unresolved `UNKNOWN` row is a blocking finding that you own. Merge conflicts are never a reviewer's finding:
 say so in each prompt in steps 3 and 4, and drop any they return.
 
 ## 3. Fan-out
@@ -107,9 +112,10 @@ each checkable claim in the body against a read-only probe.
 Fill `${CLAUDE_PLUGIN_ROOT}/skills/review-pr/REPORT.md` from steps 2 through 4. Write the
 filled report to a temp file outside `TREE`, then post it.
 
-With `mergeable` `FAIL`, write one `⛔` line per conflicting path under `#### orchestrator`
-(path and line `-` when none is listed). The verdict is then never `merge-ready`: use
-`fix ⛔ first`. Otherwise omit that section.
+With a `FAIL` row, write one `⛔` line per conflicting path under `#### orchestrator`
+(path `-` when none is listed). With an unresolved `UNKNOWN`, write one `⛔` line there with
+path `-`. In both cases the verdict is never `merge-ready`: use `fix ⛔ first`. Otherwise
+omit that section.
 
 Being asked to review PR `<n>` is the authorization to post one report comment on that PR.
 Do not ask for confirmation, and do not stop with the report only in a file. This holds when
