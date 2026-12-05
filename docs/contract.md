@@ -16,7 +16,7 @@ Consumers: **S** = plugin scripts, **M** = model via skills/agents.
 | `.claude/settings.json` | yes | harness | `extraKnownMarketplaces` + `enabledPlugins` block (verbatim from `onboard-repo/templates/settings.json`). |
 | `CLAUDE.md` | yes | M | ≤2048 B. Required H2s in order: `## Commands` (only commands that differ from `make help`/plugin defaults, ≤8 lines), `## Conventions` (≤8 imperative one-liners; last line `Full list: docs/agent/conventions.md`), `## Docs` (bullet list `path — when to read`, ≤8 bullets). Optional first line: one-sentence description. No other H2s. |
 | `docs/agent/conventions.md` | yes when repo has Lua source | M | ≤4096 B. H1 + flat bullet list of imperative rules, each ≤160 chars, grouped under H2s `Structure`, `WoW API`, `Strings`, `Testing`, `Packaging`. Read by `lua-feature-builder`, `spec-author`, `lua-convention-reviewer`. |
-| `docs/agent/verification.md` | with a verify command | M | From `onboard-repo/templates/verification.md.tmpl`; see Verify contract. |
+| `docs/agent/verification.md` | with a verify command | M | What the in-game run covers; see Verify contract. |
 | `docs/agent/decisions.md` | optional | humans | Free-form rationale. Never cited by a skill or agent. |
 
 `repo_profile.py` output schema (all readers depend on these keys):
@@ -68,25 +68,29 @@ A repo declares its one-command in-game check with the `verify` key of `.claude/
 | `command` | yes | string starting with `/` | the slash command the user types |
 | `suite` | yes | non-empty string | the saved suite the run writes |
 | `endsWith` | yes | `reload-click` or `reload-typed` | how the run ends: a click on the reload button, or a typed `/reload` |
-| `stepsFile` | yes | repo-relative path of an existing file | where the steps are registered |
+| `stepsFile` | yes | repo-relative path of an existing file inside the repo | where the steps are registered |
 | `alsoRead` | no | list of suite names | other suites to read after the run |
-| `full` | no | non-empty string | word that runs every step |
-| `list` | no | non-empty string | word that prints the steps and runs nothing |
-| `noReload` | no | non-empty string | word that ends the run without the reload prompt |
+| `full` | no | any non-empty string | the repo's word that runs every step |
+| `list` | no | any non-empty string | the repo's word that prints the steps and runs nothing |
+| `noReload` | no | any non-empty string | the repo's word that ends the run without the reload prompt |
 | `doc` | no | non-empty string | path of the repo's verification doc |
 
+`full`, `list` and `noReload` are free strings: the profile does not restrict them to the `NewVerify` words below.
+
 Unknown sub-keys are an error. The profile's `verify` is `null` without the key; with it, every sub-key is present, an omitted string as `null` and an omitted `alsoRead` as `[]`.
+
+`NewVerify` and the library's reload button need a LibGameTest-1.0 release that includes McTalian-WoW-Addons/LibGameTest-1.0#8 and McTalian-WoW-Addons/LibGameTest-1.0#9. Until then `reload-typed` is the ending available.
 
 A repo meets the contract when:
 
 - the dev build target passes `--force-alpha`;
-- one slash command runs every scripted step on the current client with nobody playing: a LibGameTest `NewVerify` with words `list`, `all`, tags and `noreload`, reporting mistyped tags;
+- one slash command with the `all` word runs every scripted step on the current client with nobody playing: a LibGameTest `NewVerify` with words `list`, `all`, tags and `noreload`, reporting mistyped tags; with no words it runs only the steps tagged `core` or `recent`;
 - the run saves `selection` on the suite entry (see Device contract), and every assertion is in `cases`;
 - each step's errors are caught and the run continues; every changed setting is restored through undo; a client lacking an item, API or atlas gives `ctx:skip`, never a failure;
 - the run ends in a reload: a click on the library's own button, or `/reload` after `noreload`;
 - `addonVersion` names the commit (a `-g<sha7>` suffix from the build tool);
 - results hold no personal data;
-- `docs/agent/verification.md` exists (from `onboard-repo/templates/verification.md.tmpl`): what the command runs, its tags, known limits, and that results are recorded on the PR by `/wow-dev:flavor-verify --pr`.
+- `docs/agent/verification.md` exists: what the command runs, its tags, known limits, and that results are recorded on the PR.
 
 ## Device contract (`deck.py`)
 

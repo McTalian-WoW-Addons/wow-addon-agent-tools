@@ -192,7 +192,13 @@ def _load_verify(root: Path, verify: object) -> dict:
     if verify["endsWith"] not in VERIFY_ENDS_WITH:
         fail(f"verify.endsWith must be one of: {', '.join(VERIFY_ENDS_WITH)}")
     steps = verify["stepsFile"]
-    if not _is_text(steps) or not (root / steps).is_file():
+    if not _is_text(steps):
+        fail(f"verify.stepsFile does not exist: {steps}")
+    if Path(steps).is_absolute():
+        fail(f"verify.stepsFile must be repo-relative: {steps}")
+    if not (root / steps).resolve().is_relative_to(root):
+        fail(f"verify.stepsFile resolves outside the repo: {steps}")
+    if not (root / steps).is_file():
         fail(f"verify.stepsFile does not exist: {steps}")
     for key in VERIFY_STRING_KEYS:
         if key in verify and not _is_text(verify[key]):

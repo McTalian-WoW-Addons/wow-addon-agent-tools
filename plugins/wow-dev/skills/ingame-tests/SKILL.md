@@ -78,32 +78,7 @@ Name the option `printLine`; an option named `print` trips the repo's print lint
 
 A build exactly on a release tag counts as a release and comments out the alpha blocks. The dev build target passes the build tool's force-alpha flag (`wow-build-tools build -d … --force-alpha`).
 
-## 6. Verify command
-
-One slash command runs every scripted step with nobody playing. Meet `docs/contract.md` §Verify contract in the plugin repo.
-
-```lua
-local verify = LibStub("LibGameTest-1.0"):NewVerify(store, {
-	suite = "Verify",
-	printLine = function(text) MyAddon:Print(text) end,
-})
-verify:Step({
-	name = "Money: public events",
-	tags = { "money" },
-	run = function(ctx)
-		ctx:isTrue(C_Timer ~= nil, "Money: timer API")
-	end,
-})
-```
-
-- Register steps in one file, `GameTesting/VerifyAll.lua`. Pass the words typed after the command to `verify:Run(words)`.
-- `ctx`: `check(actual, expected, name)`, `isTrue(value, name)`, `skip(name, reason)`, `note(text)`, `undo:set(tbl, key, value)`. An `async = true` step calls `ctx:done()` within its `timeout` (seconds).
-- Change settings only through `ctx.undo:set`. A missing item, API or atlas is `ctx:skip`.
-- Tags are one lowercase word per area (`money`, `icons`). `core` and `recent` run on a plain command; drop `recent` once that release ships. `list`, `all` and `noreload` are not tag names.
-- Add the `verify` key to `.claude/repo.json` (`command`, `suite`, `endsWith`, `stepsFile` required; sub-keys in §Verify contract).
-- Write `docs/agent/verification.md` from `${CLAUDE_PLUGIN_ROOT}/skills/onboard-repo/templates/verification.md.tmpl`.
-
-## 7. Check
+## 6. Check
 
 ```bash
 make toc_check

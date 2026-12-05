@@ -315,6 +315,21 @@ class TestVerify(unittest.TestCase):
                 {**VERIFY, "stepsFile": value}, "verify.stepsFile does not exist"
             )
 
+    def test_steps_file_absolute_rejected(self):
+        inside = str(self.root.resolve() / VERIFY["stepsFile"])
+        self._assert_rejected({**VERIFY, "stepsFile": inside}, "verify.stepsFile must be repo-relative")
+
+    def test_steps_file_outside_repo_rejected(self):
+        outside = self.root.parent / f"{self.root.name}-outside.lua"
+        outside.write_text("", encoding="utf-8")
+        self.addCleanup(outside.unlink)
+        link = self.root / "Addon" / "GameTesting" / "Link.lua"
+        link.symlink_to(outside)
+        for value in (f"../{outside.name}", "Addon/GameTesting/Link.lua"):
+            self._assert_rejected(
+                {**VERIFY, "stepsFile": value}, "verify.stepsFile resolves outside the repo"
+            )
+
     def test_optional_strings_typed(self):
         for key in ("full", "list", "noReload", "doc"):
             self._assert_rejected({**VERIFY, key: ""}, f"verify.{key} must be a non-empty string")
