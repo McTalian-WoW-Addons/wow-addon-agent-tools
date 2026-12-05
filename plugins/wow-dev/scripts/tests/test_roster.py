@@ -28,8 +28,10 @@ MENTION_RE = re.compile(r"`wow-dev:([A-Za-z0-9_-]+)`")
 # A registration row: the name opens a bullet, a numbered item or a table row.
 # Other mentions (a boundary-reviewer cell, prose) are references, not rows.
 ROW_RE = re.compile(r"^(?:-|\d+\.|\|)\s*`wow-dev:([A-Za-z0-9_-]+)`", re.MULTILINE)
-AGENT_TYPE_RE = re.compile(r"""\bagentType\s*:\s*(['"])wow-dev:(.*?)\1""")
-MODEL_RE = re.compile(r"""\bmodel\s*:\s*(['"])(.*?)\1""")
+# Keys may be bare or quoted; values may use any of the three JS string quotes. A
+# template literal with a placeholder resolves to no agent file, so it fails too.
+AGENT_TYPE_RE = re.compile(r"""\bagentType['"]?\s*:\s*(['"`])wow-dev:(.*?)\1""")
+MODEL_RE = re.compile(r"""\bmodel['"]?\s*:\s*(['"`])(.*?)\1""")
 
 
 def agent_stems(plugin_dir: Path) -> set[str]:
@@ -158,6 +160,15 @@ class FixtureTests(unittest.TestCase):
         problems = check_workflow_models(FIXTURES / "workflow_bad")
         self.assertEqual(len(problems), 1)
         self.assertIn("claude-opus-4", problems[0])
+
+    def test_backtick_literals_and_quoted_keys_are_checked(self) -> None:
+        plugin = FIXTURES / "workflow_quoting"
+        types = "\n".join(check_workflow_agent_types(plugin))
+        models = "\n".join(check_workflow_models(plugin))
+        for name in ("backtick-reviewer", "quoted-key-reviewer", "${kind}-reviewer"):
+            self.assertIn(f"wow-dev:{name} ", types)
+        for model in ("backtick-model", "quoted-key-model"):
+            self.assertIn(repr(model), models)
 
     def test_workflow_checks_see_nothing_without_workflow_files(self) -> None:
         self.assertEqual(workflow_files(FIXTURES / "unregistered"), [])
