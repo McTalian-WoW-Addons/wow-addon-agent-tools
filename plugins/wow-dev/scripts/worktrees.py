@@ -34,6 +34,7 @@ STATE_REL = ".claude/worktrees/.state"
 PROC = Path("/proc")
 PRUNABLE_REASON = "prunable: run git worktree prune"
 _PROTECTED = ("main", "master")
+_NO_DEFAULT = "no-default: origin/HEAD unreadable"
 _ACTIONS = ("removable", "keep", "report")
 # Files in a git dir that mean an operation is half done, even with a clean status.
 _IN_PROGRESS = (
@@ -113,6 +114,24 @@ def local_branches(cwd: Path) -> list[tuple[str, str]]:
     text = _git(cwd, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads")
     pairs = (line.split(" ") for line in text.splitlines() if line)
     return [(ref.removeprefix("refs/heads/"), sha) for ref, sha in pairs]
+
+
+def default_branches(main: Path) -> tuple[str | None, set[str]]:
+    """Return (the default branch of origin, every name that must never be deleted).
+
+    The remote is asked first; the local ``origin/HEAD`` answers when it cannot,
+    and its branch stays protected either way. The default is None when neither
+    can be read.
+    """
+    prefix = "refs/remotes/origin/"
+    ref = _run_git(main, "symbolic-ref", "--quiet", f"{prefix}HEAD").stdout.strip()
+    local = ref.removeprefix(prefix) if ref.startswith(prefix) else None
+    remote = None
+    for line in _run_git(main, "ls-remote", "--symref", "origin", "HEAD").stdout.splitlines():
+        if line.startswith("ref: refs/heads/"):
+            remote = line.removeprefix("ref: refs/heads/").split("\t")[0]
+    default = remote or local
+    return default, {*_PROTECTED, *(n for n in (local, remote) if n)}
 
 
 def _inside(path: str | Path, parent: str | Path) -> bool:
@@ -276,6 +295,8 @@ def _classify_worktree(wt: dict, main: Path, others: list[str], ctx: dict) -> di
         return _set(row, "report", "unclassified: contains another worktree")
     if not _disposable_only(Path(path))[0]:
         return _set(row, "report", "dirty")
+    if wt["branch"] in ctx["protected"]:
+        return _set(row, "report", "protected-branch")
     return _gate(row, main, ctx)
 
 
@@ -285,15 +306,19 @@ def plan(cwd: Path, idle_days: int = DEFAULT_IDLE_DAYS, now: float | None = None
     main = Path(worktrees[0]["path"])
     linked = worktrees[1:]
     held = {wt["branch"] for wt in worktrees if wt["branch"]}
-    loose = [(n, s) for n, s in local_branches(main) if n not in held and n not in _PROTECTED]
 
     blocked = None
     if _run_git(main, "fetch", "origin", "--prune").returncode != 0:
         blocked = "fetch-failed"
     elif _run_git(main, "rev-parse", "--verify", "--quiet", BASE_REF).returncode != 0:
         blocked = f"no-base: {BASE} not found"
+    default, protected = default_branches(main)
+    if not blocked and default is None:
+        blocked = _NO_DEFAULT
+    loose = [(n, s) for n, s in local_branches(main) if n not in held and n not in protected]
 
     ctx = {
+        "protected": protected,
         "cwd": cwd,
         "idle_days": idle_days,
         "now": time.time() if now is None else now,
@@ -383,6 +408,8 @@ def _remove_worktree(row: dict, main: Path, cwds: list[str] | None) -> str | Non
 def _delete_branch(row: dict, main: Path) -> str | None:
     """Delete one planned branch; return why not, or None on success."""
     branch, sha = row["branch"], row["sha"]
+    if branch in _PROTECTED:
+        return "protected branch"
     tip = _run_git(main, "rev-parse", "--verify", f"refs/heads/{branch}").stdout.strip()
     if tip != sha:
         return "tip moved"

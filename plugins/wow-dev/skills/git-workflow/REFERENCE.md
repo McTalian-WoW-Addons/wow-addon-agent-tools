@@ -98,20 +98,22 @@ merge with `next` left in.
 from the main checkout. It runs `git fetch origin --prune`, so even a dry run drops stale
 remote-tracking refs. The base is `origin/main`.
 
-Rows: every linked worktree, then every local branch no worktree holds (`main` and `master`
-excluded). Actions are `removable`, `keep` and `report` (kept; a person decides).
+Rows: every linked worktree, then every local branch no worktree holds. Protected branches
+(`main`, `master`, and origin's default branch as `git ls-remote` or the local `origin/HEAD`
+names it) get no branch row and are never deleted. Actions are `removable`, `keep` and `report` (kept; a person decides).
 
 ### Rules, first match wins
 
 | Case | Action | Reason |
 |---|---|---|
-| fetch failed, or no `origin/main` | keep | `fetch-failed`, `no-base: …` |
+| fetch failed, no `origin/main`, or origin's default branch unreadable | keep | `fetch-failed`, `no-base: …`, `no-default: …` |
 | locked worktree (a running session's) | keep | `locked` |
 | worktree directory gone | report | `prunable: run git worktree prune` |
 | the sweep's cwd is inside it | keep | `current` |
 | a process has its cwd inside it, or `/proc` is unreadable | keep | `in-use` |
 | another worktree is nested in it | report | `unclassified: contains another worktree` |
 | `git status` non-empty or failing, or a rebase, merge, cherry-pick, revert or bisect half done | report | `dirty` |
+| the worktree holds a protected branch (the tree stays too) | report | `protected-branch` |
 | commits not on the upstream; with no upstream, commits beyond base that no PR head contains | report | `unpushed` |
 | an open PR has this branch as head | keep | `open-pr` |
 | HEAD commit or worktree directory touched within `--idle-days` (default 3) | keep | `recent` |

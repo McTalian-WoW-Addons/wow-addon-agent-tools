@@ -322,6 +322,57 @@ class ClassifyTest(SweepCase):
         self.assertEqual(self.verdict(self.sweep(), "odd"), ("keep", "unreadable"))
 
 
+class ProtectedBranchTest(SweepCase):
+    def hold(self, branch: str) -> Path:
+        """A linked worktree with *branch* checked out; the main checkout moves aside."""
+        self.git(self.main, "switch", "-q", "-c", "parked")
+        path = self.tmp / f"holds-{branch}"
+        if branch not in self.branches():
+            self.git(self.main, "branch", "--no-track", branch, W.BASE)
+        self.git(self.main, "worktree", "add", "-q", str(path), branch)
+        return path
+
+    def remote_default(self, branch: str) -> None:
+        self.git(self.origin, "branch", branch, "main")
+        self.git(self.origin, "symbolic-ref", "HEAD", f"refs/heads/{branch}")
+
+    def assert_survives(self, path: Path, branch: str) -> None:
+        result = self.sweep(apply=True)
+        self.assertEqual(self.verdict(result, path.name), ("report", "protected-branch"))
+        self.assertTrue(path.exists())
+        self.assertIn(branch, self.branches())
+
+    def test_worktree_holding_main_is_reported(self):
+        self.assert_survives(self.hold("main"), "main")
+
+    def test_worktree_holding_master_is_reported(self):
+        self.assert_survives(self.hold("master"), "master")
+
+    def test_worktree_holding_the_remote_default_is_reported(self):
+        self.remote_default("develop")
+        self.assert_survives(self.hold("develop"), "develop")
+
+    def test_branch_named_by_local_origin_head_is_protected(self):
+        self.git(self.origin, "branch", "trunk", "main")
+        self.git(self.main, "fetch", "-q", "origin")
+        self.git(self.main, "remote", "set-head", "origin", "trunk")
+        self.assert_survives(self.hold("trunk"), "trunk")
+
+    def test_loose_default_branch_gets_no_row(self):
+        self.remote_default("develop")
+        self.git(self.main, "branch", "--no-track", "develop", W.BASE)
+        self.assertEqual(self.sweep(apply=True)["rows"], [])
+        self.assertIn("develop", self.branches())
+
+    def test_unknown_default_branch_keeps_everything(self):
+        self.tree("empty")
+        self.git(self.main, "remote", "set-head", "origin", "--delete")
+        self.git(self.origin, "symbolic-ref", "HEAD", "refs/heads/unborn")
+        self.assertEqual(
+            self.verdict(self.sweep(), "empty"), ("keep", "no-default: origin/HEAD unreadable")
+        )
+
+
 class ApplyTest(SweepCase):
     def test_removes_only_removable_rows_after_writing_recovery(self):
         merged = self.merged("done")
