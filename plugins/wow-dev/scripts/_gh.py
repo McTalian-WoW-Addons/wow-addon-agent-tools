@@ -1,0 +1,222 @@
+# /// script
+# requires-python = ">=3.12"
+# ///
+"""GitHub calls for wow-dev plugin scripts: plain ``gh``, nothing else.
+
+Stdlib only; imported, never run directly. Every function builds an argv, hands
+it to ``RUNNER`` (tests replace it) and parses the JSON. A non-zero exit raises
+GhError. ``repo="O/R"`` targets another repository; without it, ``gh`` resolves
+the repository from the current directory.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+from pathlib import Path
+from typing import Callable
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _common as C
+
+RUNNER: Callable[[list[str], Path], subprocess.CompletedProcess[str]] = C.run
+
+_PR_FIELDS = "number,title,body,author,isDraft,headRefOid,headRefName,baseRefName,url,labels,files"
+# `gh pr view --json files` stops at this many entries.
+_PR_VIEW_FILE_CAP = 100
+
+
+class GhError(Exception):
+    """A ``gh`` call that exited non-zero (or returned unreadable output)."""
+
+    def __init__(self, argv: list[str], returncode: int, stderr: str) -> None:
+        self.argv = argv
+        self.returncode = returncode
+        self.stderr = stderr
+        super().__init__(f"{' '.join(argv)} failed ({returncode}): {stderr.strip()}")
+
+
+def _call(argv: list[str]) -> str:
+    try:
+        proc = RUNNER(argv, Path.cwd())
+    except OSError as exc:
+        raise GhError(argv, 127, str(exc)) from exc
+    if proc.returncode != 0:
+        raise GhError(argv, proc.returncode, proc.stderr)
+    return proc.stdout
+
+
+def _documents(argv: list[str]) -> list:
+    """Run *argv* and decode every JSON document on stdout (one per page)."""
+    text = _call(argv).strip()
+    decoder = json.JSONDecoder()
+    docs: list = []
+    pos = 0
+    while pos < len(text):
+        try:
+            doc, pos = decoder.raw_decode(text, pos)
+        except json.JSONDecodeError as exc:
+            raise GhError(argv, 0, f"invalid JSON from gh: {exc}") from exc
+        docs.append(doc)
+        while pos < len(text) and text[pos].isspace():
+            pos += 1
+    return docs
+
+
+def _json(argv: list[str]):
+    docs = _documents(argv)
+    if len(docs) != 1:
+        raise GhError(argv, 0, f"expected one JSON document from gh, got {len(docs)}")
+    return docs[0]
+
+
+def _path(tail: str, repo: str | None) -> str:
+    return f"repos/{repo or '{owner}/{repo}'}/{tail}"
+
+
+def _repo_flag(repo: str | None) -> list[str]:
+    return ["--repo", repo] if repo else []
+
+
+def whoami() -> str:
+    return _call(["gh", "api", "user", "--jq", ".login"]).strip()
+
+
+def pr(n: int, repo: str | None = None) -> dict:
+    data = _json(["gh", "pr", "view", str(n), "--json", _PR_FIELDS, *_repo_flag(repo)])
+    files = [
+        {"path": f["path"], "status": _file_status(f.get("changeType"))}
+        for f in data.get("files") or []
+    ]
+    if len(files) >= _PR_VIEW_FILE_CAP:
+        files = _pr_files(n, repo)
+    return {
+        "number": data["number"],
+        "title": data["title"],
+        "body": data.get("body") or "",
+        "author": (data.get("author") or {}).get("login", ""),
+        "isDraft": data["isDraft"],
+        "headSha": data["headRefOid"],
+        "headRef": data["headRefName"],
+        "baseRef": data["baseRefName"],
+        "url": data["url"],
+        "labels": [label["name"] for label in data.get("labels") or []],
+        "files": files,
+    }
+
+
+def _file_status(change_type: str | None) -> str:
+    """Normalize a GraphQL changeType to the REST status vocabulary."""
+    status = (change_type or "modified").lower()
+    return "removed" if status == "deleted" else status
+
+
+def _pr_files(n: int, repo: str | None) -> list[dict]:
+    pages = _documents(["gh", "api", "--paginate", _path(f"pulls/{n}/files", repo)])
+    return [{"path": f["filename"], "status": f["status"]} for page in pages for f in page]
+
+
+def _comment(raw: dict) -> dict:
+    return {
+        "id": raw["id"],
+        "login": (raw.get("user") or {}).get("login", ""),
+        "body": raw.get("body") or "",
+        "url": raw["html_url"],
+        "createdAt": raw["created_at"],
+        "updatedAt": raw["updated_at"],
+    }
+
+
+def issue_comments(n: int, repo: str | None = None) -> list[dict]:
+    pages = _documents(["gh", "api", "--paginate", _path(f"issues/{n}/comments", repo)])
+    return [_comment(raw) for page in pages for raw in page]
+
+
+def _write_comment(method: str, path: str, body: str) -> dict:
+    with tempfile.TemporaryDirectory(prefix="wow-dev-gh-") as tmp:
+        body_file = Path(tmp) / "body.md"
+        body_file.write_text(body, encoding="utf-8")
+        return _comment(_json(["gh", "api", "-X", method, path, "-F", f"body=@{body_file}"]))
+
+
+def create_comment(n: int, body: str, repo: str | None = None) -> dict:
+    return _write_comment("POST", _path(f"issues/{n}/comments", repo), body)
+
+
+def update_comment(comment_id: int, body: str, repo: str | None = None) -> dict:
+    return _write_comment("PATCH", _path(f"issues/comments/{comment_id}", repo), body)
+
+
+def delete_comment(comment_id: int, repo: str | None = None) -> None:
+    _call(["gh", "api", "-X", "DELETE", _path(f"issues/comments/{comment_id}", repo)])
+
+
+def _label_exists(name: str, repo: str | None) -> bool:
+    try:
+        _call(["gh", "api", _path(f"labels/{urllib.parse.quote(name, safe='')}", repo)])
+    except GhError as exc:
+        if "HTTP 404" in exc.stderr:
+            return False
+        raise
+    return True
+
+
+def ensure_label(name: str, color: str, desc: str, repo: str | None = None) -> bool:
+    """Create or update the label; return True when it did not exist before."""
+    existed = _label_exists(name, repo)
+    _call(
+        ["gh", "label", "create", name, "--color", color, "--description", desc, "--force"]
+        + _repo_flag(repo)
+    )
+    return not existed
+
+
+def add_labels(n: int, names: list[str], repo: str | None = None) -> None:
+    if not names:
+        return
+    _call(["gh", "pr", "edit", str(n), "--add-label", ",".join(names), *_repo_flag(repo)])
+
+
+def remove_label(n: int, name: str, repo: str | None = None) -> None:
+    _call(["gh", "pr", "edit", str(n), "--remove-label", name, *_repo_flag(repo)])
+
+
+def set_status(
+    sha: str,
+    context: str,
+    state: str,
+    description: str,
+    target_url: str | None = None,
+    repo: str | None = None,
+) -> None:
+    argv = ["gh", "api", "-X", "POST", _path(f"statuses/{sha}", repo)]
+    argv += ["-f", f"state={state}", "-f", f"context={context}"]
+    argv += ["-f", f"description={description}"]
+    if target_url:
+        argv += ["-f", f"target_url={target_url}"]
+    _call(argv)
+
+
+def statuses(sha: str, repo: str | None = None) -> list[dict]:
+    pages = _documents(["gh", "api", "--paginate", _path(f"commits/{sha}/status", repo)])
+    return [
+        {"context": s["context"], "state": s["state"], "description": s.get("description")}
+        for page in pages
+        for s in page.get("statuses") or []
+    ]
+
+
+def check_runs(sha: str, repo: str | None = None) -> list[dict]:
+    pages = _documents(["gh", "api", "--paginate", _path(f"commits/{sha}/check-runs", repo)])
+    return [
+        {"name": r["name"], "status": r["status"], "conclusion": r.get("conclusion")}
+        for page in pages
+        for r in page.get("check_runs") or []
+    ]
+
+
+def mark_ready(n: int, repo: str | None = None) -> None:
+    _call(["gh", "pr", "ready", str(n), *_repo_flag(repo)])
