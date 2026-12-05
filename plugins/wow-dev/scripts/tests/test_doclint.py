@@ -99,7 +99,7 @@ class TestBudgetFor(unittest.TestCase):
         self.assertEqual(doclint.budget_for("claude", Path("CLAUDE.md"), None), 2048)
 
     def test_roster(self):
-        self.assertEqual(doclint.budget_for("roster", Path("ROSTER.md"), None), 2560)
+        self.assertEqual(doclint.budget_for("roster", Path("ROSTER.md"), None), 4096)
 
     def test_conventions(self):
         self.assertEqual(
