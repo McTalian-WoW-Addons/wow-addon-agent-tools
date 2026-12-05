@@ -139,19 +139,24 @@ names it) get no branch row and are never deleted. Actions are `removable`, `kee
 ### `--apply`
 
 1. Writes `<main>/.claude/worktrees/.state/sweep-recovery-<UTC time>.json`: per removal
-   `path`, `branch`, `sha`, `pr` (the PR number, or null) and the `restore` commands. If the write fails, nothing is removed.
-2. Rechecks each tree (clean, not in use, HEAD unmoved), then `git worktree remove`, never
-   with `--force`.
-3. Deletes the branch with `git branch -d`; when only a stale local `main` makes `-d` refuse,
-   it sets the branch's upstream to `origin/main` and retries `-d`. A `pr-merged` branch gets
-   `git branch -D`, only while its tip equals the merged PR head.
+   `path`, `branch`, `sha`, `pr` (the PR number, or null) and the `restore` commands. If the
+   write fails, nothing is removed.
+2. Rechecks each tree just before removing it (clean, no process inside, HEAD unmoved), then
+   `git worktree remove`, never with `--force`.
+3. Deletes the branch with `git branch -d`; when `-d` refuses and `origin/main` contains the
+   tip, it sets the branch's upstream to `origin/main` and retries `-d`. A `pr-merged` branch
+   gets `git branch -D`, only while its tip equals the merged PR head.
 
 A step that fails turns the row into `report` (`remove-failed: …`, `branch-delete-failed: …`).
-Removed rows carry `"removed": true`. No remote branch is ever deleted.
+Removed rows carry `"removed": true`. A worktree row with both `"removed": true` and
+`branch-delete-failed` means the tree is gone and only its branch remains. No remote branch is
+ever deleted.
 
 Limits:
 
 - `git worktree remove` deletes ignored files (`.env`, build output) with the tree; the
   recovery file cannot bring them back.
+- `git status` does not show edits to files marked `skip-worktree` or `assume-unchanged`, so
+  such a tree reads clean and `--apply` deletes the edits with it.
 - A restore needs the commit to still exist. After `git gc` drops a squash-merged one, fetch it
   first with `git fetch origin pull/<pr>/head`, using that removal's `pr`.
