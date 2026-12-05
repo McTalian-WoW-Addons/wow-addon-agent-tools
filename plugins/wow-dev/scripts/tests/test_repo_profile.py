@@ -1,3 +1,4 @@
+import json
 import shutil
 import unittest
 
@@ -34,6 +35,10 @@ class TestAddonFull(unittest.TestCase):
         for key in ("tests", "i18n", "trunk", "tocCheck", "untrackedCheck", "allChecks"):
             self.assertTrue(has[key], key)
         self.assertIn("wbtBinary", has)
+
+    def test_no_verify_and_no_ingame_tests(self):
+        self.assertIsNone(self.profile["verify"])
+        self.assertFalse(self.profile["has"]["ingameTests"])
 
     def test_ci(self):
         self.assertEqual(
@@ -223,6 +228,110 @@ class TestOverride(unittest.TestCase):
         )
         self.assertEqual(cp.returncode, C.USAGE)
         self.assertIn("unknown key in .claude/repo.json: nope", cp.stderr)
+
+
+VERIFY = {
+    "command": "/addon verify",
+    "suite": "Verify",
+    "alsoRead": ["Smoke Test", "Integration Test"],
+    "full": "all",
+    "list": "list",
+    "noReload": "noreload",
+    "endsWith": "reload-click",
+    "stepsFile": "Addon/GameTesting/VerifyAll.lua",
+    "doc": "docs/agent/verification.md",
+}
+
+
+class TestVerify(unittest.TestCase):
+    def setUp(self):
+        self.root = _helpers.fixture_repo("verify", commits=[{"message": "chore: init"}])
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+
+    def _run(self):
+        return _helpers.run_script(
+            "repo_profile.py", "--root", str(self.root), "--json", cwd=self.root
+        )
+
+    def _write(self, config):
+        (self.root / ".claude" / "repo.json").write_text(json.dumps(config), encoding="utf-8")
+
+    def _profile(self):
+        cp = self._run()
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        return _helpers.json_out(cp)
+
+    def _assert_rejected(self, verify, message):
+        self._write({"verify": verify})
+        cp = self._run()
+        self.assertEqual(cp.returncode, C.USAGE, cp.stdout)
+        self.assertIn(message, cp.stderr)
+
+    def test_fixture_profile(self):
+        profile = self._profile()
+        self.assertEqual(profile["verify"], VERIFY)
+        self.assertTrue(profile["has"]["ingameTests"])
+
+    def test_optional_keys_default_to_empty(self):
+        required = {k: VERIFY[k] for k in ("command", "suite", "endsWith", "stepsFile")}
+        self._write({"verify": required})
+        self.assertEqual(
+            self._profile()["verify"],
+            {**required, "full": None, "list": None, "noReload": None, "doc": None, "alsoRead": []},
+        )
+
+    def test_reload_typed_accepted(self):
+        self._write({"verify": {**VERIFY, "endsWith": "reload-typed"}})
+        self.assertEqual(self._profile()["verify"]["endsWith"], "reload-typed")
+
+    def test_unknown_sub_key(self):
+        self._assert_rejected(
+            {**VERIFY, "nope": 1}, "unknown key in .claude/repo.json: verify.nope"
+        )
+
+    def test_not_an_object(self):
+        for value in ("/addon verify", None):
+            self._assert_rejected(value, "verify must be an object")
+
+    def test_missing_required_key(self):
+        for key in ("command", "suite", "endsWith", "stepsFile"):
+            partial = {k: v for k, v in VERIFY.items() if k != key}
+            self._assert_rejected(partial, f"verify.{key} is required")
+
+    def test_command_must_start_with_slash(self):
+        for value in ("addon verify", "", 1):
+            self._assert_rejected({**VERIFY, "command": value}, "verify.command must start with /")
+
+    def test_suite_non_empty(self):
+        for value in ("", "  ", 1):
+            self._assert_rejected({**VERIFY, "suite": value}, "verify.suite must be a non-empty")
+
+    def test_ends_with_enum(self):
+        self._assert_rejected({**VERIFY, "endsWith": "logout"}, "verify.endsWith must be one of")
+
+    def test_steps_file_must_exist(self):
+        for value in ("Addon/GameTesting/Missing.lua", "Addon/GameTesting", ""):
+            self._assert_rejected(
+                {**VERIFY, "stepsFile": value}, "verify.stepsFile does not exist"
+            )
+
+    def test_optional_strings_typed(self):
+        for key in ("full", "list", "noReload", "doc"):
+            self._assert_rejected({**VERIFY, key: ""}, f"verify.{key} must be a non-empty string")
+
+    def test_also_read_typed(self):
+        for value in ("Smoke Test", ["Smoke Test", ""], [1]):
+            self._assert_rejected({**VERIFY, "alsoRead": value}, "verify.alsoRead must be a list")
+
+    def test_ingame_tests_follows_core_override(self):
+        module = self.root / "Zed"
+        (module / "GameTesting").mkdir(parents=True)
+        (module / "Zed.toc").write_text("## Interface: 120100\n", encoding="utf-8")
+        shutil.rmtree(self.root / "Addon" / "GameTesting")
+        self._write({})
+        self.assertFalse(self._profile()["has"]["ingameTests"])
+        self._write({"addonDir": "Zed"})
+        self.assertTrue(self._profile()["has"]["ingameTests"])
 
 
 class TestTextOutput(unittest.TestCase):
