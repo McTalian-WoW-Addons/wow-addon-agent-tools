@@ -285,18 +285,27 @@ class PriorTests(unittest.TestCase):
         result = self.prior(comment(1, "me", body.replace("\n", "\r\n")))
         self.assertEqual(result["ownLastReport"]["reviewedSha"], SHA_A)
 
-    def test_foreign_report_is_context_only(self):
+    def test_foreign_report_is_ignored(self):
+        foreign = report(SHA_B, findings="| ID |\n|---|\n| X1 |\n")
+        result = self.prior(comment(1, "other", foreign))
+        self.assertEqual(
+            result,
+            {"me": "me", "ownLastReport": None, "priorContext": None, "mode": "full"},
+        )
+        result = self.prior(comment(1, "me", report(SHA_A)), comment(2, "other", foreign))
+        self.assertEqual(result["priorContext"], {"login": "me", "findings": []})
+
+    def test_own_report_findings_are_the_context(self):
         table = (
             "| ID | sev | where | problem | fix | reviewer |\n"
             "|---|---|---|---|---|---|\n"
             "| F1 | must | `a.lua:3` | uses a \\| b | guard it | lua |\n"
         )
-        result = self.prior(comment(1, "other", report(SHA_A, findings=table)))
-        self.assertIsNone(result["ownLastReport"])
-        self.assertEqual(result["mode"], "full")
+        result = self.prior(comment(1, "me", report(SHA_A, findings=table)))
         self.assertEqual(
             result["priorContext"],
             {
+                "login": "me",
                 "findings": [
                     {
                         "id": "F1",
@@ -312,7 +321,7 @@ class PriorTests(unittest.TestCase):
 
     def test_report_without_findings(self):
         result = self.prior(comment(1, "me", report(SHA_A, findings="None.")))
-        self.assertEqual(result["priorContext"], {"findings": []})
+        self.assertEqual(result["priorContext"], {"login": "me", "findings": []})
         self.assertEqual(result["ownLastReport"]["verdict"], "clean")
 
 

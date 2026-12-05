@@ -130,16 +130,18 @@ def report_findings(body: str) -> list[dict]:
 
 
 def prior(number: int) -> dict:
-    """``priorContext`` comes from the newest live report by anyone; only an own
-    report makes the next round incremental."""
+    """Only reports authored by the authenticated user count; anyone else's
+    comment is untrusted text, whatever its first line says."""
     me = _gh.whoami()
     comments = sorted(_gh.issue_comments(number), key=lambda c: (c["createdAt"], c["id"]))
-    reports = [(c, r) for c in comments if (r := live_report(c)) is not None]
-    own = [r for c, r in reports if c["login"] == me]
-    context = {"findings": report_findings(reports[-1][0]["body"])} if reports else None
+    own = [(c, r) for c in comments if c["login"] == me and (r := live_report(c)) is not None]
+    report, context = None, None
+    if own:
+        last, report = own[-1]
+        context = {"login": last["login"], "findings": report_findings(last["body"])}
     return {
         "me": me,
-        "ownLastReport": own[-1] if own else None,
+        "ownLastReport": report,
         "priorContext": context,
         "mode": "incremental-eligible" if own else "full",
     }
