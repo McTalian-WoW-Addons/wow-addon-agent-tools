@@ -290,6 +290,17 @@ class ExtractTests(PlanTestCase):
         plan, why = self.run_extract(raw_comment(1, body=self.report().replace("\n", "\r\n")))
         self.assertEqual((plan, why), (self.plan, ""))
 
+    def test_unicode_line_breaks_round_trip(self):
+        for char in ("\u2028", "\u2029", "\x85"):
+            with self.subTest(char=ascii(char)):
+                source = proposal()
+                source["scenarios"][0]["cases"] = [f"Items: a{char}b"]
+                source["scenarios"][2]["title"] = f"Arrow{char}aligned"
+                self.plan = self.build(source)
+                self.assertEqual(self.errors(self.plan), [])
+                plan, why = self.run_extract(raw_comment(1, body=self.report()))
+                self.assertEqual((plan, why), (self.plan, ""))
+
     def test_absent(self):
         for comments in ([], [raw_comment(1, body="hello")], [raw_comment(1, body=self.report(""))]):
             with self.subTest(comments=comments):
