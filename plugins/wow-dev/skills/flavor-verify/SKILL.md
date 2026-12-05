@@ -50,6 +50,8 @@ If the addon keeps its own log in saved variables (`DECK_LOG_PATH` in `.env`, or
 deck.py log --flavor <name> --since "$START" --match "<text>"
 ```
 
+When `DECK_LOG_PATH` is unset, add `--path <dotted.path>`.
+
 It holds only what the last reload or logout wrote. Repeat its `warning:` lines to the user; no matching entry is not a pass.
 
 ## 4. When every flavor is done
