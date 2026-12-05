@@ -1,0 +1,13 @@
+{
+  "verify": {
+    "command": "/addon verify",
+    "suite": "Verify",
+    "alsoRead": ["Smoke Test", "Integration Test"],
+    "full": "all",
+    "list": "list",
+    "noReload": "noreload",
+    "endsWith": "reload-click",
+    "stepsFile": "Addon/GameTesting/VerifyAll.lua",
+    "doc": "docs/agent/verification.md"
+  }
+}
