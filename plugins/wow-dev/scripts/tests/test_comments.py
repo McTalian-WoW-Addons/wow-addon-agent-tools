@@ -41,9 +41,10 @@ def raw_pr() -> dict:
 class FakeGh:
     """Answers by endpoint; records argv and posted bodies."""
 
-    def __init__(self, issue=None, inline=None):
+    def __init__(self, issue=None, inline=None, reviews=None):
         self.issue = load("issue_comments.json") if issue is None else issue
         self.inline = load("review_comments.json") if inline is None else inline
+        self.reviews = load("reviews.json") if reviews is None else reviews
         self.calls: list[list[str]] = []
         self.posts: list[tuple[str, str]] = []
 
@@ -72,7 +73,7 @@ class FakeGh:
         if path.endswith("/pulls/7/comments"):
             return json.dumps(self.inline)
         if path.endswith("/pulls/7/reviews"):
-            return json.dumps(load("reviews.json"))
+            return json.dumps(self.reviews)
         raise AssertionError(f"unexpected call: {argv}")
 
 
@@ -140,6 +141,23 @@ class DroppedTests(GhCase):
         result = self.fetch(inline=[*inline, mine])
         self.assertEqual(dropped(result)[207], "own-reply")
         self.assertEqual(result["lastAddressReply"], {"id": 207, "createdAt": mine["created_at"]})
+
+    def test_own_marker_review_counts_as_the_last_reply(self):
+        reviews = load("reviews.json")
+        mine = reviews[3] | {"id": 306, "body": f"{MARKER}\ndone"}
+        mine |= {"submitted_at": "2026-01-01T10:32:00Z"}
+        result = self.fetch(reviews=[*reviews, mine])
+        self.assertEqual(dropped(result)[306], "own-reply")
+        self.assertEqual(result["lastAddressReply"], {"id": 306, "createdAt": mine["submitted_at"]})
+        self.assertEqual(
+            owed(result),
+            [("report-finding", "F1"), ("report-finding", "F2"), ("inline", 206), ("review", 303)],
+        )
+
+    def test_pending_marker_review_is_no_reply(self):
+        reviews = load("reviews.json")
+        draft = reviews[4] | {"id": 307, "body": f"{MARKER}\nunsent"}
+        self.assertIsNone(self.fetch(reviews=[*reviews, draft])["lastAddressReply"])
 
 
 class InlineTests(GhCase):

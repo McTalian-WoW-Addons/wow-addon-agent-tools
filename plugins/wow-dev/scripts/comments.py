@@ -110,9 +110,13 @@ def classify(
         }
     stale = {c["id"] for c in reports[:-1]}
 
+    # A review carries its time as submittedAt; a pending one has not replied to anything.
+    submitted_reviews = [
+        {**r, "createdAt": r["submittedAt"]} for r in reviews if r["submittedAt"] is not None
+    ]
     own_replies = [
         c
-        for c in [*issue_comments, *review_comments]
+        for c in [*issue_comments, *review_comments, *submitted_reviews]
         if _drop_reason(c, me) == "own-reply"
     ]
     last = max(own_replies, key=lambda c: (c["createdAt"], c["id"]), default=None)
