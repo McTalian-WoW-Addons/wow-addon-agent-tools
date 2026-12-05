@@ -140,6 +140,16 @@ class HunksTests(RepoTestCase):
         self.assertEqual(cp.returncode, 0, cp.stderr)
         self.assertEqual(json_out(cp), {"a b.txt": [[2, 2], [6, 7]], "new.txt": [[1, 1]]})
 
+    def test_paths_git_quotes(self):
+        names = ['say "hi".txt', "back\\slash.txt", "tab\there.txt", "caf\u00e9 \x01.txt"]
+        for name in names:
+            (self.root / name).write_text("1\n", encoding="utf-8")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-m", "chore: odd names")
+        cp = run_script("review.py", "hunks", "--range", "HEAD~1..HEAD", "--json", cwd=self.root)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertEqual(json_out(cp), {name: [[1, 1]] for name in names})
+
     def test_not_a_range_is_usage(self):
         cp = run_script("review.py", "hunks", "--range", "HEAD", cwd=self.root)
         self.assertEqual(cp.returncode, 2)

@@ -26,6 +26,8 @@ SPAWNED_BRANCH_PREFIX = "worktree-bridge-cse_"
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
 _HUNK_RE = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@")
 _VERDICT_RE = re.compile(r"^>\s*\*\*(Changes needed|Clean — needs in-game check|Clean)\*\*", re.M)
+_C_ESCAPE_RE = re.compile(rb"\\([0-7]{3}|.)", re.DOTALL)
+_C_ESCAPES = {b"a": b"\a", b"b": b"\b", b"t": b"\t", b"n": b"\n", b"v": b"\v", b"f": b"\f", b"r": b"\r"}
 _VERDICTS = {
     "Changes needed": "changes",
     "Clean": "clean",
@@ -175,6 +177,18 @@ def ranges(root: Path, base: str, since: str | None = None) -> dict:
     return result
 
 
+def _unquote(path: str) -> str:
+    """Undo git's C-style quoting; a path without surrounding quotes is returned as is."""
+    if len(path) < 2 or not (path.startswith('"') and path.endswith('"')):
+        return path
+
+    def decode(match: re.Match[bytes]) -> bytes:
+        code = match.group(1)
+        return bytes([int(code, 8)]) if len(code) == 3 else _C_ESCAPES.get(code, code)
+
+    return _C_ESCAPE_RE.sub(decode, path[1:-1].encode("utf-8")).decode("utf-8", "replace")
+
+
 def parse_hunks(diff: str) -> dict[str, list[list[int]]]:
     """New-side line ranges per path from ``git diff -U0`` output."""
     out: dict[str, list[list[int]]] = {}
@@ -184,7 +198,7 @@ def parse_hunks(diff: str) -> dict[str, list[list[int]]]:
         if line.startswith("diff --git "):
             path, in_header = None, True
         elif in_header and line.startswith("+++ "):
-            target = line[4:].rstrip("\t")
+            target = _unquote(line[4:].rstrip("\t"))
             path = target[2:] if target.startswith("b/") else None
         elif line.startswith("@@ "):
             in_header = False
