@@ -384,7 +384,8 @@ def _removal(row: dict) -> dict:
         restore.append(f"git worktree add {shlex.quote(path)} {shlex.quote(branch)}")
     elif path:
         restore.append(f"git worktree add --detach {shlex.quote(path)} {sha}")
-    return {"path": path, "branch": branch, "sha": sha, "restore": restore}
+    number = row["pr"]["number"] if row["pr"] else None
+    return {"path": path, "branch": branch, "sha": sha, "pr": number, "restore": restore}
 
 
 def write_recovery(main: Path, rows: list[dict], now: dt.datetime) -> Path:

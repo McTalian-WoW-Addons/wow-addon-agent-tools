@@ -508,6 +508,12 @@ class ApplyTest(SweepCase):
         self.assertEqual(sum(t.exists() for t in trees), 1)
         self.assertIn("remove-failed: became in-use", {r["reason"] for r in result["rows"]})
 
+    def test_recovery_records_the_pr_number(self):
+        self.squashed("squashed")
+        self.tree("empty")
+        removals = self.recovery(self.sweep(apply=True))["removals"]
+        self.assertEqual({r["branch"]: r["pr"] for r in removals}, {"squashed": 7, "empty": None})
+
     def test_detached_worktree_in_base_is_removed(self):
         review = self.tmp / "review"
         self.git(self.main, "worktree", "add", "-q", "--detach", str(review), W.BASE)

@@ -137,7 +137,7 @@ names it) get no branch row and are never deleted. Actions are `removable`, `kee
 ### `--apply`
 
 1. Writes `<main>/.claude/worktrees/.state/sweep-recovery-<UTC time>.json`: per removal
-   `path`, `branch`, `sha` and the `restore` commands. If the write fails, nothing is removed.
+   `path`, `branch`, `sha`, `pr` (the PR number, or null) and the `restore` commands. If the write fails, nothing is removed.
 2. Rechecks each tree (clean, not in use, HEAD unmoved), then `git worktree remove`, never
    with `--force`.
 3. Deletes the branch with `git branch -d`; when only a stale local `main` makes `-d` refuse,
@@ -152,4 +152,4 @@ Limits:
 - `git worktree remove` deletes ignored files (`.env`, build output) with the tree; the
   recovery file cannot bring them back.
 - A restore needs the commit to still exist. After `git gc` drops a squash-merged one, fetch it
-  first with `git fetch origin pull/<number>/head`.
+  first with `git fetch origin pull/<pr>/head`, using that removal's `pr`.
