@@ -202,6 +202,10 @@ def _upstream(main: Path, branch: str) -> str | None:
     return ref
 
 
+def _on_origin(main: Path, sha: str) -> bool:
+    return bool(_git(main, "for-each-ref", "--contains", sha, "refs/remotes/origin"))
+
+
 def _unpushed(main: Path, branch: str | None, sha: str, prs: list[dict]) -> bool:
     upstream = _upstream(main, branch) if branch else None
     if upstream:
@@ -209,7 +213,7 @@ def _unpushed(main: Path, branch: str | None, sha: str, prs: list[dict]) -> bool
     if _is_ancestor(main, sha, BASE_REF):
         return False
     if branch is None:
-        return not _git(main, "for-each-ref", "--contains", sha, "refs/remotes/origin")
+        return not _on_origin(main, sha)
     for pr in prs:
         head = pr["headRefOid"]
         if head == sha or (_has_commit(main, head) and _is_ancestor(main, sha, head)):
@@ -269,6 +273,10 @@ def _gate(row: dict, main: Path, ctx: dict) -> dict:
             return _set(row, "removable", reason, newest)
         if newest and newest["headRefOid"] == sha:
             if newest["state"] == "MERGED":
+                into = newest["baseRefName"]
+                if into != ctx["default"] and not _on_origin(main, sha):
+                    why = f"pr-merged-elsewhere: into {into}, commit on no origin ref"
+                    return _set(row, "report", why, newest)
                 return _set(row, "removable", "pr-merged", newest)
             if newest["state"] == "CLOSED":
                 return _set(row, "report", "pr-closed", newest)
@@ -318,6 +326,7 @@ def plan(cwd: Path, idle_days: int = DEFAULT_IDLE_DAYS, now: float | None = None
     loose = [(n, s) for n, s in local_branches(main) if n not in held and n not in protected]
 
     ctx = {
+        "default": default,
         "protected": protected,
         "cwd": cwd,
         "idle_days": idle_days,

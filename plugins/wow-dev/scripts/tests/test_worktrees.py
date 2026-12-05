@@ -39,9 +39,10 @@ class FakeGh:
         branch = argv[argv.index("--head") + 1]
         return subprocess.CompletedProcess(argv, 0, json.dumps(self.prs.get(branch, [])), "")
 
-    def add(self, branch: str, number: int, state: str, head: str) -> None:
+    def add(self, branch: str, number: int, state: str, head: str, base: str = "main") -> None:
         merged = "2026-01-01T00:00:00Z" if state == "MERGED" else None
         pr = {"number": number, "state": state, "headRefOid": head, "mergedAt": merged}
+        pr["baseRefName"] = base
         self.prs.setdefault(branch, []).append(pr)
 
 
@@ -371,6 +372,38 @@ class ProtectedBranchTest(SweepCase):
         self.assertEqual(
             self.verdict(self.sweep(), "empty"), ("keep", "no-default: origin/HEAD unreadable")
         )
+
+
+class MergedElsewhereTest(SweepCase):
+    def stacked(self) -> tuple[Path, str]:
+        path, sha = self.squashed("child")
+        self.gh.prs["child"][0]["baseRefName"] = "parent"
+        return path, sha
+
+    def test_merged_into_another_branch_without_an_origin_ref_is_reported(self):
+        path, _ = self.stacked()
+        result = self.sweep(apply=True)
+        self.assertEqual(
+            self.verdict(result, "child"),
+            ("report", "pr-merged-elsewhere: into parent, commit on no origin ref"),
+        )
+        self.assertTrue(path.exists())
+        self.assertIn("child", self.branches())
+
+    def test_merged_into_another_branch_that_still_holds_the_commit_is_removable(self):
+        _, sha = self.stacked()
+        self.git(self.main, "push", "-q", "origin", f"{sha}:refs/heads/parent")
+        self.assertEqual(self.verdict(self.sweep(), "child"), ("removable", "pr-merged"))
+
+    def test_unknown_pr_base_keeps(self):
+        self.squashed("child")
+        del self.gh.prs["child"][0]["baseRefName"]
+        self.assertEqual(self.verdict(self.sweep(), "child"), ("keep", "unreadable"))
+
+    def test_the_base_is_requested(self):
+        self.tree("empty")
+        self.sweep()
+        self.assertIn("baseRefName", self.gh.calls[0][-1])
 
 
 class ApplyTest(SweepCase):

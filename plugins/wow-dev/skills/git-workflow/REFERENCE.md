@@ -119,7 +119,8 @@ names it) get no branch row and are never deleted. Actions are `removable`, `kee
 | HEAD commit or worktree directory touched within `--idle-days` (default 3) | keep | `recent` |
 | HEAD is on the first-parent history of base | removable | `no-commits` |
 | HEAD is otherwise an ancestor of base | removable | `merged` |
-| newest PR merged, and its head is HEAD | removable | `pr-merged` |
+| newest PR merged, its head is HEAD, and it merged into origin's default branch or an `origin` ref still holds HEAD | removable | `pr-merged` |
+| newest PR merged elsewhere, its head is HEAD, and no `origin` ref holds it | report | `pr-merged-elsewhere: …` |
 | newest PR closed unmerged, and its head is HEAD | report | `pr-closed` |
 | anything else | report | `unclassified` |
 | `gh` or git could not answer | keep | `gh-failed`, `unreadable` |
