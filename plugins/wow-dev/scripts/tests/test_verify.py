@@ -166,6 +166,29 @@ class CheckTests(PlanTestCase):
         self.plan["scenarios"][0]["cases"] = []
         self.assert_rejected(self.plan, "S1: scripted needs a non-empty cases list")
 
+    def test_scripted_without_a_suite(self):
+        self.plan["scenarios"][0]["suite"] = None
+        self.assert_rejected(self.plan, "S1: scripted needs a suite")
+
+    def test_eyeball_and_manual_need_steps_and_a_reason(self):
+        for kind in ("eyeball", "manual"):
+            for key, message in (("steps", "needs steps"), ("reason", "needs a reason")):
+                with self.subTest(kind=kind, key=key):
+                    plan = copy.deepcopy(self.plan)
+                    plan["scenarios"][2].update({"kind": kind, key: None})
+                    self.assert_rejected(plan, f"S3: {kind} {message}")
+
+    def test_suggested_step_needs_a_name_and_assertions(self):
+        for key in ("name", "assertions"):
+            with self.subTest(key=key):
+                plan = copy.deepcopy(self.plan)
+                del plan["scenarios"][1]["suggestedStep"][key]
+                self.assert_rejected(plan, "S2: suggestedStep needs a name and assertions")
+
+    def test_duplicate_flavor_row(self):
+        self.plan["flavors"].append(dict(self.plan["flavors"][0]))
+        self.assert_rejected(self.plan, "duplicate flavor: classic_era")
+
     def test_scripted_without_a_command(self):
         self.plan["command"] = None
         self.assert_rejected(self.plan, "S1: scripted needs a verify command")
