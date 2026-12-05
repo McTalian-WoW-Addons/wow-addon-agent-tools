@@ -406,6 +406,45 @@ class MergedElsewhereTest(SweepCase):
         self.assertIn("baseRefName", self.gh.calls[0][-1])
 
 
+class HeldBranchTest(SweepCase):
+    def history(self) -> None:
+        for name in ("h1", "h2", "h3"):
+            self.commit(self.main, name)
+        self.git(self.main, "push", "-q", "origin", "main")
+
+    def stop_rebase(self, tree: Path, *args: str) -> None:
+        proc = subprocess.run(
+            ["git", "rebase", "-f", "--exec", "false", *args], cwd=tree, capture_output=True
+        )
+        self.assertNotEqual(proc.returncode, 0)
+
+    def names(self) -> list[str]:
+        return [r["name"] for r in self.sweep()["rows"]]
+
+    def test_branch_being_rebased_gets_no_row(self):
+        self.history()
+        self.stop_rebase(self.tree("rebasing"), "HEAD~1")
+        self.assertEqual(self.names(), ["rebasing"])
+
+    def test_branch_a_rebase_will_update_gets_no_row(self):
+        self.history()
+        path = self.tree("stack")
+        self.git(self.main, "branch", "--no-track", "lower", f"{W.BASE}~1")
+        self.stop_rebase(path, "--update-refs", "HEAD~2")
+        self.assertEqual(self.names(), ["stack"])
+
+    def test_branch_being_bisected_gets_no_row(self):
+        self.history()
+        self.git(self.tree("hunting"), "bisect", "start", "HEAD", "HEAD~3")
+        self.assertEqual(self.names(), ["hunting"])
+
+    def test_rebase_in_the_main_checkout_holds_its_branch(self):
+        self.history()
+        self.git(self.main, "switch", "-q", "-c", "work")
+        self.stop_rebase(self.main, "HEAD~1")
+        self.assertEqual(self.names(), [])
+
+
 class ApplyTest(SweepCase):
     def test_removes_only_removable_rows_after_writing_recovery(self):
         merged = self.merged("done")

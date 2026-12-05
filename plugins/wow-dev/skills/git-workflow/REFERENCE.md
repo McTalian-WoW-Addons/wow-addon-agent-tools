@@ -98,7 +98,8 @@ merge with `next` left in.
 from the main checkout. It runs `git fetch origin --prune`, so even a dry run drops stale
 remote-tracking refs. The base is `origin/main`.
 
-Rows: every linked worktree, then every local branch no worktree holds. Protected branches
+Rows: every linked worktree, then every local branch no worktree holds; a branch that a
+half-done rebase (`--update-refs` included) or bisect will return to is held. Protected branches
 (`main`, `master`, and origin's default branch as `git ls-remote` or the local `origin/HEAD`
 names it) get no branch row and are never deleted. Actions are `removable`, `keep` and `report` (kept; a person decides).
 

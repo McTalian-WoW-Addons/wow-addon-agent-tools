@@ -134,6 +134,29 @@ def default_branches(main: Path) -> tuple[str | None, set[str]]:
     return default, {*_PROTECTED, *(n for n in (local, remote) if n)}
 
 
+def _branches_in_operations(main: Path) -> set[str]:
+    """Branches that a half-done rebase or bisect in any worktree will return to.
+
+    Such a worktree lists as detached, so ``git worktree list`` does not name them.
+    """
+    common = Path(_git(main, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    held: set[str] = set()
+    for git_dir in (common, *common.glob("worktrees/*")):
+        for name in ("rebase-merge/head-name", "rebase-apply/head-name", "BISECT_START"):
+            held.update(_lines(git_dir / name))
+        held.update(_lines(git_dir / "rebase-merge" / "update-refs"))
+    return {line.removeprefix("refs/heads/") for line in held}
+
+
+def _lines(path: Path) -> list[str]:
+    try:
+        return path.read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise GitError(str(exc)) from exc
+
+
 def _inside(path: str | Path, parent: str | Path) -> bool:
     child, top = os.path.realpath(path), os.path.realpath(parent)
     return child == top or child.startswith(top.rstrip(os.sep) + os.sep)
@@ -313,7 +336,7 @@ def plan(cwd: Path, idle_days: int = DEFAULT_IDLE_DAYS, now: float | None = None
     worktrees = list_worktrees(cwd)
     main = Path(worktrees[0]["path"])
     linked = worktrees[1:]
-    held = {wt["branch"] for wt in worktrees if wt["branch"]}
+    held = {wt["branch"] for wt in worktrees if wt["branch"]} | _branches_in_operations(main)
 
     blocked = None
     if _run_git(main, "fetch", "origin", "--prune").returncode != 0:
