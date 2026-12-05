@@ -293,6 +293,19 @@ class LiveReportTests(GhCase):
         )
         self.assertEqual(comments._where(""), (None, None))
 
+    def test_where_with_two_locations_takes_the_first(self):
+        for cell in (
+            "`a.lua:3`, `b.lua:9`",
+            "a.lua:3; b.lua:9",
+            "`a.lua:3` and `b.lua:9`",
+            "a.lua:3<br>b.lua:9",
+            "a.lua:3 b.lua:9",
+            "a.lua:3-5, 9",
+        ):
+            with self.subTest(cell=cell):
+                self.assertEqual(comments._where(cell), ("a.lua", 3))
+        self.assertEqual(comments._where("a.toc, b.lua:9"), ("a.toc", None))
+
 
 class ThreadsCallTests(GhCase):
     def test_current_repo_uses_filled_placeholders(self):

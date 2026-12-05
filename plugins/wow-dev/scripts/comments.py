@@ -25,7 +25,8 @@ REPLY_MARKER = "address-comments"
 _OWED_SEVERITIES = ("must", "should")
 _SEVERITY_SIGNS = {"⛔": "must", "⚠": "should", "ℹ": "info"}
 _LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
-_WHERE_RE = re.compile(r"(?P<file>.+?):(?P<line>\d+)(?:-\d+)?")
+_WHERE_SPLIT_RE = re.compile(r"[,;]|<br\s*/?>|\s(?:and|&)\s")
+_WHERE_RE = re.compile(r"(?P<file>.+?):(?P<line>\d+)(?:-\d+)?(?=\s|$)")
 
 
 # --------------------------------------------------------------------------
@@ -42,8 +43,10 @@ def _severity(cell: str) -> str:
 
 
 def _where(cell: str) -> tuple[str | None, int | None]:
-    text = _LINK_RE.sub(r"\1", cell).replace("`", "").strip()
-    match = _WHERE_RE.fullmatch(text)
+    """File and line of the first location a ``where`` cell names."""
+    text = _LINK_RE.sub(r"\1", cell).replace("`", "")
+    text = _WHERE_SPLIT_RE.split(text)[0].strip()
+    match = _WHERE_RE.match(text)
     if match is None:
         return text or None, None
     return match.group("file"), int(match.group("line"))
