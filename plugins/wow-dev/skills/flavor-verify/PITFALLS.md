@@ -5,6 +5,7 @@ for every miss found in game.
 
 Line format: ``- <flavors> — `<id>`: <pitfall> — <check: tag/step or eyeball>``. `<flavors>`
 is `all` or a comma list of profile flavor names; `<id>` is unique and never renamed.
+File paths here are relative to the plugin root, not the checked-out tree.
 
 - forever — `forever-gaps`: Forever lacks Blizzard addons tagged `standard` or excluding `camelot`; a symbol documented only there is absent although `origin/forever` lists it (`skills/wow-api/SKILL.md` §Forever gaps) — check: step that calls the changed path on forever, skipping what it lacks
 - classic_era — `era-atlas-info`: the client has no `C_Texture.GetAtlasInfo` even where wow-ui-source documents it; an atlas existence check cannot answer, and a missing atlas draws nothing — check: eyeball the textures on classic_era

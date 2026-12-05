@@ -1,6 +1,6 @@
 ---
 name: verify-scenario-proposer
-description: Proposes per-flavor in-game verification scenarios for a PR diff and classifies each as scripted, proposed, eyeball or manual, using the repo's verify steps file and the flavor pitfalls catalog. Give it a tree path, base ref, PR title and body, the profile flavors and verify block and any flavor-compat findings; it returns scenarios and required flavors as JSON. Use when a PR needs an in-game verification plan.
+description: Proposes per-flavor in-game verification scenarios for a PR diff and classifies each as scripted, proposed, eyeball or manual, using the repo's verify steps file and the flavor pitfalls catalog. Give it a tree path, base ref, PR title and body, the profile flavors and verify block and any flavor-compat findings; it returns scenarios and required flavors as JSON. Use proactively when a PR needs an in-game verification plan.
 tools: Read, Grep, Glob, Bash
 model: sonnet
 effort: medium
@@ -22,21 +22,22 @@ effort: medium
 | Kind | When | Fill |
 |---|---|---|
 | `scripted` | an existing step and case would fail if the change broke | `tags` (that step's), `suite` (`verify.suite`), `cases` |
-| `proposed` | no case covers it, a new step could | `suggestedStep` |
+| `proposed` | `verify` set, no case covers it, a new step could | `suggestedStep` |
 | `eyeball` | only a person can judge it | numbered `steps`, `reason` |
-| `manual` | `verify` is `null` | generic numbered `steps`, `reason` |
+| `manual` | `verify` is `null`, not on the `eyeball` list | generic numbered `steps`, `reason` |
 
 `cases` are exact full strings from the steps file; the grader compares by equality. A name assembled at run time counts only when every part is fixed. No such case: not `scripted`.
 
 6. Narrow each scenario's `flavors` by the guards on the changed code; read the guard's definition before trusting its name.
-7. Mark a flavor `required` where a flavor-compat finding names a gap or a flavor-gated branch changed. With scenarios and none required that way, require one flavor they cover.
+7. Mark a flavor `required` where a flavor-compat finding names a gap or a flavor-gated branch changed. With scenarios and none required that way, require one they cover, installed if named.
 
 ## Always `eyeball`, and `reason` says which
+This list wins over every kind, `manual` included.
 - appearance: layout, fonts, skins;
 - sound;
 - real gameplay content a stand-in input would not cover;
 - third-party addons that are not installed;
-- a flavor not installed on the device.
+- a flavor not installed on the device: split the scenario, one `eyeball` for those flavors, another for the installed ones.
 
 ## Output
 Exactly one fenced `json` block, nothing else:
