@@ -1,10 +1,14 @@
 # /// script
 # requires-python = ">=3.12"
 # ///
-"""PR review facts: intake, prior rounds, diff ranges, head check, hunks, environment.
+"""PR review facts (intake, prior, head, ranges, hunks, env) and report posting.
 
-Read-only: nothing here posts to GitHub or changes the checkout.
-Exit codes: 0 ok, 1 fail (``head``: the PR head moved), 2 usage.
+``start``, ``finish`` and ``abort`` write to the PR: a placeholder comment, the
+report that replaces it, and the ``wow-dev:reviewing`` label. They edit or delete
+only comments authored by the authenticated user. Everything else is read-only,
+and nothing changes the checkout.
+Exit codes: 0 ok, 1 fail (``head``: the PR head moved; ``finish``: not exactly one
+live report), 2 usage (``finish``: unreadable or invalid report body).
 """
 
 import argparse
@@ -24,6 +28,13 @@ import deck
 import wow_api
 
 SPAWNED_BRANCH_PREFIX = "worktree-bridge-cse_"
+REVIEWING_LABEL = "wow-dev:reviewing"
+REVIEWING_COLOR = "fbca04"
+_REVIEWING_DESC = "A wow-dev review is in progress"
+# GitHub rejects a longer comment body.
+_COMMENT_CAP = 65536
+_TRUNCATED = "\n\n_(truncated)_"
+_WRAPPER_OPEN = "<details><summary>Superseded by "
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
 _HUNK_RE = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@")
 _VERDICT_RE = re.compile(r"^>\s*\*\*(Changes needed|Clean — needs in-game check|Clean)\*\*", re.M)
@@ -35,6 +46,7 @@ _VERDICTS = {
     "Clean": "clean",
     "Clean — needs in-game check": "clean-needs-ingame",
 }
+_VERDICT_TEXT = {code: text for text, code in _VERDICTS.items()}
 
 
 def _git(root: Path, *args: str) -> str:
@@ -175,6 +187,175 @@ def prior(number: int) -> dict:
 def head(number: int, expect: str) -> dict:
     current = _gh.pr(number)["headSha"]
     return {"moved": current != expect, "head": current}
+
+
+# --------------------------------------------------------------------------
+# start, finish, abort
+# --------------------------------------------------------------------------
+
+
+def _own_comments(number: int, me: str) -> list[dict]:
+    """Comments authored by *me*, oldest first; the only ones ever written to."""
+    own = [c for c in _gh.issue_comments(number) if c["login"] == me]
+    return sorted(own, key=lambda c: (c["createdAt"], c["id"]))
+
+
+def _placeholders(comments: list[dict]) -> list[dict]:
+    return [c for c in comments if _markers.first_line_is(c["body"], "review-pr:in-progress")]
+
+
+def _live_reports(comments: list[dict]) -> list[tuple[dict, dict]]:
+    return [(c, r) for c in comments if (r := live_report(c)) is not None]
+
+
+def _gone(exc: _gh.GhError) -> bool:
+    return "HTTP 404" in exc.stderr
+
+
+def _write_over(number: int, target: dict | None, body: str) -> tuple[dict, bool]:
+    """Write *body* into *target*, or into a new comment when there is no target
+    or it has been deleted. Return ``(comment, created)``."""
+    if target is not None:
+        try:
+            return _gh.update_comment(target["id"], body), False
+        except _gh.GhError as exc:
+            if not _gone(exc):
+                raise
+    return _gh.create_comment(number, body), True
+
+
+def _delete(comment_id: int) -> None:
+    try:
+        _gh.delete_comment(comment_id)
+    except _gh.GhError as exc:
+        if not _gone(exc):
+            raise
+
+
+def _drop_reviewing_label(number: int) -> bool:
+    """Remove the label when the PR carries it; return whether it did."""
+    if REVIEWING_LABEL not in _gh.pr(number)["labels"]:
+        return False
+    _gh.remove_label(number, REVIEWING_LABEL)
+    return True
+
+
+def start(number: int, sha: str) -> dict:
+    me = _gh.whoami()
+    existing = _placeholders(_own_comments(number, me))
+    marker = _markers.render("review-pr:in-progress", sha=sha)
+    body = f"{marker}\nwow-dev review in progress for {sha[:7]}…\n"
+    comment, created = _write_over(number, existing[-1] if existing else None, body)
+    label_created = _gh.ensure_label(REVIEWING_LABEL, REVIEWING_COLOR, _REVIEWING_DESC)
+    _gh.add_labels(number, [REVIEWING_LABEL])
+    return {
+        "commentId": comment["id"],
+        "commentUrl": comment["url"],
+        "label": REVIEWING_LABEL,
+        "labelCreated": label_created,
+        "resumed": not created,
+    }
+
+
+def _without_wrapper(body: str) -> str:
+    """Drop an earlier superseded ``<details>`` wrapper, keeping what it holds.
+
+    A report's own collapsed sections are content and stay.
+    """
+    lines = body.replace("\r\n", "\n").split("\n")
+    while True:
+        end = next((i for i, line in enumerate(lines) if line.startswith("### ")), len(lines))
+        opening = next((i for i in range(end) if lines[i].startswith(_WRAPPER_OPEN)), None)
+        if opening is None:
+            return "\n".join(lines)
+        for closing in range(len(lines) - 1, opening, -1):
+            if lines[closing].strip() == "</details>":
+                del lines[closing]
+                break
+        del lines[opening]
+
+
+def superseded_body(old_body: str, report: dict, new_url: str) -> str:
+    """The collapsed stub that replaces a live report once *new_url* exists."""
+    verdict = _VERDICT_TEXT.get(report["verdict"], "not stated")
+    head_lines = (
+        f"{_markers.render('review-pr:superseded')}\n"
+        f"*Earlier verdict: {verdict}*\n\n"
+        f"{_WRAPPER_OPEN}{new_url} (reviewed {report['reviewedSha'][:7]})</summary>\n\n"
+    )
+    tail = "\n\n</details>\n"
+    inner = _without_wrapper(old_body).strip("\n")
+    room = _COMMENT_CAP - len(head_lines) - len(tail)
+    if len(inner) > room:
+        inner = inner[: room - len(_TRUNCATED)] + _TRUNCATED
+    return f"{head_lines}{inner}{tail}"
+
+
+def _same_text(a: str, b: str) -> bool:
+    return a.replace("\r\n", "\n").rstrip() == b.replace("\r\n", "\n").rstrip()
+
+
+def finish(number: int, body: str) -> dict:
+    """Publish *body* as the one live report. Safe to run again after a failure."""
+    me = _gh.whoami()
+    own = _own_comments(number, me)
+    placeholders = _placeholders(own)
+    target = placeholders.pop() if placeholders else None
+    posted = None
+    if target is None:
+        # An earlier run of this call already published these exact words.
+        posted = next(
+            (c for c, _ in reversed(_live_reports(own)) if _same_text(c["body"], body)), None
+        )
+    reposted = False
+    if posted is None:
+        posted, reposted = _write_over(number, target, body)
+    superseded = []
+    for comment, report in _live_reports(own):
+        if comment["id"] == posted["id"]:
+            continue
+        _gh.update_comment(comment["id"], superseded_body(comment["body"], report, posted["url"]))
+        superseded.append({"id": comment["id"], "url": comment["url"]})
+    for orphan in placeholders:
+        _delete(orphan["id"])
+    label_removed = _drop_reviewing_label(number)
+    live = [c["id"] for c, _ in _live_reports(_own_comments(number, me))]
+    return {
+        "reportUrl": posted["url"],
+        "commentId": posted["id"],
+        "reposted": reposted,
+        "superseded": superseded,
+        "orphanedPlaceholders": [c["id"] for c in placeholders],
+        "labelRemoved": label_removed,
+        "verify": {"ownLiveReports": live, "exactlyOne": len(live) == 1},
+    }
+
+
+def abort(number: int) -> dict:
+    deleted = []
+    for comment in _placeholders(_own_comments(number, _gh.whoami())):
+        _delete(comment["id"])
+        deleted.append(comment["id"])
+    return {"deleted": deleted, "labelRemoved": _drop_reviewing_label(number)}
+
+
+def read_report(path: Path) -> str:
+    """Read a report body; exit USAGE when it would not count as a live report."""
+    try:
+        body = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        C.die(f"cannot read --body {path}: {exc}", C.USAGE)
+    if not _markers.first_line_is(body, "review-pr"):
+        C.die("--body line 1 must be <!-- wow-dev:review-pr -->", C.USAGE)
+    if live_report({"id": 0, "url": "", "body": body}) is None:
+        C.die(
+            "--body needs a valid <!-- wow-dev:reviewed sha=… mode=… since=… --> digest "
+            "on its own line above the first ### section",
+            C.USAGE,
+        )
+    if len(body) > _COMMENT_CAP:
+        C.die(f"--body is longer than {_COMMENT_CAP} characters", C.USAGE)
+    return body
 
 
 # --------------------------------------------------------------------------
@@ -336,14 +517,20 @@ def _common_parser() -> argparse.ArgumentParser:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="review.py", description="PR review facts as JSON.", parents=[_common_parser()]
+        prog="review.py",
+        description="PR review facts and posting, as JSON.",
+        parents=[_common_parser()],
     )
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("intake", "prior", "head"):
+    for name in ("intake", "prior", "head", "start", "finish", "abort"):
         p = sub.add_parser(name, parents=[_common_parser()])
         p.add_argument("--pr", type=int, required=True)
         if name == "head":
             p.add_argument("--expect", type=_sha, required=True)
+        elif name == "start":
+            p.add_argument("--sha", type=_sha, required=True)
+        elif name == "finish":
+            p.add_argument("--body", type=Path, metavar="FILE", required=True)
     p_rg = sub.add_parser("ranges", parents=[_common_parser()])
     p_rg.add_argument("--base", required=True)
     p_rg.add_argument("--since", type=_sha)
@@ -357,6 +544,8 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     root = C.repo_root(getattr(args, "root", None))
     code = C.OK
+    # Read before chdir: FILE is relative to the caller's directory.
+    report = read_report(args.body) if args.command == "finish" else ""
     try:
         with contextlib.chdir(root):
             if args.command == "intake":
@@ -366,6 +555,13 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "head":
                 result = head(args.pr, args.expect)
                 code = C.FAIL if result["moved"] else C.OK
+            elif args.command == "start":
+                result = start(args.pr, args.sha)
+            elif args.command == "finish":
+                result = finish(args.pr, report)
+                code = C.OK if result["verify"]["exactlyOne"] else C.FAIL
+            elif args.command == "abort":
+                result = abort(args.pr)
             elif args.command == "ranges":
                 result = ranges(root, args.base, args.since)
             elif args.command == "hunks":

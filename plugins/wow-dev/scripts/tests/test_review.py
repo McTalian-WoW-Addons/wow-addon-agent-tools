@@ -397,5 +397,345 @@ class PrCommandTests(unittest.TestCase):
         self.assertIn("boom", err.getvalue())
 
 
+class FakeGitHub:
+    """A stateful ``_gh.RUNNER``: one PR's comments and labels, in memory."""
+
+    def __init__(self, *comments: dict):
+        self.comments = {c["id"]: dict(c) for c in comments}
+        self.repo_labels: set[str] = set()
+        self.pr_labels: list[str] = []
+        self.writes: list[tuple[str, int]] = []
+        self.fail: set[tuple[str, int]] = set()
+        # Ids the listing still shows although they are already deleted.
+        self.stale: list[dict] = []
+        self.next_id = 100
+
+    def raw(self, c: dict) -> dict:
+        return {
+            "id": c["id"],
+            "user": {"login": c["login"]},
+            "body": c["body"],
+            "html_url": c["url"],
+            "created_at": c["createdAt"],
+            "updated_at": c["updatedAt"],
+        }
+
+    def __call__(self, argv: list[str], cwd: Path) -> subprocess.CompletedProcess:
+        code, out, err = 0, "{}", ""
+        if argv[:3] == ["gh", "api", "user"]:
+            out = "me\n"
+        elif argv[:3] == ["gh", "api", "--paginate"]:
+            listed = [*self.comments.values(), *self.stale]
+            out = json.dumps([self.raw(c) for c in listed])
+        elif argv[:3] == ["gh", "api", "-X"]:
+            method, tail = argv[3], argv[4].rsplit("/", 1)[1]
+            cid = self.next_id if method == "POST" else int(tail)
+            body = ""
+            if method != "DELETE":
+                body = Path(argv[6].removeprefix("body=@")).read_text(encoding="utf-8")
+            if (method, cid) in self.fail:
+                code, err = 1, "gh: Server Error (HTTP 500)"
+            elif method != "POST" and cid not in self.comments:
+                code, err = 1, "gh: Not Found (HTTP 404)"
+            else:
+                self.writes.append((method, cid))
+                if method == "DELETE":
+                    del self.comments[cid]
+                    out = ""
+                else:
+                    if method == "POST":
+                        self.comments[cid] = comment(0, "me", "") | {
+                            "id": cid,
+                            "url": f"u{cid}",
+                            "createdAt": f"2026-02-01T00:00:00.{cid}Z",
+                        }
+                        self.next_id += 1
+                    self.comments[cid]["body"] = body
+                    out = json.dumps(self.raw(self.comments[cid]))
+        elif argv[:2] == ["gh", "api"] and "/labels/" in argv[2]:
+            if not self.repo_labels:
+                code, err = 1, "gh: Not Found (HTTP 404)"
+        elif argv[:3] == ["gh", "label", "create"]:
+            self.repo_labels.add(argv[3])
+        elif argv[:3] == ["gh", "pr", "edit"]:
+            if argv[4] == "--add-label":
+                self.pr_labels = sorted({*self.pr_labels, argv[5]})
+            else:
+                self.pr_labels.remove(argv[5])
+        elif argv[:3] == ["gh", "pr", "view"]:
+            out = json.dumps(
+                {
+                    "number": 7,
+                    "title": "t",
+                    "isDraft": True,
+                    "headRefOid": SHA_A,
+                    "headRefName": "f",
+                    "baseRefName": "main",
+                    "url": "u",
+                    "labels": [{"name": n} for n in self.pr_labels],
+                }
+            )
+        else:
+            raise AssertionError(f"unexpected gh call: {argv}")
+        return subprocess.CompletedProcess(argv, code, out, err)
+
+
+class PostingTestCase(unittest.TestCase):
+    def github(self, *comments: dict) -> FakeGitHub:
+        fake = FakeGitHub(*comments)
+        patcher = mock.patch.object(_gh, "RUNNER", fake)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        tmp = tempfile.TemporaryDirectory(prefix="wow-dev-test-")
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        return fake
+
+    def main(self, *argv: str) -> tuple[int, dict | None, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = review.main([*argv, "--json"])
+            except SystemExit as exc:
+                code = exc.code
+        text = out.getvalue()
+        return code, json.loads(text) if text else None, err.getvalue()
+
+    def start(self, sha: str = SHA_A) -> dict:
+        code, result, err = self.main("start", "--pr", "7", "--sha", sha)
+        self.assertEqual(code, 0, err)
+        return result
+
+    def finish(self, body: str, expect: int = 0) -> dict | None:
+        path = self.tmp / "report.md"
+        path.write_text(body, encoding="utf-8")
+        code, result, err = self.main("finish", "--pr", "7", "--body", str(path))
+        self.assertEqual(code, expect, err)
+        return result
+
+    def live_ids(self, fake: FakeGitHub) -> list[int]:
+        return [
+            c["id"] for c in fake.comments.values() if c["login"] == "me" and review.live_report(c)
+        ]
+
+
+class StartTests(PostingTestCase):
+    def test_posts_a_placeholder_and_the_label(self):
+        fake = self.github()
+        self.assertEqual(
+            self.start(),
+            {
+                "commentId": 100,
+                "commentUrl": "u100",
+                "label": "wow-dev:reviewing",
+                "labelCreated": True,
+                "resumed": False,
+            },
+        )
+        self.assertEqual(
+            fake.comments[100]["body"],
+            f"<!-- wow-dev:review-pr:in-progress sha={SHA_A} -->\n"
+            "wow-dev review in progress for aaaaaaa…\n",
+        )
+        self.assertEqual(fake.pr_labels, ["wow-dev:reviewing"])
+
+    def test_twice_resumes_the_same_placeholder(self):
+        fake = self.github()
+        self.start()
+        again = self.start(SHA_B)
+        self.assertEqual(
+            (again["commentId"], again["resumed"], again["labelCreated"]), (100, True, False)
+        )
+        self.assertEqual(list(fake.comments), [100])
+        self.assertIn(f"sha={SHA_B}", fake.comments[100]["body"])
+
+    def test_placeholder_deleted_after_listing_is_posted_anew(self):
+        fake = self.github()
+        fake.stale = [comment(5, "me", f"<!-- wow-dev:review-pr:in-progress sha={SHA_A} -->")]
+        result = self.start()
+        self.assertEqual((result["commentId"], result["resumed"]), (100, False))
+
+    def test_foreign_placeholder_is_not_resumed(self):
+        foreign = comment(1, "other", f"<!-- wow-dev:review-pr:in-progress sha={SHA_A} -->")
+        fake = self.github(foreign)
+        self.assertFalse(self.start()["resumed"])
+        self.assertEqual(fake.comments[1], foreign)
+
+
+class FinishTests(PostingTestCase):
+    def test_placeholder_becomes_the_report_and_supersedes_the_last(self):
+        old = report(SHA_A, "Changes needed")
+        fake = self.github(comment(1, "me", old))
+        self.start(SHA_B)
+        new = report(SHA_B)
+        self.assertEqual(
+            self.finish(new),
+            {
+                "reportUrl": "u100",
+                "commentId": 100,
+                "reposted": False,
+                "superseded": [{"id": 1, "url": "u1"}],
+                "orphanedPlaceholders": [],
+                "labelRemoved": True,
+                "verify": {"ownLiveReports": [100], "exactlyOne": True},
+            },
+        )
+        self.assertEqual(fake.comments[100]["body"], new)
+        self.assertEqual(fake.pr_labels, [])
+        self.assertEqual(
+            fake.comments[1]["body"],
+            "<!-- wow-dev:review-pr:superseded -->\n"
+            "*Earlier verdict: Changes needed*\n\n"
+            "<details><summary>Superseded by u100 (reviewed aaaaaaa)</summary>\n\n"
+            f"{old.strip()}\n\n</details>\n",
+        )
+
+    def test_three_runs_leave_one_live_report_without_nesting(self):
+        for bodies in ([report(SHA_A)] * 3, [report(SHA_A), report(SHA_B), report("c" * 40)]):
+            fake = self.github()
+            self.start()
+            results = [self.finish(body) for body in bodies]
+            self.assertEqual(self.live_ids(fake), [results[-1]["commentId"]])
+            for c in fake.comments.values():
+                self.assertLessEqual(c["body"].count("<details>"), 1)
+            self.assertEqual(len(fake.comments), len(set(bodies)))
+
+    def test_new_round_with_the_same_words_uses_its_placeholder(self):
+        fake = self.github(comment(1, "me", report(SHA_A)))
+        self.start()
+        self.assertEqual(self.finish(report(SHA_A))["commentId"], 100)
+        self.assertEqual(self.live_ids(fake), [100])
+
+    def test_rerun_after_a_failed_supersede_completes_it(self):
+        fake = self.github(comment(1, "me", report(SHA_A)))
+        self.start(SHA_B)
+        fake.fail = {("PATCH", 1)}
+        self.finish(report(SHA_B), expect=1)
+        fake.fail = set()
+        result = self.finish(report(SHA_B))
+        self.assertEqual((result["commentId"], result["reposted"]), (100, False))
+        self.assertEqual(self.live_ids(fake), [100])
+        self.assertEqual(fake.pr_labels, [])
+
+    def test_restored_stub_is_not_wrapped_twice(self):
+        stub = review.superseded_body(
+            report(SHA_A), {"verdict": "clean", "reviewedSha": SHA_A}, "uOld"
+        )
+        restored = stub.replace("review-pr:superseded -->", "review-pr -->", 1)
+        fake = self.github(comment(1, "me", restored.replace("\n", "\r\n")))
+        self.finish(report(SHA_B))
+        body = fake.comments[1]["body"]
+        self.assertEqual((body.count("<details>"), body.count("</details>")), (1, 1))
+        self.assertIn("Superseded by u100", body)
+        self.assertNotIn("uOld", body)
+        self.assertIn("### Mechanical", body)
+
+    def test_a_reports_own_collapsed_section_is_kept(self):
+        section = "<details><summary>Refuted</summary>\n\nx\n\n</details>"
+        fake = self.github(comment(1, "me", report(SHA_A) + section + "\n"))
+        self.finish(report(SHA_B))
+        self.assertIn(section, fake.comments[1]["body"])
+
+    def test_long_report_is_truncated_to_fit_when_superseded(self):
+        long = report(SHA_A) + "x" * (65536 - len(report(SHA_A)))
+        fake = self.github(comment(1, "me", long))
+        self.finish(report(SHA_B))
+        self.assertEqual(len(fake.comments[1]["body"]), 65536)
+        self.assertTrue(fake.comments[1]["body"].endswith("_(truncated)_\n\n</details>\n"))
+
+    def test_deleted_placeholder_makes_finish_repost(self):
+        fake = self.github()
+        self.start()
+        del fake.comments[100]
+        result = self.finish(report(SHA_A))
+        self.assertEqual((result["commentId"], result["reposted"]), (101, True))
+        self.assertEqual(self.live_ids(fake), [101])
+
+    def test_placeholder_deleted_after_listing_makes_finish_repost(self):
+        fake = self.github()
+        fake.stale = [comment(5, "me", f"<!-- wow-dev:review-pr:in-progress sha={SHA_A} -->")]
+        path = self.tmp / "report.md"
+        path.write_text(report(SHA_A), encoding="utf-8")
+        _, result, _ = self.main("finish", "--pr", "7", "--body", str(path))
+        self.assertEqual((result["commentId"], result["reposted"]), (100, True))
+
+    def test_other_own_placeholders_are_deleted(self):
+        marker = f"<!-- wow-dev:review-pr:in-progress sha={SHA_A} -->"
+        fake = self.github(comment(1, "me", marker), comment(2, "me", marker))
+        result = self.finish(report(SHA_A))
+        self.assertEqual((result["commentId"], result["orphanedPlaceholders"]), (2, [1]))
+        self.assertEqual(list(fake.comments), [2])
+        self.assertFalse(result["labelRemoved"])
+
+    def test_foreign_comments_are_never_touched(self):
+        foreign = [
+            comment(1, "other", report(SHA_A)),
+            comment(2, "other", f"<!-- wow-dev:review-pr:in-progress sha={SHA_A} -->"),
+        ]
+        fake = self.github(*foreign)
+        self.start()
+        result = self.finish(report(SHA_B))
+        self.finish(report(SHA_A))
+        self.main("abort", "--pr", "7")
+        self.assertEqual([fake.comments[1], fake.comments[2]], foreign)
+        self.assertEqual({cid for _, cid in fake.writes} & {1, 2}, set())
+        self.assertEqual(result["superseded"], [])
+
+    def test_a_second_live_report_exits_1(self):
+        fake = self.github()
+        fake.stale = [comment(5, "me", report(SHA_A))]
+
+        def update(cid, body, repo=None):
+            return comment(cid, "me", body)
+
+        with mock.patch.object(_gh, "update_comment", side_effect=update):
+            result = self.finish(report(SHA_B), expect=1)
+        self.assertEqual(result["verify"], {"ownLiveReports": [5, 100], "exactlyOne": False})
+
+    def test_refuses_a_body_without_sentinel_or_digest(self):
+        fake = self.github()
+        good = report(SHA_A)
+        for body in (
+            "",
+            "intro\n" + good,
+            good.replace("review-pr -->", "review-pr:superseded -->", 1),
+            good.replace("wow-dev:reviewed", "wow-dev:other"),
+            good.replace(f"sha={SHA_A} mode", "sha=abc mode"),
+            good + "x" * 65536,
+        ):
+            self.finish(body, expect=2)
+        code, _, err = self.main("finish", "--pr", "7", "--body", str(self.tmp / "missing"))
+        self.assertEqual(code, 2, err)
+        self.assertEqual(fake.writes, [])
+
+    def test_relative_body_path_is_read_from_the_callers_directory(self):
+        self.github()
+        (self.tmp / "report.md").write_text(report(SHA_A), encoding="utf-8")
+        root = make_temp_repo({"a": "a\n"})
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        with contextlib.chdir(self.tmp):
+            code, _, err = self.main(
+                "finish", "--pr", "7", "--body", "report.md", "--root", str(root)
+            )
+        self.assertEqual(code, 0, err)
+
+
+class AbortTests(PostingTestCase):
+    def test_leaves_no_placeholder_and_no_label(self):
+        fake = self.github(comment(1, "me", report(SHA_A)))
+        self.start(SHA_B)
+        code, result, err = self.main("abort", "--pr", "7")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(result, {"deleted": [100], "labelRemoved": True})
+        self.assertEqual(list(fake.comments), [1])
+        self.assertEqual(fake.pr_labels, [])
+
+    def test_with_nothing_to_abort(self):
+        fake = self.github()
+        _, result, _ = self.main("abort", "--pr", "7")
+        self.assertEqual(result, {"deleted": [], "labelRemoved": False})
+        self.assertEqual(fake.writes, [])
+
+
 if __name__ == "__main__":
     unittest.main()
