@@ -49,7 +49,7 @@ An addon folder is any top-level `<Name>/` holding `<Name>/<Name>.toc`; folder n
 
 ## Device contract (`deck.py`)
 
-Settings come from `<repo>/.env` and the environment: `DECK_HOST` (ssh target, required), `DECK_WOW_DIR` (game root relative to the remote home, default `World of Warcraft`), `DECK_ACCOUNT` (WTF account folder; detected when exactly one exists), `DECK_BUILD_TARGET` (make target that builds the addon, default `dev`). `DECK_LOCAL_ROOT` replaces ssh with a local directory and is for tests.
+Settings come from `<repo>/.env` and the environment: `DECK_HOST` (ssh target, required), `DECK_WOW_DIR` (game root relative to the remote home, default `World of Warcraft`), `DECK_ACCOUNT` (WTF account folder; detected when exactly one exists), `DECK_BUILD_TARGET` (make target that builds the addon, default `dev`), `DECK_LOG_PATH` (see Saved addon log; no default). `DECK_LOCAL_ROOT` replaces ssh with a local directory and is for tests.
 
 Saved test results live at `<DB>.global.testResults[<suite>]`, where `<DB>` is the first `## SavedVariables:` name in the core addon TOC. `deploy` builds once, requires `.release/<Name>/` for every `addons` entry before syncing any, and syncs each; `status` reports every addon's installed version:
 
@@ -59,3 +59,9 @@ Saved test results live at `<DB>.global.testResults[<suite>]`, where `<DB>` is t
 ```
 
 A suite that only records notes omits `successes` and `failures`. `deck.py results` exits 1 when any suite has `failures > 0`; `deck.py bugs` exits 1 when BugGrabber saved an error naming any addon folder (or `--match`); `deck.py matrix` combines both over every installed flavor.
+
+### Saved addon log (`deck.py log`)
+
+An addon that keeps a log in its saved variables stores a list of entries at a dotted path under `<DB>`, named by `DECK_LOG_PATH` or `--path` (RPGLootFeed: `global.logger`). Entries are free-form; `--match` searches each one flattened to `key=value` pairs (nested keys dotted). `--since` reads the `timestamp` key (`--time-field` names another): epoch seconds, or an ISO-like date string, taken as the device's local time (its current UTC offset) when it names no zone. Entries with no readable time are kept. `--limit` shows the newest 80 (0 for all).
+
+The output says when the file was written and warns when the client is running, when the file predates `--since`, or when nothing matched and the log starts after `--since`. Exit 0 once the log is read, matched or not; 1 when the file or table is missing. An empty result is not proof: a crash or alt-F4 never writes the file, and an addon may save secret values as placeholders.

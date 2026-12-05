@@ -1,10 +1,11 @@
-"""Tests for deck.py: deploy, read back saved results and copy config between flavors.
+"""Tests for deck.py: deploy, read back saved results and logs, and copy config between flavors.
 
 A local directory stands in for the device (DECK_LOCAL_ROOT), so no ssh or rsync runs.
 """
 
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
 import unittest
@@ -199,6 +200,123 @@ class TestBugs(DeckTestCase):
     def test_missing_buggrabber_is_a_failure(self):
         self.install("_retail_")
         self.assertEqual(self.run_deck("bugs", "--flavor", "retail").returncode, 1)
+
+
+class TestLog(DeckTestCase):
+    WRITTEN = 1_795_000_000.0  # 2026-11-18 11:06:40Z
+
+    ENTRIES = (
+        {"timestamp": "2026-11-18 03:00:00", "level": "info", "message": "login", "new": True},
+        {"timestamp": "2026-11-18 04:00:00", "level": "debug", "type": "ItemLoot",
+         "message": "CHAT_MSG_LOOT sender\nsecond line", "id": "<SECRET ID>"},
+        {"timestamp": "2026-11-18 04:05:00", "level": "warn", "message": "done", "extra": {"zone": "Elwynn"}},
+    )
+
+    def log_sv(self, *entries) -> dict:
+        return {"AddonDB": {"global": {"logger": {i + 1: e for i, e in enumerate(entries)}}}}
+
+    def install_log(self, *entries, written: float = WRITTEN):
+        base = self.install("_forever_", sv=self.log_sv(*(entries or self.ENTRIES)))
+        os.utime(base / "WTF" / "Account" / ACCOUNT / "SavedVariables" / "Addon.lua", (written, written))
+
+    def log(self, *extra: str, **env: str):
+        return self.run_deck("log", "--flavor", "forever", "--path", "global.logger", "--json", *extra, **env)
+
+    def messages(self, cp) -> list[str]:
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        return [e["message"].split()[0] for e in _helpers.json_out(cp)["entries"]]
+
+    def test_reads_every_entry_and_says_when_the_file_was_written(self):
+        self.install_log()
+        cp = self.log()
+        self.assertEqual(self.messages(cp), ["login", "CHAT_MSG_LOOT", "done"])
+        obj = _helpers.json_out(cp)
+        self.assertEqual(obj["written"], "2026-11-18 11:06:40Z")
+        self.assertEqual((obj["first"], obj["last"]), ("2026-11-18 03:00:00Z", "2026-11-18 04:05:00Z"))
+        self.assertEqual((obj["total"], obj["matched"], obj["warnings"]), (3, 3, []))
+
+    def test_match_searches_the_flattened_entry(self):
+        self.install_log()
+        self.assertEqual(self.messages(self.log("--match", "CHAT_MSG_LOOT sender")), ["CHAT_MSG_LOOT"])
+        self.assertEqual(self.messages(self.log("--match", "type=ItemLoot")), ["CHAT_MSG_LOOT"])
+        self.assertEqual(self.messages(self.log("--match", "extra.zone=Elwynn")), ["done"])
+        self.assertEqual(self.messages(self.log("--match", "new=true")), ["login"])
+
+    def test_text_output_keeps_one_line_per_entry(self):
+        self.install_log()
+        cp = self.run_deck("log", "--flavor", "forever", "--path", "global.logger", "--match", "sender")
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertIn("written 2026-11-18 11:06:40Z", cp.stdout)
+        self.assertIn(r"message=CHAT_MSG_LOOT sender\nsecond line", cp.stdout)
+
+    def test_since_reads_entry_times_in_the_device_zone(self):
+        self.install_log()
+        since = ("--since", "2026-11-18T10:30:00Z")
+        self.assertEqual(self.messages(self.log(*since)), [])
+        self.assertEqual(self.messages(self.log(*since, DECK_FAKE_UTC_OFFSET="-0700")), ["CHAT_MSG_LOOT", "done"])
+
+    def test_since_accepts_epoch_times_under_another_field(self):
+        self.install_log({"at": 1_700_000_000, "message": "old"}, {"at": 1_800_000_000, "message": "new"})
+        cp = self.log("--since", "2025-01-01", "--time-field", "at")
+        self.assertEqual(self.messages(cp), ["new"])
+
+    def test_since_keeps_undated_entries_and_says_so(self):
+        self.install_log({"message": "undated"}, {"timestamp": "2020-01-01 00:00:00", "message": "old"})
+        cp = self.log("--since", "2025-01-01")
+        self.assertEqual(self.messages(cp), ["undated"])
+        self.assertIn("1 entries have no readable time", " ".join(_helpers.json_out(cp)["warnings"]))
+
+    def test_warns_when_the_file_predates_since(self):
+        self.install_log()
+        warnings = " ".join(_helpers.json_out(self.log("--since", "2026-11-29T00:00:00Z"))["warnings"])
+        self.assertIn("last written before --since", warnings)
+        self.assertIn("not proof", warnings)
+
+    def test_warns_when_a_newer_session_may_have_replaced_the_log(self):
+        self.install_log()
+        cp = self.log("--since", "2026-11-17T00:00:00Z", "--match", "absent")
+        self.assertIn("newer game session", " ".join(_helpers.json_out(cp)["warnings"]))
+        found = self.log("--since", "2026-11-17T00:00:00Z", "--match", "login")
+        self.assertEqual(_helpers.json_out(found)["warnings"], [])
+
+    def test_warns_while_the_client_is_running(self):
+        self.install_log()
+        self.processes = r"9 C:\Program Files (x86)\World of Warcraft\_forever_\Wow.exe"
+        obj = _helpers.json_out(self.log())
+        self.assertTrue(obj["running"])
+        self.assertIn("client is running", obj["warnings"][0])
+
+    def test_limit_keeps_the_newest_entries(self):
+        self.install_log()
+        cp = self.log("--limit", "1")
+        self.assertEqual(self.messages(cp), ["done"])
+        self.assertEqual(_helpers.json_out(cp)["matched"], 3)
+        self.assertEqual(len(self.messages(self.log("--limit", "0"))), 3)
+
+    def test_path_comes_from_the_env_file(self):
+        self.install_log()
+        (self.repo / ".env").write_text("DECK_LOG_PATH=global.logger\n", encoding="utf-8")
+        cp = self.run_deck("log", "--flavor", "forever", "--json")
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertEqual(_helpers.json_out(cp)["path"], "global.logger")
+
+    def test_no_path_setting_is_a_usage_error(self):
+        self.install_log()
+        cp = self.run_deck("log", "--flavor", "forever")
+        self.assertEqual(cp.returncode, 2)
+        self.assertIn("DECK_LOG_PATH", cp.stderr)
+
+    def test_missing_log_table_is_a_failure(self):
+        self.install_log()
+        cp = self.run_deck("log", "--flavor", "forever", "--path", "global.nope")
+        self.assertEqual(cp.returncode, 1)
+        self.assertIn("no log table at global.nope", cp.stderr)
+
+    def test_missing_saved_variables_is_a_failure(self):
+        self.install("_forever_")
+        cp = self.log()
+        self.assertEqual(cp.returncode, 1)
+        self.assertIn("alt-F4", cp.stderr)
 
 
 class TestMatrix(DeckTestCase):

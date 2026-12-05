@@ -20,7 +20,7 @@ Create `.env` (git-ignored; confirm `.gitignore` lists it) with:
 DECK_HOST=deck@mydeck.local
 ```
 
-Optional keys: `DECK_WOW_DIR` (game root relative to the remote home, default `World of Warcraft`), `DECK_ACCOUNT` (WTF account folder; needed only when the device has several), `DECK_BUILD_TARGET` (make target that builds the addon, default `dev`).
+Optional keys: `DECK_WOW_DIR` (game root relative to the remote home, default `World of Warcraft`), `DECK_ACCOUNT` (WTF account folder; needed only when the device has several), `DECK_BUILD_TARGET` (make target that builds the addon, default `dev`), `DECK_LOG_PATH` (dotted path of the addon's own saved log, read by `deck.py log`; set only if the addon keeps one).
 
 ## 2. SSH
 
