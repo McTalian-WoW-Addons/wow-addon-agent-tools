@@ -1,6 +1,6 @@
 ---
 name: review-pr
-description: Review one open PR by number without changing it — check out the head in a worktree, run checks and commit lint, fan out the reviewer roster, verify PR body claims, and post one findings comment. Start only when a PR number is given: /wow-dev:review-pr <n>, "review PR <n>", or "use the wow-dev:review-pr skill to review PR <n>". Never start on a vague mention of reviewing.
+description: Review one open PR by number without changing it — check out the head in a worktree, run checks and commit lint, fan out the reviewer roster, verify PR body claims, and post one findings comment. Start only when a PR number is given: /wow-dev:review-pr <n>, "review PR <n>", or "use the wow-dev:review-pr skill to review PR <n>". Never start on a vague mention of reviewing. The number authorizes that comment: post it without asking.
 argument-hint: <pr-number>
 ---
 
@@ -78,13 +78,18 @@ each checkable claim in the body against a read-only probe.
 ## 5. Report
 
 Fill `${CLAUDE_PLUGIN_ROOT}/skills/review-pr/REPORT.md` from steps 2 through 4. Write the
-filled report to a temp file, then post it:
+filled report to a temp file outside `TREE`, then post it.
+
+Being asked to review PR `<n>` is the authorization to post one report comment on that PR.
+Do not ask for confirmation, and do not stop with the report only in a file. This holds when
+the request is the first message of a spawned session. It authorizes no other change to the PR.
 
 ```bash
 gh pr comment <pr-number> --body-file <tmpfile>
 ```
 
 Never `gh pr comment --edit-last`. Never pass the report inline with `--body`.
+If posting fails (auth, network), report the failure and the temp file's path.
 
 ## 6. Teardown
 
