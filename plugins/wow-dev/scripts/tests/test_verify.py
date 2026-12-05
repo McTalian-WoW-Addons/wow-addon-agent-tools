@@ -79,6 +79,29 @@ class BuildTests(PlanTestCase):
         source["flavors"][0]["words"] = "all"
         self.assertEqual(self.build(source)["flavors"][0]["words"], "all")
 
+    def test_an_untagged_scripted_scenario_defaults_words_to_full(self):
+        source = proposal()
+        source["scenarios"].append(
+            {"id": "S4", "title": "Money row", "kind": "scripted", "flavors": ["retail"],
+             "cases": ["Money: row shown"]}
+        )  # fmt: skip
+        words = {f["name"]: f["words"] for f in self.build(source)["flavors"]}
+        self.assertEqual(words, {"classic_era": "items icons", "retail": "all"})
+        source["flavors"][1]["words"] = "money"
+        self.assertEqual(self.build(source)["flavors"][1]["words"], "money")
+
+    def test_without_a_full_word_an_untagged_scripted_scenario_keeps_the_tags(self):
+        source = proposal()
+        source["scenarios"][0]["tags"] = []
+        profile = copy.deepcopy(self.profile)
+        profile["verify"]["full"] = None
+        self.assertEqual(self.build(source, profile)["flavors"][1]["words"], "icons items")
+
+    def test_untagged_unscripted_scenarios_do_not_ask_for_full(self):
+        source = proposal()
+        source["scenarios"] = [source["scenarios"][1]]
+        self.assertEqual(self.build(source)["flavors"][0]["words"], "")
+
     def test_a_bare_array_lists_its_flavors_as_optional(self):
         plan = self.build(proposal()["scenarios"])
         self.assertEqual(self.errors(plan), [])

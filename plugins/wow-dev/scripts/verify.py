@@ -85,7 +85,16 @@ def _listed(scenario: object, key: str) -> list[str]:
     return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
 
 
-def _flavors(raw: list, scenarios: list, has_command: bool) -> list:
+def _default_words(scenarios: list, full: str | None) -> str:
+    """The union of the tags, or *full* when a scripted scenario has no tag to select it."""
+    if full and any(
+        isinstance(s, dict) and s.get("kind") == "scripted" and not _listed(s, "tags") for s in scenarios
+    ):
+        return full
+    return " ".join(dict.fromkeys(t for s in scenarios for t in _listed(s, "tags")))
+
+
+def _flavors(raw: list, scenarios: list, verify: dict | None) -> list:
     """The proposer's flavor rows, plus an optional row for any flavor only a scenario names."""
     rows = [dict(r) if isinstance(r, dict) else r for r in raw]
     named = [r.get("name") for r in rows if isinstance(r, dict)]
@@ -101,10 +110,10 @@ def _flavors(raw: list, scenarios: list, has_command: bool) -> list:
             continue
         mine = [s for s in scenarios if row.get("name") in _listed(s, "flavors")]
         words = row.get("words")
-        if not has_command:
+        if verify is None:
             words = ""
         elif words is None:
-            words = " ".join(dict.fromkeys(t for s in mine for t in _listed(s, "tags")))
+            words = _default_words(mine, verify["full"])
         why = row.get("why")
         if why is None:
             ids = ", ".join(str(s.get("id")) for s in mine)
@@ -134,7 +143,7 @@ def build_plan(profile: dict, repo: str, number: int, sha: str, proposal: object
         "command": _command(verify),
         "suite": verify["suite"] if verify else None,
         "alsoRead": verify["alsoRead"] if verify else [],
-        "flavors": _flavors(raw_flavors, scenarios, verify is not None),
+        "flavors": _flavors(raw_flavors, scenarios, verify),
         "scenarios": scenarios,
     }
     if not scenarios:
