@@ -120,6 +120,7 @@ def classify(
         if _drop_reason(c, me) == "own-reply"
     ]
     last = max(own_replies, key=lambda c: (c["createdAt"], c["id"]), default=None)
+    # Times have one-second resolution: a tie stays owed rather than being missed.
     since = last["createdAt"] if last else ""
 
     dropped: list[dict] = []
@@ -139,7 +140,7 @@ def classify(
             dropped.append({"id": c["id"], "reason": reason})
             continue
         conversation.append({k: c[k] for k in ("id", "login", "body", "url", "createdAt")})
-        if c["createdAt"] > since:
+        if c["createdAt"] >= since:
             owe(c, "conversation", c["createdAt"])
 
     thread_of = {cid: t for t in threads for cid in t["commentIds"]}
@@ -166,7 +167,7 @@ def classify(
         )
         # A comment drafted in a review becomes visible when the review is submitted.
         visible = submitted.get(c["reviewId"], c["createdAt"])
-        if visible is not None and max(visible, c["createdAt"]) > since:
+        if visible is not None and max(visible, c["createdAt"]) >= since:
             owe(c, "inline", c["createdAt"])
 
     review_list = []
@@ -179,7 +180,7 @@ def classify(
         at = r["submittedAt"]
         # GitHub wraps every inline comment and reply in a review with no body of its own.
         says_something = r["body"].strip() or r["state"] == "CHANGES_REQUESTED"
-        if at is not None and says_something and at > since:
+        if at is not None and says_something and at >= since:
             owe(r, "review", at)
 
     if live and live["sha"] == head_sha:

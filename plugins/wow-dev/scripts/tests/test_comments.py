@@ -231,6 +231,18 @@ class OwedTests(GhCase):
             ],
         )
 
+    def test_feedback_from_the_same_second_as_the_reply_is_owed(self):
+        at = load("address_reply.json")["created_at"]
+        issue = after_reply()
+        issue[3] |= {"created_at": at}  # 104
+        inline = load("review_comments.json")
+        inline[0] |= {"created_at": at, "pull_request_review_id": None}  # 201
+        reviews = load("reviews.json")
+        reviews[0] |= {"submitted_at": at}  # 301
+        result = self.fetch(issue=issue, inline=inline, reviews=reviews)
+        for item in (("conversation", 104), ("inline", 201), ("review", 301)):
+            self.assertIn(item, owed(result))
+
 
 class LiveReportTests(GhCase):
     def test_at_head(self):
