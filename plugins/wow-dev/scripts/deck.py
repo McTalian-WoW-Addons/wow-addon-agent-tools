@@ -965,7 +965,7 @@ def main() -> int:
     p = add("log", cmd_log, "entries of the addon's own saved log for one flavor")
     p.add_argument("--flavor", required=True)
     p.add_argument("--path", help="dotted path of the log table under the DB (default: DECK_LOG_PATH)")
-    p.add_argument("--match", help="only entries whose key=value text contains this")
+    p.add_argument("--match", help="only entries whose key=value text contains this (case-sensitive)")
     p.add_argument(
         "--since",
         help="only entries at or after this ISO time (UTC when no zone, although saved date strings "
