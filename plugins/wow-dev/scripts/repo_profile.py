@@ -23,7 +23,20 @@ CI_WORKFLOW_MAP = {
 }
 CI_KEYS = ("prChecks", "releaseChecks", "ci", "tocUpdater")
 
-OVERRIDE_KEYS = {"kind", "addonDir", "checks", "guardPaths", "localeVersionStyle", "skipChecks"}
+OVERRIDE_KEYS = {
+    "kind",
+    "addonDir",
+    "checks",
+    "guardPaths",
+    "localeVersionStyle",
+    "skipChecks",
+    "verify",
+}
+
+VERIFY_REQUIRED_KEYS = ("command", "suite", "endsWith", "stepsFile")
+VERIFY_STRING_KEYS = ("full", "list", "noReload", "doc")
+VERIFY_KEYS = {*VERIFY_REQUIRED_KEYS, *VERIFY_STRING_KEYS, "alsoRead"}
+VERIFY_ENDS_WITH = ("reload-click", "reload-typed")
 
 _USES_RE = re.compile(
     r"uses:\s*McTalian-WoW-Addons/wow-build-tools/\.github/workflows/([\w.-]+\.yml)@"
@@ -154,6 +167,52 @@ def _load_override(root: Path) -> dict:
     return obj
 
 
+def _is_text(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _load_verify(root: Path, verify: object) -> dict:
+    """Validate the ``verify`` override and return it with every key present."""
+
+    def fail(message: str):
+        C.die(f"{C.PROFILE_REL}: {message}", C.USAGE)
+
+    if not isinstance(verify, dict):
+        fail("verify must be an object")
+    for key in verify:
+        if key not in VERIFY_KEYS:
+            C.die(f"unknown key in {C.PROFILE_REL}: verify.{key}", C.USAGE)
+    for key in VERIFY_REQUIRED_KEYS:
+        if key not in verify:
+            fail(f"verify.{key} is required")
+    if not _is_text(verify["command"]) or not verify["command"].startswith("/"):
+        fail("verify.command must start with /")
+    if not _is_text(verify["suite"]):
+        fail("verify.suite must be a non-empty string")
+    if verify["endsWith"] not in VERIFY_ENDS_WITH:
+        fail(f"verify.endsWith must be one of: {', '.join(VERIFY_ENDS_WITH)}")
+    steps = verify["stepsFile"]
+    if not _is_text(steps):
+        fail(f"verify.stepsFile does not exist: {steps}")
+    if Path(steps).is_absolute():
+        fail(f"verify.stepsFile must be repo-relative: {steps}")
+    if not (root / steps).resolve().is_relative_to(root):
+        fail(f"verify.stepsFile resolves outside the repo: {steps}")
+    if not (root / steps).is_file():
+        fail(f"verify.stepsFile does not exist: {steps}")
+    for key in VERIFY_STRING_KEYS:
+        if key in verify and not _is_text(verify[key]):
+            fail(f"verify.{key} must be a non-empty string")
+    also_read = verify.get("alsoRead", [])
+    if not isinstance(also_read, list) or not all(_is_text(s) for s in also_read):
+        fail("verify.alsoRead must be a list of suite names")
+    return {
+        **{key: verify[key] for key in VERIFY_REQUIRED_KEYS},
+        **{key: verify.get(key) for key in VERIFY_STRING_KEYS},
+        "alsoRead": also_read,
+    }
+
+
 def _trunk_cmd(root: Path) -> str:
     """Repo-local launcher when present, else the global CLI."""
     return "./trunk check --no-fix" if (root / "trunk").is_file() else "trunk check --no-fix"
@@ -183,6 +242,7 @@ def build_profile(root: Path) -> dict:
     root = Path(root).resolve()
 
     overrides = _load_override(root)
+    verify = _load_verify(root, overrides["verify"]) if "verify" in overrides else None
 
     is_go_tool = (root / "go.mod").is_file()
     addon_names = [] if is_go_tool else _find_addon_dirs(root)
@@ -267,6 +327,9 @@ def build_profile(root: Path) -> dict:
         skip = set(overrides["skipChecks"])
         checks = [c for c in checks if c.get("name") not in skip]
 
+    # Set after the overrides, so it follows the final core addon folder.
+    has["ingameTests"] = addon_dir is not None and (root / addon_dir / "GameTesting").is_dir()
+
     # An override naming a folder detection did not find stands in for the core entry.
     if kind == "addon" and addon_dir is not None and addon_dir not in addon_names:
         override_entry = {
@@ -295,6 +358,7 @@ def build_profile(root: Path) -> dict:
         "checks": checks,
         "guardPaths": guard_paths,
         "localeVersionStyle": locale_version_style,
+        "verify": verify,
         "warnings": _interface_warnings(addons),
         "overrides": overrides,
     }
