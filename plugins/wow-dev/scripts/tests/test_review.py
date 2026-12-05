@@ -397,5 +397,136 @@ class PrCommandTests(unittest.TestCase):
         self.assertIn("boom", err.getvalue())
 
 
+class GlobTests(unittest.TestCase):
+    def test_double_star_crosses_directories_and_star_does_not(self):
+        for pattern, path, expected in (
+            ("A/**/*.lua", "A/Core.lua", True),
+            ("A/**/*.lua", "A/x/y/Core.lua", True),
+            ("A/**/*.lua", "B/A/Core.lua", False),
+            ("A/*.lua", "A/x/Core.lua", False),
+            ("**/*.toc", "A.toc", True),
+            ("**/CLAUDE.md", "sub/CLAUDE.md", True),
+            ("**/CLAUDE.md", "NOTCLAUDE.md", False),
+            (".claude/**", ".claude/a/b.md", True),
+            (".claude/**", ".claude", False),
+            ("**", "a", True),
+            ("A/*.lua", "a/Core.lua", False),
+        ):
+            with self.subTest(pattern=pattern, path=path):
+                self.assertEqual(review.glob_match(pattern, path), expected)
+
+
+class SelectTests(unittest.TestCase):
+    """File lists against the real ROSTER.md and profiles of temp repos."""
+
+    LUA = "lua-convention-reviewer"
+    FLAVOR = "flavor-compat-reviewer"
+    LOCALE = "localization-reviewer"
+    COMMIT = "commit-type-reviewer"
+    PROSE = "skill-prose-reviewer"
+
+    def repo(self, interfaces: str = "120001, 11507") -> Path:
+        root = make_temp_repo(
+            {
+                "Addon/Addon.toc": f"## Interface: {interfaces}\n",
+                "Addon/locale/enUS.lua": "\n",
+                "Addon_spec/Core_spec.lua": "\n",
+                "Addon_Mod/Addon_Mod.toc": f"## Interface: {interfaces}\n",
+            }
+        )
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        return root
+
+    def select(self, root: Path, files: list[str], *args: str) -> dict:
+        stdin = "".join(f"{f}\n" for f in files)
+        cp = run_script("review.py", "select", "--files-from", "-", "--json", *args,
+                        cwd=root, stdin=stdin)  # fmt: skip
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        result = json_out(cp)
+        names = [r["name"] for r in result["reviewers"] + result["skipped"]]
+        self.assertEqual(
+            sorted(names), sorted([self.LUA, self.FLAVOR, self.LOCALE, self.COMMIT, self.PROSE])
+        )
+        return result
+
+    def selected(self, result: dict) -> set[str]:
+        return {r["name"] for r in result["reviewers"]}
+
+    def why(self, result: dict, name: str) -> str:
+        return next(r["why"] for r in result["reviewers"] + result["skipped"] if r["name"] == name)
+
+    def test_lua_only_change(self):
+        result = self.select(self.repo(), ["Addon/Features/Thing.lua"])
+        self.assertEqual(self.selected(result), {self.LUA, self.FLAVOR, self.LOCALE, self.COMMIT})
+        self.assertEqual(self.why(result, self.LUA), "Addon/**/*.lua")
+        self.assertEqual(self.why(result, self.COMMIT), "always")
+        self.assertEqual({r["surface"] for r in result["reviewers"]}, {"merge-base"})
+
+    def test_every_addon_entry_expands(self):
+        result = self.select(self.repo(), ["Addon_Mod/Mod.lua"])
+        self.assertEqual(self.why(result, self.FLAVOR), "Addon_Mod/**/*.lua")
+
+    def test_spec_only_change(self):
+        result = self.select(self.repo(), ["Addon_spec/Core_spec.lua"])
+        self.assertEqual(self.selected(result), {self.LUA, self.COMMIT})
+        self.assertEqual(self.why(result, self.LUA), "Addon_spec/**")
+
+    def test_locale_only_change(self):
+        result = self.select(self.repo(), ["Addon/locale/deDE.lua"])
+        self.assertEqual(self.selected(result), {self.LUA, self.FLAVOR, self.LOCALE, self.COMMIT})
+        result = self.select(self.repo(), ["Addon/locale/locales.xml"])
+        self.assertEqual(self.selected(result), {self.LUA, self.LOCALE, self.COMMIT})
+        self.assertEqual(self.why(result, self.LOCALE), "Addon/locale/**")
+
+    def test_docs_only_change(self):
+        result = self.select(self.repo(), ["README.md", "docs/usage.md"])
+        self.assertEqual(self.selected(result), {self.COMMIT})
+        self.assertIn("<AddonDir>/**/*.lua", self.why(result, self.LUA))
+        for path in ("CLAUDE.md", "docs/agent/conventions.md", ".claude/skills/x/SKILL.md",
+                     "plugins/p/agents/a.md", "plugins/p/ROSTER.md"):  # fmt: skip
+            result = self.select(self.repo(), [path])
+            self.assertEqual(self.selected(result), {self.COMMIT, self.PROSE}, path)
+
+    def test_workflow_change(self):
+        result = self.select(self.repo(), [".github/workflows/ci.yml"])
+        self.assertEqual(self.selected(result), {self.COMMIT})
+
+    def test_single_flavor_repo(self):
+        # Two interface numbers of one flavor are still one flavor.
+        result = self.select(self.repo("110207, 120001"), ["Addon/Core.lua"])
+        self.assertEqual(self.selected(result), {self.LUA, self.LOCALE, self.COMMIT})
+        self.assertEqual(
+            self.why(result, self.FLAVOR), "condition flavors>=2 failed: the profile lists 1"
+        )
+
+    def test_repo_without_addon_or_locale(self):
+        root = make_temp_repo({"README.md": "\n"})
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        result = self.select(root, ["scripts/x.py"])
+        self.assertEqual(self.selected(result), {self.COMMIT})
+        self.assertEqual(self.why(result, self.LOCALE), "condition has.i18n failed")
+
+    def test_always_runs_on_an_empty_list(self):
+        self.assertEqual(self.selected(self.select(self.repo(), [])), {self.COMMIT})
+
+    def test_incremental_range(self):
+        root = self.repo()
+        listing = Path(tempfile.mkdtemp(prefix="wow-dev-test-"))
+        self.addCleanup(shutil.rmtree, listing, ignore_errors=True)
+        (listing / "inc.txt").write_text("README.md\n", encoding="utf-8")
+        result = self.select(
+            root, ["Addon/Core.lua", "README.md"], "--incremental-from", str(listing / "inc.txt")
+        )
+        self.assertEqual(
+            {r["name"]: r["surface"] for r in result["reviewers"]},
+            {self.FLAVOR: "merge-base", self.COMMIT: "incremental"},
+        )
+        self.assertIn("incremental range", self.why(result, self.LUA))
+
+    def test_unreadable_list_is_a_usage_error(self):
+        cp = run_script("review.py", "select", "--files-from", "absent.txt", cwd=self.repo())
+        self.assertEqual(cp.returncode, 2, cp.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -16,12 +16,12 @@ Skills cite this file by path; never inline it. `<AddonDir>` and `<SpecDir>` are
 One owner per file; ownership never overlaps.
 
 ## Reviewers
-Spawn every reviewer whose trigger saw a diff, in one message. Name the ones skipped and why.
-- `wow-dev:lua-convention-reviewer` — any `<AddonDir>/**/*.lua`, `<SpecDir>/**`, `*.xml`, `*.toc`.
-- `wow-dev:flavor-compat-reviewer` — any `<AddonDir>/**/*.lua` when the profile lists two or more flavors.
-- `wow-dev:localization-reviewer` — `has.i18n` and any `<AddonDir>/**/*.lua` or `<AddonDir>/locale/**`.
-- `wow-dev:commit-type-reviewer` — every PR (commit range).
-- `wow-dev:skill-prose-reviewer` — `CLAUDE.md`, `.claude/**`, `docs/agent/**`, plugin `skills/**`, `agents/**`, `ROSTER.md`.
+Spawn every reviewer whose trigger saw a diff, in one message. Name the ones skipped and why. `review.py select` reads these lines: `` - `wow-dev:<name>` — `<glob>`[, `<glob>`…][; if <cond>] ``; `**` crosses `/`, `*` does not; `<cond>` is `flavors>=2`, `has.i18n` or `always` (runs whatever changed).
+- `wow-dev:lua-convention-reviewer` — `<AddonDir>/**/*.lua`, `<SpecDir>/**`, `**/*.xml`, `**/*.toc`
+- `wow-dev:flavor-compat-reviewer` — `<AddonDir>/**/*.lua`; if flavors>=2
+- `wow-dev:localization-reviewer` — `<AddonDir>/**/*.lua`, `<AddonDir>/locale/**`; if has.i18n
+- `wow-dev:commit-type-reviewer` — `**`; if always
+- `wow-dev:skill-prose-reviewer` — `**/CLAUDE.md`, `.claude/**`, `docs/agent/**`, `**/skills/**`, `**/agents/**`, `**/ROSTER.md`
 
 ## Verifiers
 1. `wow-dev:claim-evidence-reviewer` — after checks pass.

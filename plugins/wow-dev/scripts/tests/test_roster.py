@@ -23,6 +23,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures" / "roster"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 import doclint  # noqa: E402
+import review  # noqa: E402
 
 MENTION_RE = re.compile(r"`wow-dev:([A-Za-z0-9_-]+)`")
 # A registration row: the name opens a bullet, a numbered item or a table row.
@@ -126,6 +127,60 @@ class RealPluginTests(unittest.TestCase):
     def test_workflow_models_are_aliases(self) -> None:
         self.require_workflows()
         self.assertEqual(check_workflow_models(PLUGIN_DIR), [])
+
+
+class ReviewerLineTests(unittest.TestCase):
+    def parse(self, *lines: str) -> list[dict]:
+        return review.parse_reviewers("\n".join(["## Reviewers", "Intro.", *lines, "## Verifiers"]))
+
+    def test_every_real_reviewer_line_parses(self) -> None:
+        text = (PLUGIN_DIR / "ROSTER.md").read_text(encoding="utf-8")
+        section = text.split("\n## Reviewers\n", 1)[1].split("\n## ", 1)[0]
+        bullets = [line for line in section.splitlines() if line.startswith("- ")]
+        rows = review.parse_reviewers(text)
+        self.assertEqual(len(rows), len(bullets))
+        self.assertLessEqual({r["name"] for r in rows}, agent_stems(PLUGIN_DIR))
+        conditions = {r["name"]: r["cond"] for r in rows}
+        self.assertEqual(conditions["commit-type-reviewer"], "always")
+
+    def test_line_forms(self) -> None:
+        rows = self.parse(
+            "- `wow-dev:a-reviewer` — `<AddonDir>/**/*.lua`, `*.xml`",
+            "- `wow-dev:b-reviewer` — `**`; if always",
+        )
+        self.assertEqual(
+            rows,
+            [
+                {"name": "a-reviewer", "globs": ["<AddonDir>/**/*.lua", "*.xml"], "cond": None},
+                {"name": "b-reviewer", "globs": ["**"], "cond": "always"},
+            ],
+        )
+
+    def test_unparseable_lines_fail(self) -> None:
+        for line in (
+            "- `wow-dev:a-reviewer` — every PR (commit range).",
+            "- `wow-dev:a-reviewer` — any `*.lua`.",
+            "- `wow-dev:a-reviewer` — `*.lua`.",
+            "- `wow-dev:a-reviewer` — *.lua",
+            "- `wow-dev:a-reviewer` - `*.lua`",
+            "- `wow-dev:a-reviewer` — `*.lua`; if has.tests",
+            "- `wow-dev:a-reviewer` — `*.lua`; when always",
+            "- `wow-dev:a-reviewer` — `<LocaleDir>/**`",
+            "- `wow-dev:a-reviewer` — `src**/*.lua`",
+            "* `wow-dev:a-reviewer` — `*.lua`",
+            "  - `wow-dev:a-reviewer` — `*.lua`",
+            "`wow-dev:a-reviewer` — `*.lua`",
+            "- a-reviewer — `*.lua`",
+        ):
+            with self.subTest(line=line):
+                with self.assertRaises(ValueError):
+                    self.parse(line)
+
+    def test_duplicate_and_empty_sections_fail(self) -> None:
+        line = "- `wow-dev:a-reviewer` — `*.lua`"
+        for lines in ((line, line), ()):
+            with self.assertRaises(ValueError):
+                self.parse(*lines)
 
 
 class FixtureTests(unittest.TestCase):

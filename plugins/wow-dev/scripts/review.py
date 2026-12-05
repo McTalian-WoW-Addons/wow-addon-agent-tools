@@ -1,7 +1,8 @@
 # /// script
 # requires-python = ">=3.12"
 # ///
-"""PR review facts: intake, prior rounds, diff ranges, head check, hunks, environment.
+"""PR review facts: intake, prior rounds, diff ranges, head check, hunks, environment,
+reviewer selection.
 
 Read-only: nothing here posts to GitHub or changes the checkout.
 Exit codes: 0 ok, 1 fail (``head``: the PR head moved), 2 usage.
@@ -9,6 +10,8 @@ Exit codes: 0 ok, 1 fail (``head``: the PR head moved), 2 usage.
 
 import argparse
 import contextlib
+import fnmatch
+import glob
 import os
 import re
 import shutil
@@ -24,6 +27,13 @@ import deck
 import wow_api
 
 SPAWNED_BRANCH_PREFIX = "worktree-bridge-cse_"
+ROSTER_PATH = Path(__file__).resolve().parent.parent / "ROSTER.md"
+# A guard can live outside the incremental range.
+MERGE_BASE_REVIEWERS = frozenset({"flavor-compat-reviewer"})
+CONDITIONS = ("flavors>=2", "has.i18n", "always")
+PLACEHOLDERS = {"<AddonDir>": "dir", "<SpecDir>": "specDir"}
+_REVIEWER_RE = re.compile(r"- `wow-dev:([a-z0-9-]+)` — (.+?)(?:; if (\S+))?")
+_GLOB_RE = re.compile(r"`([^`\s]+)`")
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
 _HUNK_RE = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@")
 _VERDICT_RE = re.compile(r"^>\s*\*\*(Changes needed|Clean — needs in-game check|Clean)\*\*", re.M)
@@ -258,6 +268,131 @@ def hunks(root: Path, range_: str) -> dict:
 
 
 # --------------------------------------------------------------------------
+# select
+# --------------------------------------------------------------------------
+
+
+def parse_reviewers(text: str) -> list[dict]:
+    """``{name,globs,cond}`` per line of ROSTER.md §Reviewers, in file order.
+
+    Raises ValueError on a list item, table row or agent mention that is not a
+    reviewer line, so a mistyped line cannot silently drop a reviewer.
+    """
+    rows: list[dict] = []
+    in_section = False
+    for line in text.splitlines():
+        if line.startswith("## "):
+            in_section = line.rstrip() == "## Reviewers"
+            continue
+        if not in_section or not re.match(r"\s*(?:[-*+|]|\d+\.)\s|.*`wow-dev:\w", line):
+            continue
+        match = _REVIEWER_RE.fullmatch(line.rstrip())
+        if match is None:
+            raise ValueError(f"unparseable reviewer line: {line}")
+        name, listed, cond = match.groups()
+        globs = [_GLOB_RE.fullmatch(item.strip()) for item in listed.split(",")]
+        if not all(globs):
+            raise ValueError(f"unparseable glob list: {line}")
+        patterns = [g.group(1) for g in globs]
+        for pattern in patterns:
+            bare = pattern
+            for placeholder in PLACEHOLDERS:
+                bare = bare.replace(placeholder, "")
+            if "<" in bare or ">" in bare:
+                raise ValueError(f"unknown placeholder in {pattern}: {line}")
+            if any("**" in part and part != "**" for part in pattern.split("/")):
+                raise ValueError(f"** must be a whole path segment in {pattern}: {line}")
+        if cond is not None and cond not in CONDITIONS:
+            raise ValueError(f"unknown condition {cond}: {line}")
+        if any(row["name"] == name for row in rows):
+            raise ValueError(f"reviewer listed twice: {name}")
+        rows.append({"name": name, "globs": patterns, "cond": cond})
+    if not rows:
+        raise ValueError("no reviewer lines under ## Reviewers")
+    return rows
+
+
+def _match_parts(pattern: list[str], path: list[str]) -> bool:
+    if not pattern:
+        return not path
+    head, rest = pattern[0], pattern[1:]
+    if head == "**":
+        if not rest:
+            return bool(path)
+        return any(_match_parts(rest, path[i:]) for i in range(len(path)))
+    return bool(path) and fnmatch.fnmatchcase(path[0], head) and _match_parts(rest, path[1:])
+
+
+def glob_match(pattern: str, path: str) -> bool:
+    """fnmatch per path segment; a ``**`` segment matches any number of segments."""
+    return _match_parts(pattern.split("/"), path.split("/"))
+
+
+def expand_glob(pattern: str, addons: list[dict]) -> list[str]:
+    """*pattern* once per addon that has every folder it names; as is without placeholders."""
+    used = [(p, key) for p, key in PLACEHOLDERS.items() if p in pattern]
+    if not used:
+        return [pattern]
+    out = []
+    for addon in addons:
+        if all(addon[key] for _, key in used):
+            expanded = pattern
+            for placeholder, key in used:
+                expanded = expanded.replace(placeholder, glob.escape(addon[key]))
+            out.append(expanded)
+    return out
+
+
+def _failed_condition(cond: str | None, profile: dict) -> str | None:
+    if cond == "flavors>=2":
+        # Several interface numbers can belong to one flavor.
+        count = len({f["name"] for f in profile["flavors"]})
+        if count < 2:
+            return f"condition flavors>=2 failed: the profile lists {count}"
+    if cond == "has.i18n" and not profile["has"]["i18n"]:
+        return "condition has.i18n failed"
+    return None
+
+
+def select(
+    rows: list[dict], profile: dict, files: list[str], incremental: list[str] | None = None
+) -> dict:
+    """Which reviewers run, why, and on which diff surface.
+
+    *files* are the merge-base range's paths. *incremental* is the incremental
+    range's paths, or None when there is no such range. A reviewer's globs are
+    matched against the paths of its own surface.
+    """
+    reviewers, skipped = [], []
+    for row in rows:
+        name = row["name"]
+        full = incremental is None or name in MERGE_BASE_REVIEWERS
+        surface = "merge-base" if full else "incremental"
+        why = _failed_condition(row["cond"], profile)
+        if why is None and row["cond"] == "always":
+            reviewers.append({"name": name, "why": "always", "surface": surface})
+            continue
+        if why is None:
+            paths = files if full else incremental
+            patterns = [e for g in row["globs"] for e in expand_glob(g, profile["addons"])]
+            hit = next((p for p in patterns if any(glob_match(p, f) for f in paths)), None)
+            if hit is not None:
+                reviewers.append({"name": name, "why": hit, "surface": surface})
+                continue
+            why = f"no path in the {surface} range matches {', '.join(row['globs'])}"
+        skipped.append({"name": name, "why": why})
+    return {"reviewers": reviewers, "skipped": skipped}
+
+
+def _read_paths(source: str) -> list[str]:
+    try:
+        text = sys.stdin.read() if source == "-" else Path(source).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        C.die(f"cannot read {source}: {exc}", C.USAGE)
+    return [line for line in text.splitlines() if line.strip()]
+
+
+# --------------------------------------------------------------------------
 # env
 # --------------------------------------------------------------------------
 
@@ -349,6 +484,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_rg.add_argument("--since", type=_sha)
     p_hk = sub.add_parser("hunks", parents=[_common_parser()])
     p_hk.add_argument("--range", dest="range_", metavar="A..B", required=True)
+    p_sl = sub.add_parser("select", parents=[_common_parser()])
+    p_sl.add_argument("--files-from", metavar="FILE|-", required=True)
+    p_sl.add_argument("--incremental-from", metavar="FILE")
     sub.add_parser("env", parents=[_common_parser()])
     return parser
 
@@ -357,6 +495,11 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     root = C.repo_root(getattr(args, "root", None))
     code = C.OK
+    if args.command == "select":
+        # Read before the chdir below: relative list paths belong to the caller.
+        files = _read_paths(args.files_from)
+        since = args.incremental_from
+        incremental = None if since is None else _read_paths(since)
     try:
         with contextlib.chdir(root):
             if args.command == "intake":
@@ -370,6 +513,12 @@ def main(argv: list[str] | None = None) -> int:
                 result = ranges(root, args.base, args.since)
             elif args.command == "hunks":
                 result = hunks(root, args.range_)
+            elif args.command == "select":
+                try:
+                    rows = parse_reviewers(ROSTER_PATH.read_text(encoding="utf-8"))
+                except ValueError as exc:
+                    C.die(f"{ROSTER_PATH}: {exc}", C.FAIL)
+                result = select(rows, C.load_profile(root), files, incremental)
             else:
                 result = env_info(root)
     except _gh.GhError as exc:
