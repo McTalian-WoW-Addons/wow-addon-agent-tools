@@ -83,6 +83,7 @@ git rebase -i --autosquash origin/main
 uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" create --title "<title>" --body-file <file>
 ```
 
+- PRs open as drafts (`create` adds `--draft`; `--ready` opts out).
 - Body follows `.github/pull_request_template.md` headings.
 - `Closes #N` goes in the body only, never the title.
 - Write bodies with `--body-file`; never inline `--body`.

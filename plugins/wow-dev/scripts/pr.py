@@ -251,7 +251,7 @@ def cmd_create(args, root: Path) -> int:
         "--base",
         args.base,
     ]
-    if args.draft:
+    if not args.ready:
         create_cmd.append("--draft")
     proc = C.run(create_cmd, cwd=root)
     if proc.returncode != 0:
@@ -318,7 +318,9 @@ def main() -> int:
     p_cr.add_argument("--title", required=True)
     p_cr.add_argument("--body-file", required=True, type=Path)
     p_cr.add_argument("--base", default="main")
-    p_cr.add_argument("--draft", action="store_true")
+    state = p_cr.add_mutually_exclusive_group()
+    state.add_argument("--draft", action="store_true", help="the default; accepted for old callers")
+    state.add_argument("--ready", action="store_true", help="open the PR ready for review")
 
     args = parser.parse_args()
     root = args.root.resolve() if args.root else C.repo_root(Path.cwd())
