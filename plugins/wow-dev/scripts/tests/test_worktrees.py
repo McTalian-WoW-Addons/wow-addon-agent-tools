@@ -445,6 +445,31 @@ class HeldBranchTest(SweepCase):
         self.assertEqual(self.names(), [])
 
 
+class DryRunTest(SweepCase):
+    def test_changes_nothing_but_remote_tracking_refs(self):
+        path = self.tree("empty")
+        shutil.rmtree(self.tree("gone"))
+        self.git(self.main, "tag", "local-only")
+        self.git(self.main, "config", "fetch.pruneTags", "true")
+        # A newer mtime makes a plain `git status` rewrite the index.
+        later = time.time() + 60
+        os.utime(path / ".gitignore", (later, later))
+        index = Path(self.git(path, "rev-parse", "--absolute-git-dir")) / "index"
+
+        def snapshot():
+            return (
+                self.git(self.main, "for-each-ref", "refs/heads", "refs/tags"),
+                self.git(self.main, "worktree", "list", "--porcelain"),
+                (self.main / ".git" / "config").read_bytes(),
+                index.read_bytes(),
+            )
+
+        before = snapshot()
+        self.sweep()
+        self.assertEqual(snapshot(), before)
+        self.assertFalse((self.main / W.STATE_REL).exists())
+
+
 class ApplyTest(SweepCase):
     def test_removes_only_removable_rows_after_writing_recovery(self):
         merged = self.merged("done")

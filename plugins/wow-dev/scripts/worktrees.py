@@ -56,7 +56,8 @@ class RecoveryError(Exception):
 
 
 def _run_git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    # No optional locks: `git status` must not rewrite an index during a dry run.
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
     try:
         return C.run(["git", *args], cwd=cwd, env=env)
     except OSError as exc:
@@ -114,6 +115,19 @@ def local_branches(cwd: Path) -> list[tuple[str, str]]:
     text = _git(cwd, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads")
     pairs = (line.split(" ") for line in text.splitlines() if line)
     return [(ref.removeprefix("refs/heads/"), sha) for ref, sha in pairs]
+
+
+def fetch_origin(main: Path) -> bool:
+    """Refresh and prune ``refs/remotes/origin``, and nothing else.
+
+    The refspec is explicit and the rest switched off so that no configuration
+    makes the fetch prune tags or local refs, or start git maintenance, which
+    prunes worktrees.
+    """
+    argv = ["-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch", "--prune"]
+    argv += ["--no-prune-tags", "--no-tags", "--no-recurse-submodules", "--refmap="]
+    argv += ["origin", "+refs/heads/*:refs/remotes/origin/*"]
+    return _run_git(main, *argv).returncode == 0
 
 
 def default_branches(main: Path) -> tuple[str | None, set[str]]:
@@ -339,7 +353,7 @@ def plan(cwd: Path, idle_days: int = DEFAULT_IDLE_DAYS, now: float | None = None
     held = {wt["branch"] for wt in worktrees if wt["branch"]} | _branches_in_operations(main)
 
     blocked = None
-    if _run_git(main, "fetch", "origin", "--prune").returncode != 0:
+    if not fetch_origin(main):
         blocked = "fetch-failed"
     elif _run_git(main, "rev-parse", "--verify", "--quiet", BASE_REF).returncode != 0:
         blocked = f"no-base: {BASE} not found"

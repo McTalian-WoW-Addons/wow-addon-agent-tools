@@ -95,8 +95,10 @@ merge with `next` left in.
 ## §worktree-sweep
 
 `worktrees.py sweep [--apply] [--idle-days N] [--json]` runs anywhere inside a repo and works
-from the main checkout. It runs `git fetch origin --prune`, so even a dry run drops stale
-remote-tracking refs. The base is `origin/main`.
+from the main checkout. The base is `origin/main`.
+
+Without `--apply` the only change is the fetch: it updates and prunes `refs/remotes/origin`.
+Tags, local branches, worktrees, files, indexes and config stay as they were.
 
 Rows: every linked worktree, then every local branch no worktree holds; a branch that a
 half-done rebase (`--update-refs` included) or bisect will return to is held. Protected branches
