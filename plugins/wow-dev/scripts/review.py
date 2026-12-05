@@ -1,0 +1,383 @@
+# /// script
+# requires-python = ">=3.12"
+# ///
+"""PR review facts: intake, prior rounds, diff ranges, head check, hunks, environment.
+
+Read-only: nothing here posts to GitHub or changes the checkout.
+Exit codes: 0 ok, 1 fail (``head``: the PR head moved), 2 usage.
+"""
+
+import argparse
+import contextlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _common as C
+import _gh
+import _markers
+import deck
+import wow_api
+
+SPAWNED_BRANCH_PREFIX = "worktree-bridge-cse_"
+_SHA_RE = re.compile(r"[0-9a-f]{40}")
+_HUNK_RE = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@")
+_VERDICT_RE = re.compile(r"^>\s*\*\*(Changes needed|Clean — needs in-game check|Clean)\*\*", re.M)
+_FENCE_RE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)")
+_C_ESCAPE_RE = re.compile(rb"\\([0-7]{3}|.)", re.DOTALL)
+_C_ESCAPES = {b"a": b"\a", b"b": b"\b", b"t": b"\t", b"n": b"\n", b"v": b"\v", b"f": b"\f", b"r": b"\r"}
+_VERDICTS = {
+    "Changes needed": "changes",
+    "Clean": "clean",
+    "Clean — needs in-game check": "clean-needs-ingame",
+}
+
+
+def _git(root: Path, *args: str) -> str:
+    """Run git in *root* and return stdout; exit FAIL with git's message on error.
+
+    Output is read as bytes: text mode would turn a bare CR in file content into
+    a line break, letting that content pose as diff headers.
+    """
+    proc = subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=root, capture_output=True)
+    if proc.returncode != 0:
+        stderr = proc.stderr.decode("utf-8", "replace").strip()
+        C.die(f"git {' '.join(args)} failed: {stderr}", C.FAIL)
+    return proc.stdout.decode("utf-8", "replace")
+
+
+def _is_ancestor(root: Path, ancestor: str, descendant: str) -> bool:
+    proc = C.run(["git", "merge-base", "--is-ancestor", ancestor, descendant], cwd=root)
+    return proc.returncode == 0
+
+
+def _changed(root: Path, old: str, new: str) -> list[str]:
+    return [p for p in _git(root, "diff", "--name-only", "-z", old, new, "--").split("\0") if p]
+
+
+# --------------------------------------------------------------------------
+# intake, prior, head
+# --------------------------------------------------------------------------
+
+
+def intake(number: int) -> dict:
+    data = _gh.pr(number)
+    me = _gh.whoami()
+    return {
+        "number": data["number"],
+        "title": data["title"],
+        "body": data["body"],
+        "author": data["author"],
+        "me": me,
+        "ownPr": data["author"] == me,
+        "isDraft": data["isDraft"],
+        "headRef": data["headRef"],
+        "headSha": data["headSha"],
+        "baseRef": data["baseRef"],
+        "url": data["url"],
+        "files": data["files"],
+        "labels": data["labels"],
+    }
+
+
+def _unfenced_lines(text: str) -> list[str]:
+    """Lines of markdown *text* outside fenced code blocks."""
+    out: list[str] = []
+    fence = ""
+    for line in text.splitlines():
+        match = _FENCE_RE.fullmatch(line)
+        if fence:
+            # Only a bare run of the same character, at least as long, closes it.
+            if match and match.group(1).startswith(fence) and not match.group(2).strip():
+                fence = ""
+        elif match:
+            fence = match.group(1)
+        else:
+            out.append(line)
+    return out
+
+
+def live_report(comment: dict) -> dict | None:
+    """Return ``{id,url,reviewedSha,verdict}`` for a live review report, else None."""
+    body = comment["body"]
+    if not _markers.first_line_is(body, "review-pr"):
+        return None
+    # State sits above the first section; text below it may quote a marker or a box.
+    preamble = body.split("\n### ", 1)[0]
+    digest = next(
+        (
+            _markers.parse(line, "reviewed")
+            for line in _unfenced_lines(preamble)
+            # An indented line is a code block or a quote, never state.
+            if line.startswith("<!--") and _markers.first_line_is(line, "reviewed")
+        ),
+        None,
+    )
+    if digest is None or not _SHA_RE.fullmatch(digest.get("sha", "")):
+        return None
+    if digest.get("mode") not in ("full", "incremental"):
+        return None
+    since = digest.get("since", "")
+    if since != "-" and not _SHA_RE.fullmatch(since):
+        return None
+    box = _VERDICT_RE.search(preamble)
+    return {
+        "id": comment["id"],
+        "url": comment["url"],
+        "reviewedSha": digest["sha"],
+        "verdict": _VERDICTS[box.group(1)] if box else None,
+    }
+
+
+def report_findings(body: str) -> list[dict]:
+    """Rows of the table under ``### Findings``, keyed by lower-cased column name."""
+    rows: list[list[str]] = []
+    in_section = False
+    for line in body.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            if in_section:
+                break
+            in_section = stripped == "### Findings"
+        elif in_section and stripped.startswith("|"):
+            cells = re.split(r"(?<!\\)\|", stripped.removesuffix("|")[1:])
+            rows.append([c.strip().replace("\\|", "|") for c in cells])
+        elif rows:
+            break
+    if len(rows) < 2:
+        return []
+    keys = [k.lower() for k in rows[0]]
+    return [dict(zip(keys, row)) for row in rows[2:]]
+
+
+def prior(number: int) -> dict:
+    """Only reports authored by the authenticated user count; anyone else's
+    comment is untrusted text, whatever its first line says."""
+    me = _gh.whoami()
+    comments = sorted(_gh.issue_comments(number), key=lambda c: (c["createdAt"], c["id"]))
+    own = [(c, r) for c in comments if c["login"] == me and (r := live_report(c)) is not None]
+    report, context = None, None
+    if own:
+        last, report = own[-1]
+        context = {"login": last["login"], "findings": report_findings(last["body"])}
+    return {
+        "me": me,
+        "ownLastReport": report,
+        "priorContext": context,
+        "mode": "incremental-eligible" if own else "full",
+    }
+
+
+def head(number: int, expect: str) -> dict:
+    current = _gh.pr(number)["headSha"]
+    return {"moved": current != expect, "head": current}
+
+
+# --------------------------------------------------------------------------
+# ranges, hunks
+# --------------------------------------------------------------------------
+
+
+def ranges(root: Path, base: str, since: str | None = None) -> dict:
+    bases = _git(root, "merge-base", "--all", base, "HEAD").split()
+    merge_base = bases[0]
+    result = {
+        "mergeBaseSha": merge_base,
+        "mergeBaseRange": f"{merge_base}..HEAD",
+        "incrementalRange": None,
+        "incrementalSkipped": None,
+        "files": _changed(root, merge_base, "HEAD"),
+        "incrementalFiles": [],
+    }
+    if since is None:
+        return result
+    # An unknown commit (rewritten and never fetched) is no ancestor either.
+    if since.startswith("-") or not _is_ancestor(root, since, "HEAD"):
+        result["incrementalSkipped"] = "not-an-ancestor"
+        return result
+    merges = _git(root, "rev-list", "--merges", f"{since}..HEAD").split()
+    if merges and any(not _is_ancestor(root, b, since) for b in bases):
+        result["incrementalSkipped"] = "merged-base"
+        return result
+    files = _changed(root, since, "HEAD")
+    if not files:
+        result["incrementalSkipped"] = "no-change"
+        return result
+    result["incrementalRange"] = f"{since}..HEAD"
+    result["incrementalFiles"] = files
+    return result
+
+
+def _unquote(path: str) -> str:
+    """Undo git's C-style quoting; a path without surrounding quotes is returned as is."""
+    if len(path) < 2 or not (path.startswith('"') and path.endswith('"')):
+        return path
+
+    def decode(match: re.Match[bytes]) -> bytes:
+        code = match.group(1)
+        return bytes([int(code, 8)]) if len(code) == 3 else _C_ESCAPES.get(code, code)
+
+    return _C_ESCAPE_RE.sub(decode, path[1:-1].encode("utf-8")).decode("utf-8", "replace")
+
+
+def parse_hunks(diff: str) -> dict[str, list[list[int]]]:
+    """New-side line ranges per path from ``git diff -U0`` output."""
+    out: dict[str, list[list[int]]] = {}
+    path: str | None = None
+    in_header = False
+    for line in diff.split("\n"):
+        if line.startswith("diff --git "):
+            path, in_header = None, True
+        elif in_header and line.startswith("+++ "):
+            target = _unquote(line[4:].rstrip("\t"))
+            path = target[2:] if target.startswith("b/") else None
+        elif line.startswith("@@ "):
+            in_header = False
+            match = _HUNK_RE.match(line)
+            if match is None or path is None:
+                continue
+            start = int(match.group(1))
+            count = 1 if match.group(2) is None else int(match.group(2))
+            if count:
+                out.setdefault(path, []).append([start, start + count - 1])
+    return out
+
+
+def hunks(root: Path, range_: str) -> dict:
+    if range_.startswith("-") or ".." not in range_:
+        C.die(f"--range must look like A..B: {range_}", C.USAGE)
+    diff = _git(
+        root, "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+        "--inter-hunk-context=0", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/", range_, "--",
+    )  # fmt: skip
+    return parse_hunks(diff)
+
+
+# --------------------------------------------------------------------------
+# env
+# --------------------------------------------------------------------------
+
+
+def checkout_info(root: Path) -> dict:
+    dirs = _git(root, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+    git_dir, common_dir = dirs.splitlines()
+    linked = git_dir != common_dir
+    branch = _git(root, "branch", "--show-current").strip()
+    in_place = linked and branch.startswith(SPAWNED_BRANCH_PREFIX)
+    return {
+        "linkedWorktree": linked,
+        "branch": branch,
+        "mode": "in-place" if in_place else "enter-worktree",
+    }
+
+
+def wow_ui_source() -> dict:
+    raw = os.environ.get("WOW_UI_SOURCE", str(Path.home() / "code" / "wow-ui-source"))
+    src = Path(raw).expanduser()
+    present = (src / ".git").exists()
+    refs = {
+        f["name"]: present and wow_api.resolve_ref(src, f["ref"]) is not None for f in C.FLAVORS
+    }
+    return {"present": present, "refs": refs}
+
+
+def deck_configured(root: Path) -> bool:
+    if os.environ.get("DECK_HOST"):
+        return True
+    first = _git(root, "worktree", "list", "--porcelain").split("\n", 1)[0]
+    main_checkout = Path(first.removeprefix("worktree "))
+    return bool(deck.load_env_file(main_checkout).get("DECK_HOST"))
+
+
+def _executable(path: Path) -> bool:
+    return path.is_file() and os.access(path, os.X_OK)
+
+
+def env_info(root: Path) -> dict:
+    return {
+        "checkout": checkout_info(root),
+        "wowUiSource": wow_ui_source(),
+        "busted": _executable(Path.home() / ".luarocks" / "bin" / "busted")
+        or shutil.which("busted") is not None,
+        "wbt": shutil.which("wow-build-tools") is not None,
+        "trunk": _executable(root / "trunk"),
+        "deckConfigured": deck_configured(root),
+    }
+
+
+# --------------------------------------------------------------------------
+# CLI
+# --------------------------------------------------------------------------
+
+
+def _print_text(obj: dict) -> None:
+    for key, value in obj.items():
+        print(f"{key}: {value}")
+
+
+def _sha(value: str) -> str:
+    if not _SHA_RE.fullmatch(value):
+        raise argparse.ArgumentTypeError(f"not a full 40-character commit sha: {value}")
+    return value
+
+
+def _common_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(add_help=False)
+    p.add_argument("--root", type=Path, default=argparse.SUPPRESS)
+    fmt = p.add_mutually_exclusive_group()
+    fmt.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    fmt.add_argument("--text", action="store_true", default=argparse.SUPPRESS)
+    return p
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="review.py", description="PR review facts as JSON.", parents=[_common_parser()]
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in ("intake", "prior", "head"):
+        p = sub.add_parser(name, parents=[_common_parser()])
+        p.add_argument("--pr", type=int, required=True)
+        if name == "head":
+            p.add_argument("--expect", type=_sha, required=True)
+    p_rg = sub.add_parser("ranges", parents=[_common_parser()])
+    p_rg.add_argument("--base", required=True)
+    p_rg.add_argument("--since", type=_sha)
+    p_hk = sub.add_parser("hunks", parents=[_common_parser()])
+    p_hk.add_argument("--range", dest="range_", metavar="A..B", required=True)
+    sub.add_parser("env", parents=[_common_parser()])
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    root = C.repo_root(getattr(args, "root", None))
+    code = C.OK
+    try:
+        with contextlib.chdir(root):
+            if args.command == "intake":
+                result = intake(args.pr)
+            elif args.command == "prior":
+                result = prior(args.pr)
+            elif args.command == "head":
+                result = head(args.pr, args.expect)
+                code = C.FAIL if result["moved"] else C.OK
+            elif args.command == "ranges":
+                result = ranges(root, args.base, args.since)
+            elif args.command == "hunks":
+                result = hunks(root, args.range_)
+            else:
+                result = env_info(root)
+    except _gh.GhError as exc:
+        print(exc, file=sys.stderr)
+        return C.FAIL
+    C.emit(result, getattr(args, "json", False), _print_text)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
