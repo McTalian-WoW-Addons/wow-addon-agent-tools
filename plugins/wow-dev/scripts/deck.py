@@ -629,6 +629,9 @@ def log_warnings(
 ) -> list[str]:
     """Why the saved log may not cover what was asked for."""
     out = []
+    if written is None:
+        unchecked = ", so it was not checked against --since" if since is not None else ""
+        out.append(f"could not read when the file was written{unchecked}")
     if running:
         out.append(
             "the client is running: nothing since the last write is in the file, "
@@ -670,7 +673,7 @@ def cmd_log(args: argparse.Namespace) -> int:
         )
     table = dig(sv[dev.db_var], path)
     if not isinstance(table, dict):
-        C.die(f"no log table at {path} in {dev.db_var} on {flavor['name']} (file written {_utc(written)})", C.FAIL)
+        C.die(f"no log table at {path} in {dev.db_var} on {flavor['name']} (file written {_utc(written) or 'at an unknown time'})", C.FAIL)
     entries = keyed_entries(table)
     offset = dev.t.utc_offset()
     times = [
@@ -705,7 +708,7 @@ def cmd_log(args: argparse.Namespace) -> int:
 
     def _text(o: dict) -> None:
         span = f", entries {o['first']} to {o['last']}" if o["first"] else ""
-        print(f"{o['flavor']}: {o['path']} in a file written {o['written']}{span}")
+        print(f"{o['flavor']}: {o['path']} in a file written {o['written'] or 'at an unknown time'}{span}")
         print(f"{o['matched']} of {o['total']} entries match")
         for warning in o["warnings"]:
             print(f"warning: {warning}")

@@ -342,6 +342,41 @@ class TestLog(DeckTestCase):
         self.assertIn("alt-F4", cp.stderr)
 
 
+class TestLogOverSsh(DeckTestCase):
+    """A stub ``ssh`` on PATH runs each remote command in the fixture directory."""
+
+    def log_over_ssh(self, stat: str, *extra: str):
+        self.install("_forever_", sv={"AddonDB": {"global": {"logger": {1: {"message": "hello"}}}}})
+        bin_dir = self.device / "bin"
+        _helpers.shim(
+            bin_dir,
+            "ssh",
+            'for command; do :; done\n'
+            'case "$command" in\n'
+            f'  "stat "*) {stat} ;;\n'
+            '  "pgrep "*) exit 1 ;;\n'
+            '  "date "*) echo +0000 ;;\n'
+            f'  *) cd "{self.device}" && eval "$command" ;;\n'
+            "esac",
+        )
+        env = {"DECK_HOST": "deck@fixture.invalid", "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+        return _helpers.run_script(
+            "deck.py", "log", "--flavor", "forever", "--path", "global.logger", *extra, cwd=self.repo, env=env
+        )
+
+    def test_reads_the_write_time_from_stat(self):
+        cp = self.log_over_ssh("echo 1795000000", "--json")
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertEqual(_helpers.json_out(cp)["written"], "2026-11-18 11:06:40Z")
+
+    def test_a_failed_stat_is_a_warning(self):
+        cp = self.log_over_ssh("exit 1", "--since", "2026-11-29")
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertIn("written at an unknown time", cp.stdout)
+        self.assertIn("warning: could not read when the file was written, so it was not checked", cp.stdout)
+        self.assertNotIn("None", cp.stdout)
+
+
 class TestMatrix(DeckTestCase):
     def test_clean_when_every_installed_flavor_passes(self):
         sv = {"AddonDB": {"global": {"testResults": {"Smoke Test": {"successes": 3, "failures": 0}}}}}
