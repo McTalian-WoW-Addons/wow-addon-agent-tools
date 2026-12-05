@@ -44,6 +44,16 @@ Both read the file as the game last wrote it. An item cache that was cold at log
 
 Exit 1 from `results` means a suite has failures; from `bugs`, an error naming any of the repo's addons since `START`. Print the `FAILED:` lines and each error message in full.
 
+If the addon keeps its own log in saved variables (`DECK_LOG_PATH` in `.env`, or a path the repo documents), read it when a result needs explaining or a bug does not reproduce on demand:
+
+```bash
+deck.py log --flavor <name> --since "$START" --match "<text>"
+```
+
+When `DECK_LOG_PATH` is unset, add `--path <dotted.path>`.
+
+It holds only what the last reload or logout wrote. Repeat its `warning:` lines to the user; no matching entry is not a pass.
+
 ## 4. When every flavor is done
 
 ```bash

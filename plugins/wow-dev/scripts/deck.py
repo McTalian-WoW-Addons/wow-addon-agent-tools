@@ -2,7 +2,7 @@
 # requires-python = ">=3.12"
 # ///
 """Deploy an addon build to a device that runs the game, read back what the in-game tests
-saved, and copy config between flavors.
+and the addon's own log saved, and copy config between flavors.
 
 The device is any SSH host that keeps the game under ``<home>/<DECK_WOW_DIR>/<flavor
 folder>/`` (a Steam Deck in the usual case). Settings come from ``<repo>/.env`` and the
@@ -12,8 +12,10 @@ environment:
   DECK_WOW_DIR        game root relative to the remote home (default: World of Warcraft)
   DECK_ACCOUNT        WTF account folder; detected when exactly one exists
   DECK_BUILD_TARGET   make target that builds the addon (default: dev)
+  DECK_LOG_PATH       dotted path of the addon's saved log under <DB> (used by ``log``)
 
-Tests set DECK_LOCAL_ROOT to treat a local directory as the remote home.
+Tests set DECK_LOCAL_ROOT to treat a local directory as the remote home, with
+DECK_FAKE_PROCESSES and DECK_FAKE_UTC_OFFSET standing in for the device's answers.
 
 ``deploy`` and ``status`` cover every addon folder in the repo. Saved results and config are
 read from the core (first) addon's SavedVariables.
@@ -33,7 +35,7 @@ import shlex
 import shutil
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +47,7 @@ DEFAULT_WOW_DIR = "World of Warcraft"
 RESULTS_PATH = "global.testResults"
 COMPANIONS = ("!BugGrabber", "BugSack")
 BUGGRABBER_FILE = "!BugGrabber.lua"
+MIN_EPOCH = 1_000_000_000  # smaller numbers are uptimes or counters, not dates
 
 
 # --------------------------------------------------------------------------
@@ -76,8 +79,10 @@ class Settings:
         self.wow_dir = env.get("DECK_WOW_DIR", DEFAULT_WOW_DIR)
         self.account = env.get("DECK_ACCOUNT", "")
         self.build_target = env.get("DECK_BUILD_TARGET", "dev")
+        self.log_path = env.get("DECK_LOG_PATH", "")
         self.local_root = env.get("DECK_LOCAL_ROOT", "")
         self.fake_processes = env.get("DECK_FAKE_PROCESSES", "")
+        self.fake_utc_offset = env.get("DECK_FAKE_UTC_OFFSET", "+0000")
 
 
 # --------------------------------------------------------------------------
@@ -94,12 +99,15 @@ class Transport:
     def remove(self, path: str) -> None: ...
     def sync_dir(self, local: Path, remote: str) -> None: ...
     def processes(self) -> list[str]: ...
+    def mtime(self, path: str) -> float | None: ...
+    def utc_offset(self) -> timedelta: ...
 
 
 class LocalTransport(Transport):
-    def __init__(self, root: Path, fake_processes: str = "") -> None:
+    def __init__(self, root: Path, fake_processes: str = "", fake_utc_offset: str = "+0000") -> None:
         self.root = root
         self.fake_processes = fake_processes
+        self.fake_utc_offset = fake_utc_offset
 
     def _p(self, path: str) -> Path:
         return self.root / path
@@ -143,6 +151,13 @@ class LocalTransport(Transport):
 
     def processes(self) -> list[str]:
         return [ln for ln in self.fake_processes.splitlines() if ln.strip()]
+
+    def mtime(self, path: str) -> float | None:
+        p = self._p(path)
+        return p.stat().st_mtime if p.is_file() else None
+
+    def utc_offset(self) -> timedelta:
+        return parse_utc_offset(self.fake_utc_offset)
 
 
 class SshTransport(Transport):
@@ -208,12 +223,35 @@ class SshTransport(Transport):
         proc = self._ssh("pgrep -a -i wow")
         return [ln for ln in proc.stdout.decode(errors="replace").splitlines() if ln]
 
+    def mtime(self, path: str) -> float | None:
+        proc = self._ssh(f"stat -c %Y -- {shlex.quote(path)}")
+        return float(proc.stdout) if proc.returncode == 0 else None
+
+    def utc_offset(self) -> timedelta:
+        proc = self._ssh("date +%z")
+        if proc.returncode != 0:
+            C.die(f"could not read the time zone of {self.host}: {proc.stderr.decode(errors='replace')}", C.FAIL)
+        return parse_utc_offset(proc.stdout.decode(errors="replace"))
+
+
+def parse_utc_offset(text: str) -> timedelta:
+    """The offset ``date +%z`` prints, e.g. ``-0700``."""
+    m = re.fullmatch(r"([+-])(\d{2})(\d{2})", text.strip())
+    if m is None:
+        C.die(f"unreadable UTC offset: {text.strip()!r}", C.FAIL)
+    offset = timedelta(hours=int(m.group(2)), minutes=int(m.group(3)))
+    return -offset if m.group(1) == "-" else offset
+
 
 def make_transport(settings: Settings) -> Transport:
     if settings.local_root:
-        return LocalTransport(Path(settings.local_root), settings.fake_processes)
+        return LocalTransport(Path(settings.local_root), settings.fake_processes, settings.fake_utc_offset)
     if not settings.host:
-        C.die("DECK_HOST is not set (put it in .env, e.g. DECK_HOST=deck@mydeck.local)", C.USAGE)
+        C.die(
+            f"DECK_HOST is not set (looked in the environment and {settings.root / '.env'}; "
+            "put it there, e.g. DECK_HOST=deck@mydeck.local)",
+            C.USAGE,
+        )
     return SshTransport(settings.host)
 
 
@@ -532,6 +570,188 @@ def cmd_bugs(args: argparse.Namespace) -> int:
     return C.OK if not bugs["matching"] else C.FAIL
 
 
+def flat_text(entry: Any) -> str:
+    """One log entry as a single line of ``key=value`` pairs, nested keys dotted."""
+    if not isinstance(entry, dict):
+        return _lua_text(entry)
+    return " ".join(f"{key}={_lua_text(value)}" for key, value in flatten(entry).items() if key)
+
+
+def _lua_text(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, dict):
+        return "{}"  # flatten leaves only empty tables as values
+    return str(value).replace("\r", "\\r").replace("\n", "\\n")
+
+
+def entry_time(value: Any, offset: timedelta) -> float | None:
+    """Epoch seconds for a saved entry time; a date string with no zone is the device's local time."""
+    try:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            if value < MIN_EPOCH:
+                return None
+            epoch = float(value)
+        elif isinstance(value, str):
+            when = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone(offset))
+            epoch = when.timestamp()
+        else:
+            return None
+        datetime.fromtimestamp(epoch, timezone.utc)  # e.g. milliseconds, or past year 9999 in UTC
+    except (ValueError, OverflowError, OSError):
+        return None
+    return epoch
+
+
+def keyed_entries(table: dict) -> list:
+    """A log table's entries in numeric key order; entries under other keys follow in file order."""
+
+    def rank(key: Any) -> tuple[int, float]:
+        return (0, key) if isinstance(key, (int, float)) else (1, 0)
+
+    return [table[key] for key in sorted(table, key=rank)]
+
+
+def oldest_first(entries: list, times: list[float | None]) -> list[tuple[Any, float | None]]:
+    """Pair entries with their times, ordered by time when every entry has one, else left as given."""
+    pairs = list(zip(entries, times))
+    if all(when is not None for when in times):
+        pairs.sort(key=lambda pair: pair[1])
+    return pairs
+
+
+def offset_label(offset: timedelta) -> str:
+    """``-07:00`` style, as an ISO time carries it."""
+    return datetime(2000, 1, 1, tzinfo=timezone(offset)).isoformat()[-6:]
+
+
+def zoneless_since_warning(text: str | None, offset: timedelta) -> str | None:
+    """A hint for a --since with no zone on a device whose local time is not UTC."""
+    if not text or not offset:
+        return None
+    when = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if when.tzinfo is not None:
+        return None
+    local = when.replace(tzinfo=timezone(offset)).isoformat()
+    return (
+        f"--since {text} has no zone and was read as UTC, but entry times are saved in the device's local time "
+        f"(UTC{offset_label(offset)}): for device local time use --since {local}"
+    )
+
+
+def _utc(epoch: float | None) -> str | None:
+    if epoch is None:
+        return None
+    return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")
+
+
+def log_warnings(
+    running: bool, since: float | None, written: float | None, first: float | None, matched: int, undated: int
+) -> list[str]:
+    """Why the saved log may not cover what was asked for."""
+    out = []
+    if written is None:
+        unchecked = ", so it was not checked against --since" if since is not None else ""
+        out.append(f"could not read when the file was written{unchecked}")
+    if running:
+        out.append(
+            "the client is running: nothing since the last write is in the file, "
+            "and the next reload or logout overwrites it"
+        )
+    if since is not None and written is not None and written < since:
+        out.append("the file was last written before --since: reload or log out, unless the game crashed")
+    elif since is not None and matched == 0 and first is not None and first > since:
+        out.append("the log starts after --since: a newer game session may have replaced the one you want")
+    if since is not None and undated:
+        out.append(f"{undated} entries have no readable time and were not filtered by --since (see --time-field)")
+    if matched == 0:
+        out.append(
+            "no matching entry is not proof nothing happened: a crash or alt-F4 never writes the log, "
+            "and restricted content may be saved as placeholders"
+        )
+    return out
+
+
+def cmd_log(args: argparse.Namespace) -> int:
+    dev = device_for(args)
+    flavor = flavor_entry(args.flavor)
+    path = args.path or dev.s.log_path
+    if not path:
+        C.die(
+            "where the addon saves its log is not set: pass --path or put DECK_LOG_PATH in .env "
+            "(a dotted path under the DB, e.g. global.logger)",
+            C.USAGE,
+        )
+    since = parse_since(args.since)
+    sv_path = dev.sv_path(flavor)
+    written = dev.t.mtime(sv_path)
+    sv = dev.load_sv(flavor)
+    if sv is None or dev.db_var not in sv:
+        C.die(
+            f"no saved variables for {dev.addon} on {flavor['name']} (reload the game first; "
+            "a crash or alt-F4 never writes them)",
+            C.FAIL,
+        )
+    table = dig(sv[dev.db_var], path)
+    if not isinstance(table, dict):
+        C.die(f"no log table at {path} in {dev.db_var} on {flavor['name']} (file written {_utc(written) or 'at an unknown time'})", C.FAIL)
+    entries = keyed_entries(table)
+    offset = dev.t.utc_offset()
+    times = [
+        entry_time(dig(e, args.time_field) if isinstance(e, dict) else None, offset) for e in entries
+    ]
+    matched, undated = [], 0
+    for entry, when in oldest_first(entries, times):
+        if since is not None:
+            if when is None:
+                undated += 1
+            elif when < since:
+                continue
+        if args.match and args.match not in flat_text(entry):
+            continue
+        matched.append(entry)
+    dated = [t for t in times if t is not None]
+    first, last = (min(dated), max(dated)) if dated else (None, None)
+    running = dev.running(flavor)
+    warnings = log_warnings(running, since, written, first, len(matched), undated)
+    hint = zoneless_since_warning(args.since, offset)
+    if hint:
+        warnings.insert(0, hint)
+    shown = matched[-args.limit :] if args.limit > 0 else matched
+    obj = {
+        "flavor": flavor["name"],
+        "path": path,
+        "written": _utc(written),
+        "utcOffset": offset_label(offset),
+        "running": running,
+        "first": _utc(first),
+        "last": _utc(last),
+        "total": len(entries),
+        "matched": len(matched),
+        "entries": shown,
+        "warnings": warnings,
+    }
+
+    def _text(o: dict) -> None:
+        span = f", entries {o['first']} to {o['last']}" if o["first"] else ""
+        print(
+            f"{o['flavor']}: {o['path']} in a file written {o['written'] or 'at an unknown time'}{span} "
+            f"(device UTC{o['utcOffset']})"
+        )
+        print(f"{o['matched']} of {o['total']} entries match")
+        for warning in o["warnings"]:
+            print(f"warning: {warning}")
+        if o["matched"] > len(o["entries"]):
+            print(f"  ... {o['matched'] - len(o['entries'])} older not shown (raise --limit, 0 for all)")
+        for entry in o["entries"]:
+            print(f"  {flat_text(entry)}")
+
+    C.emit(obj, args.json, _text)
+    return C.OK
+
+
 def cmd_matrix(args: argparse.Namespace) -> int:
     dev = device_for(args)
     since = parse_since(args.since)
@@ -746,6 +966,17 @@ def main() -> int:
     p.add_argument("--flavor", required=True)
     p.add_argument("--match", help="text to look for (default: the addon name)")
     p.add_argument("--since", help="only errors at or after this ISO time (UTC when no zone)")
+    p = add("log", cmd_log, "entries of the addon's own saved log for one flavor")
+    p.add_argument("--flavor", required=True)
+    p.add_argument("--path", help="dotted path of the log table under the DB (default: DECK_LOG_PATH)")
+    p.add_argument("--match", help="only entries whose key=value text contains this (case-sensitive)")
+    p.add_argument(
+        "--since",
+        help="only entries at or after this ISO time (UTC when no zone, although saved date strings "
+        "are device local time: add the offset, e.g. -07:00)",
+    )
+    p.add_argument("--time-field", default="timestamp", help="entry key holding its time (default: timestamp)")
+    p.add_argument("--limit", type=int, default=80, help="newest entries shown (default: 80, 0 for all)")
     p = add("matrix", cmd_matrix, "one line per installed flavor: suites and errors")
     p.add_argument("--flavors")
     p.add_argument("--since", help="only count errors at or after this ISO time (UTC when no zone)")
