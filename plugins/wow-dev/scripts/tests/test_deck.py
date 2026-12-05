@@ -635,6 +635,7 @@ class TestSettings(DeckTestCase):
         cp = _helpers.run_script("deck.py", "status", cwd=self.repo, env={})
         self.assertEqual(cp.returncode, 2)
         self.assertIn("DECK_HOST", cp.stderr)
+        self.assertIn(str(self.repo.resolve() / ".env"), cp.stderr)
 
     def test_env_file_supplies_settings(self):
         (self.repo / ".env").write_text(f"# comment\nDECK_LOCAL_ROOT='{self.device}'\n", encoding="utf-8")

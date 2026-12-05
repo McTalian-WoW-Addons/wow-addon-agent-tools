@@ -247,7 +247,11 @@ def make_transport(settings: Settings) -> Transport:
     if settings.local_root:
         return LocalTransport(Path(settings.local_root), settings.fake_processes, settings.fake_utc_offset)
     if not settings.host:
-        C.die("DECK_HOST is not set (put it in .env, e.g. DECK_HOST=deck@mydeck.local)", C.USAGE)
+        C.die(
+            f"DECK_HOST is not set (looked in the environment and {settings.root / '.env'}; "
+            "put it there, e.g. DECK_HOST=deck@mydeck.local)",
+            C.USAGE,
+        )
     return SshTransport(settings.host)
 
 
