@@ -15,29 +15,31 @@ uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/issues.py" --help
 
 Run the stages in order. Each one stops on a gap: ask, and do not continue until it is filled.
 
-## 1. Gather
+## 1. Repo
+
+Pick the `O/R` where the code change lands, not where the problem was noticed. Ask when more than one repo changes.
+
+## 2. Parent and blockers
+
+Ask for the parent tracker and the blockers, each as `O/R#N`; "none" is an answer. A repo outside the McTalian-WoW-Addons org: tell the owner that linking there is untested, before running.
+
+## 3. Gather
 
 A conventional title (`type: description`) and a body with these sections:
 
 `## Problem`, `## Goal`, `## Scope`, `## Design`, `## Acceptance criteria`, `## Out of scope`, `## Dependencies`, `## References`
 
-Fill them from the conversation and the code. Ask for anything missing; never invent content. A section with nothing in it says `None.` only when the owner confirms that. Write the body to a new temporary file.
+`## Dependencies` holds only what cannot be linked natively, such as an outside release or an owner action; the stage 2 links are not repeated in the body.
 
-## 2. Repo
+Fill the sections from the conversation and the code. Ask for anything missing; never invent content. A section with nothing in it says `None.` only when the owner confirms that. Write the body to a new temporary file.
 
-Pick the `O/R` where the code change lands, not where the problem was noticed. Ask when more than one repo changes.
-
-## 3. Labels
+## 4. Labels
 
 ```bash
-gh label list --repo O/R --limit 100
+gh label list --repo O/R --limit 1000
 ```
 
 Show the list and propose from it. A label not in the list needs the owner's OK; only then pass `--create-labels`.
-
-## 4. Parent and blockers
-
-Ask for the parent tracker and the blockers, each as `O/R#N`; "none" is an answer. A repo outside the McTalian-WoW-Addons org: tell the owner that linking there is untested, before running.
 
 ## 5. Approve
 
