@@ -408,13 +408,13 @@ def write_recovery(main: Path, rows: list[dict], now: dt.datetime) -> Path:
             suffix += 1
 
 
-def _remove_worktree(row: dict, main: Path, cwds: list[str] | None) -> str | None:
+def _remove_worktree(row: dict, main: Path) -> str | None:
     """Remove one planned worktree; return why not, or None on success."""
     path = Path(row["path"])
     clean, has_record = _disposable_only(path)
     if not clean:
         return "became dirty"
-    if _in_use(row["path"], cwds):
+    if _in_use(row["path"], process_cwds()):
         return "became in-use"
     head = _run_git(path, "rev-parse", "HEAD").stdout.strip()
     if head != row["sha"]:
@@ -494,10 +494,9 @@ def apply(planned: dict, now: dt.datetime | None = None) -> Path | None:
         recovery = write_recovery(main, targets, now or dt.datetime.now(dt.UTC))
     except OSError as exc:
         raise RecoveryError(str(exc)) from exc
-    cwds = process_cwds()
     for row in targets:
         if row["kind"] == "worktree":
-            error = _remove_worktree(row, main, cwds)
+            error = _remove_worktree(row, main)
             if error:
                 _set(row, "report", f"remove-failed: {error}")
                 continue

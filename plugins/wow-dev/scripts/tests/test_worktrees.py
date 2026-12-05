@@ -494,6 +494,20 @@ class ApplyTest(SweepCase):
         self.assertNotIn("done", self.branches())
         self.assertEqual(self.git(self.main, "rev-parse", "main"), before)
 
+    def test_in_use_is_probed_again_for_each_tree(self):
+        trees = (self.tree("one"), self.tree("two"))
+
+        def cwds():
+            # Once either tree is gone, a process has moved into the other.
+            if all(t.exists() for t in trees):
+                return []
+            return [str(t) for t in trees if t.exists()]
+
+        with mock.patch.object(W, "process_cwds", cwds):
+            result = self.sweep(apply=True)
+        self.assertEqual(sum(t.exists() for t in trees), 1)
+        self.assertIn("remove-failed: became in-use", {r["reason"] for r in result["rows"]})
+
     def test_detached_worktree_in_base_is_removed(self):
         review = self.tmp / "review"
         self.git(self.main, "worktree", "add", "-q", "--detach", str(review), W.BASE)
