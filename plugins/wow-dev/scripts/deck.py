@@ -618,6 +618,25 @@ def oldest_first(entries: list, times: list[float | None]) -> list[tuple[Any, fl
     return pairs
 
 
+def offset_label(offset: timedelta) -> str:
+    """``-07:00`` style, as an ISO time carries it."""
+    return datetime(2000, 1, 1, tzinfo=timezone(offset)).isoformat()[-6:]
+
+
+def zoneless_since_warning(text: str | None, offset: timedelta) -> str | None:
+    """A hint for a --since with no zone on a device whose local time is not UTC."""
+    if not text or not offset:
+        return None
+    when = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if when.tzinfo is not None:
+        return None
+    local = when.replace(tzinfo=timezone(offset)).isoformat()
+    return (
+        f"--since {text} has no zone and was read as UTC, but entry times are saved in the device's local time "
+        f"(UTC{offset_label(offset)}): for device local time use --since {local}"
+    )
+
+
 def _utc(epoch: float | None) -> str | None:
     if epoch is None:
         return None
@@ -692,23 +711,31 @@ def cmd_log(args: argparse.Namespace) -> int:
     dated = [t for t in times if t is not None]
     first, last = (min(dated), max(dated)) if dated else (None, None)
     running = dev.running(flavor)
+    warnings = log_warnings(running, since, written, first, len(matched), undated)
+    hint = zoneless_since_warning(args.since, offset)
+    if hint:
+        warnings.insert(0, hint)
     shown = matched[-args.limit :] if args.limit > 0 else matched
     obj = {
         "flavor": flavor["name"],
         "path": path,
         "written": _utc(written),
+        "utcOffset": offset_label(offset),
         "running": running,
         "first": _utc(first),
         "last": _utc(last),
         "total": len(entries),
         "matched": len(matched),
         "entries": shown,
-        "warnings": log_warnings(running, since, written, first, len(matched), undated),
+        "warnings": warnings,
     }
 
     def _text(o: dict) -> None:
         span = f", entries {o['first']} to {o['last']}" if o["first"] else ""
-        print(f"{o['flavor']}: {o['path']} in a file written {o['written'] or 'at an unknown time'}{span}")
+        print(
+            f"{o['flavor']}: {o['path']} in a file written {o['written'] or 'at an unknown time'}{span} "
+            f"(device UTC{o['utcOffset']})"
+        )
         print(f"{o['matched']} of {o['total']} entries match")
         for warning in o["warnings"]:
             print(f"warning: {warning}")
@@ -939,7 +966,11 @@ def main() -> int:
     p.add_argument("--flavor", required=True)
     p.add_argument("--path", help="dotted path of the log table under the DB (default: DECK_LOG_PATH)")
     p.add_argument("--match", help="only entries whose key=value text contains this")
-    p.add_argument("--since", help="only entries at or after this ISO time (UTC when no zone)")
+    p.add_argument(
+        "--since",
+        help="only entries at or after this ISO time (UTC when no zone, although saved date strings "
+        "are device local time: add the offset, e.g. -07:00)",
+    )
     p.add_argument("--time-field", default="timestamp", help="entry key holding its time (default: timestamp)")
     p.add_argument("--limit", type=int, default=80, help="newest entries shown (default: 80, 0 for all)")
     p = add("matrix", cmd_matrix, "one line per installed flavor: suites and errors")

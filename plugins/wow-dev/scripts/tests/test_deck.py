@@ -255,6 +255,30 @@ class TestLog(DeckTestCase):
         self.assertEqual(self.messages(self.log(*since)), [])
         self.assertEqual(self.messages(self.log(*since, DECK_FAKE_UTC_OFFSET="-0700")), ["CHAT_MSG_LOOT", "done"])
 
+    def test_shows_the_device_offset(self):
+        self.install_log()
+        self.assertEqual(_helpers.json_out(self.log())["utcOffset"], "+00:00")
+        self.assertEqual(_helpers.json_out(self.log(DECK_FAKE_UTC_OFFSET="+0530"))["utcOffset"], "+05:30")
+        cp = self.run_deck("log", "--flavor", "forever", "--path", "global.logger", DECK_FAKE_UTC_OFFSET="-0700")
+        self.assertIn("(device UTC-07:00)", cp.stdout.splitlines()[0])
+
+    def test_zoneless_since_on_an_offset_device_warns_with_the_local_equivalent(self):
+        self.install_log()
+        cp = self.log("--since", "2026-11-18 04:00:00", DECK_FAKE_UTC_OFFSET="-0700")
+        warning = _helpers.json_out(cp)["warnings"][0]
+        self.assertIn("read as UTC", warning)
+        self.assertIn("(UTC-07:00)", warning)
+        self.assertIn("--since 2026-11-18T04:00:00-07:00", warning)
+        exact = self.log("--since", "2026-11-18T04:00:00-07:00", DECK_FAKE_UTC_OFFSET="-0700")
+        self.assertEqual(self.messages(exact), ["CHAT_MSG_LOOT", "done"])
+        self.assertEqual(_helpers.json_out(exact)["warnings"], [])
+
+    def test_no_zone_warning_for_a_zoned_since_or_a_utc_device(self):
+        self.install_log()
+        for since, offset in (("2026-11-18T01:00:00Z", "-0700"), ("2026-11-18T01:00:00", "+0000")):
+            cp = self.log("--since", since, DECK_FAKE_UTC_OFFSET=offset)
+            self.assertNotIn("read as UTC", " ".join(_helpers.json_out(cp)["warnings"]))
+
     def test_since_accepts_epoch_times_under_another_field(self):
         self.install_log({"at": 1_700_000_000, "message": "old"}, {"at": 1_800_000_000, "message": "new"})
         cp = self.log("--since", "2025-01-01", "--time-field", "at")
