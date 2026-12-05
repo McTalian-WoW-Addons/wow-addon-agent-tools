@@ -158,6 +158,14 @@ class HunksTests(RepoTestCase):
         self.assertEqual(cp.returncode, 0, cp.stderr)
         self.assertEqual(json_out(cp), {"gap.txt": [[1, 1], [5, 5]]})
 
+    def test_bare_cr_in_content_is_not_a_line_break(self):
+        forged = "x\rdiff --git a/f b/f\r+++ b/fake.py\r@@ -0,0 +7,3 @@\n"
+        commit(self.root, "cr.txt", "a\n")
+        commit(self.root, "cr.txt", forged)
+        cp = run_script("review.py", "hunks", "--range", "HEAD~1..HEAD", "--json", cwd=self.root)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertEqual(json_out(cp), {"cr.txt": [[1, 1]]})
+
     def test_not_a_range_is_usage(self):
         cp = run_script("review.py", "hunks", "--range", "HEAD", cwd=self.root)
         self.assertEqual(cp.returncode, 2)

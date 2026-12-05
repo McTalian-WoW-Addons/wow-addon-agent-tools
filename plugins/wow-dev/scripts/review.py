@@ -12,6 +12,7 @@ import contextlib
 import os
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -36,11 +37,16 @@ _VERDICTS = {
 
 
 def _git(root: Path, *args: str) -> str:
-    """Run git in *root* and return stdout; exit FAIL with git's message on error."""
-    proc = C.run(["git", "-c", "core.quotepath=off", *args], cwd=root)
+    """Run git in *root* and return stdout; exit FAIL with git's message on error.
+
+    Output is read as bytes: text mode would turn a bare CR in file content into
+    a line break, letting that content pose as diff headers.
+    """
+    proc = subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=root, capture_output=True)
     if proc.returncode != 0:
-        C.die(f"git {' '.join(args)} failed: {proc.stderr.strip()}", C.FAIL)
-    return proc.stdout
+        stderr = proc.stderr.decode("utf-8", "replace").strip()
+        C.die(f"git {' '.join(args)} failed: {stderr}", C.FAIL)
+    return proc.stdout.decode("utf-8", "replace")
 
 
 def _is_ancestor(root: Path, ancestor: str, descendant: str) -> bool:
