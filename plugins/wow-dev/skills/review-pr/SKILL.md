@@ -11,7 +11,7 @@ argument-hint: <pr-number>
 No PR number in the request: stop and ask for one. Never guess a PR.
 
 ```bash
-gh pr view <pr-number> --json number,title,body,headRefName,baseRefName,files
+uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/review.py" intake --pr <pr-number> --json
 ```
 
 Choose where to check out. Run in the current directory; it prints the git dir, the common
@@ -44,6 +44,10 @@ command and every reviewer prompt below runs against `TREE`.
 Run in `TREE`:
 
 ```bash
+git fetch origin <base>
+```
+
+```bash
 uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/checks.py" --json --keep-going --no-record
 ```
 
@@ -59,7 +63,30 @@ uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" lint-title "<title>"
 uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" labels <pr-number>
 ```
 
-`<base>` is `baseRefName` from step 1; `<title>` is `title` from step 1.
+`<base>` is `baseRef` from step 1; `<title>` is `title` from step 1.
+
+Count the base commits since the branch point (`0`: the base has not moved):
+
+```bash
+git rev-list --count HEAD..origin/<base>
+```
+
+Set the `mergeable` row from `mergeable` in step 1. On `UNKNOWN`, run intake once more.
+
+| `mergeable` | Row |
+| --- | --- |
+| `MERGEABLE` | `PASS` |
+| `CONFLICTING` | `FAIL` with the conflicting paths |
+| `UNKNOWN` | `UNKNOWN` |
+
+On `CONFLICTING`, list the paths; they are the lines after the tree id on line 1:
+
+```bash
+git merge-tree --write-tree --name-only --no-messages origin/<base> HEAD
+```
+
+A `FAIL` is a blocking finding that you own. Merge conflicts are never a reviewer's finding:
+say so in each prompt in steps 3 and 4, and drop any they return.
 
 ## 3. Fan-out
 
@@ -79,6 +106,10 @@ each checkable claim in the body against a read-only probe.
 
 Fill `${CLAUDE_PLUGIN_ROOT}/skills/review-pr/REPORT.md` from steps 2 through 4. Write the
 filled report to a temp file outside `TREE`, then post it.
+
+With `mergeable` `FAIL`, write one `⛔` line per conflicting path under `#### orchestrator`
+(path and line `-` when none is listed). The verdict is then never `merge-ready`: use
+`fix ⛔ first`. Otherwise omit that section.
 
 Being asked to review PR `<n>` is the authorization to post one report comment on that PR.
 Do not ask for confirmation, and do not stop with the report only in a file. This holds when
