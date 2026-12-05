@@ -601,6 +601,23 @@ def entry_time(value: Any, offset: timedelta) -> float | None:
     return epoch
 
 
+def keyed_entries(table: dict) -> list:
+    """A log table's entries in numeric key order; entries under other keys follow in file order."""
+
+    def rank(key: Any) -> tuple[int, float]:
+        return (0, key) if isinstance(key, (int, float)) else (1, 0)
+
+    return [table[key] for key in sorted(table, key=rank)]
+
+
+def oldest_first(entries: list, times: list[float | None]) -> list[tuple[Any, float | None]]:
+    """Pair entries with their times, ordered by time when every entry has one, else left as given."""
+    pairs = list(zip(entries, times))
+    if all(when is not None for when in times):
+        pairs.sort(key=lambda pair: pair[1])
+    return pairs
+
+
 def _utc(epoch: float | None) -> str | None:
     if epoch is None:
         return None
@@ -654,13 +671,13 @@ def cmd_log(args: argparse.Namespace) -> int:
     table = dig(sv[dev.db_var], path)
     if not isinstance(table, dict):
         C.die(f"no log table at {path} in {dev.db_var} on {flavor['name']} (file written {_utc(written)})", C.FAIL)
-    entries = _listify(table)
+    entries = keyed_entries(table)
     offset = dev.t.utc_offset()
     times = [
         entry_time(dig(e, args.time_field) if isinstance(e, dict) else None, offset) for e in entries
     ]
     matched, undated = [], 0
-    for entry, when in zip(entries, times):
+    for entry, when in oldest_first(entries, times):
         if since is not None:
             if when is None:
                 undated += 1

@@ -304,6 +304,18 @@ class TestLog(DeckTestCase):
         self.assertEqual(_helpers.json_out(cp)["matched"], 3)
         self.assertEqual(len(self.messages(self.log("--limit", "0"))), 3)
 
+    def test_newest_is_by_entry_time_not_position(self):
+        self.install_log(*reversed(self.ENTRIES))
+        self.assertEqual(self.messages(self.log("--limit", "2")), ["CHAT_MSG_LOOT", "done"])
+
+    def test_newest_is_by_numeric_key_when_an_entry_has_no_time(self):
+        # luatable.dumps writes keys sorted, so the out-of-order file is spelled out
+        body = ", ".join(f'[{k}] = {{["message"] = "{m}"}}' for k, m in ((10, "last"), (2, "first"), (5, "mid")))
+        base = self.install("_forever_")
+        sv = base / "WTF" / "Account" / ACCOUNT / "SavedVariables" / "Addon.lua"
+        sv.write_text(f'AddonDB = {{["global"] = {{["logger"] = {{{body}}}}}}}\n', encoding="utf-8")
+        self.assertEqual(self.messages(self.log("--limit", "2")), ["mid", "last"])
+
     def test_path_comes_from_the_env_file(self):
         self.install_log()
         (self.repo / ".env").write_text("DECK_LOG_PATH=global.logger\n", encoding="utf-8")
