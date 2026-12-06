@@ -83,3 +83,82 @@ A bug introduced and fixed within the same unreleased branch never shipped to a 
 so there is nothing to announce. Typing it `fix:` would manufacture a release note for a
 bug that never existed in a release. Fold the correction into the commit that introduced
 the bug (squash), or type the standalone correction `chore:` if squashing isn't practical.
+
+## Locale checks
+
+The pre-push hook (wow-addon-trunk-configs) only warns on a leftover `next`. The PR CI check
+(wow-build-tools reusable pr-checks) fails it, plus a new key outside the top region and a
+changed value that has translations. The job runs only in repos whose pr-checks call sets
+`locale-changes-ref` (wow-addon-trunk-configs v0.3.0 or newer); without it nothing blocks a
+merge with `next` left in.
+
+## §worktree-sweep
+
+`worktrees.py sweep [--apply] [--idle-days N] [--json]` runs anywhere inside a repo and works
+from the main checkout. The base is `origin/main`.
+
+Without `--apply` the only writes are the fetch's: `.git/FETCH_HEAD`, the remote-tracking refs
+under `refs/remotes/origin` (updated and pruned) with their reflogs, and fetched objects. The
+working trees, indexes, config, tags, local branches and worktrees stay as they were.
+
+Rows: every linked worktree, then every local branch no worktree holds; a branch that a
+half-done rebase (`--update-refs` included) or bisect will return to is held. Protected branches
+(`main`, `master`, and origin's default branch as `git ls-remote` or the local `origin/HEAD`
+names it) get no branch row and are never deleted. Actions are `removable`, `keep` and `report`
+(kept; a person decides).
+
+### Rules, first match wins
+
+| Case | Action | Reason |
+|---|---|---|
+| fetch failed, no `origin/main`, or origin's default branch unreadable | keep | `fetch-failed`, `no-base: …`, `no-default: …` |
+| locked worktree (a running session's) | keep | `locked` |
+| worktree directory gone | report | `prunable: run git worktree prune` |
+| the sweep's cwd is inside it | keep | `current` |
+| a process has its cwd inside it, or `/proc` is unreadable | keep | `in-use` |
+| another worktree is nested in it | report | `unclassified: contains another worktree` |
+| `git status` non-empty or failing, or a rebase, merge, cherry-pick, revert or bisect half done | report | `dirty` |
+| the worktree holds a protected branch (the tree stays too) | report | `protected-branch` |
+| commits not on the upstream; with no upstream, commits beyond base that no PR head contains | report | `unpushed` |
+| an open PR has this branch as head | keep | `open-pr` |
+| HEAD commit or worktree directory touched within `--idle-days` (default 3) | keep | `recent` |
+| HEAD is on the first-parent history of base | removable | `no-commits` |
+| HEAD is otherwise an ancestor of base | removable | `merged` |
+| newest PR merged, its head is HEAD, and it merged into origin's default branch or an `origin` ref still holds HEAD | removable | `pr-merged` |
+| newest PR merged elsewhere, its head is HEAD, and no `origin` ref holds it | report | `pr-merged-elsewhere: …` |
+| newest PR closed unmerged, and its head is HEAD | report | `pr-closed` |
+| anything else | report | `unclassified` |
+| `gh` or git could not answer | keep | `gh-failed`, `unreadable` |
+
+- Merged status for a squash merge comes from the PR state; ancestry cannot show it.
+- An untracked `.claude/.last-checks.json` on its own is not dirt; `--apply` deletes it so
+  that `git worktree remove` accepts the tree.
+- No upstream means none configured, one that is gone, a local one, or `origin/main` itself.
+- A detached HEAD has no PR to look up: removable only when base contains it, `unpushed` when
+  no `origin` ref contains it, else `unclassified` (a review worktree at a PR head).
+- A process whose cwd cannot be read (another user's) is not counted.
+
+### `--apply`
+
+1. Writes `<main>/.claude/worktrees/.state/sweep-recovery-<UTC time>.json`: per removal
+   `path`, `branch`, `sha`, `pr` (the PR number, or null) and the `restore` commands. If the
+   write fails, nothing is removed.
+2. Rechecks each tree just before removing it (clean, no process inside, HEAD unmoved), then
+   `git worktree remove`, never with `--force`.
+3. Deletes the branch with `git branch -d`; when `-d` refuses and `origin/main` contains the
+   tip, it sets the branch's upstream to `origin/main` and retries `-d`. A `pr-merged` branch
+   gets `git branch -D`, only while its tip equals the merged PR head.
+
+A step that fails turns the row into `report` (`remove-failed: …`, `branch-delete-failed: …`).
+Removed rows carry `"removed": true`. A worktree row with both `"removed": true` and
+`branch-delete-failed` means the tree is gone and only its branch remains. No remote branch is
+ever deleted.
+
+Limits:
+
+- `git worktree remove` deletes ignored files (`.env`, build output) with the tree; the
+  recovery file cannot bring them back.
+- `git status` does not show edits to files marked `skip-worktree` or `assume-unchanged`, so
+  such a tree reads clean and `--apply` deletes the edits with it.
+- A restore needs the commit to still exist. After `git gc` drops a squash-merged one, fetch it
+  first with `git fetch origin pull/<pr>/head`, using that removal's `pr`.

@@ -22,6 +22,8 @@ import re
 
 _NAME_RE = re.compile(r"[a-z0-9]+(?:[-:][a-z0-9]+)*")
 _KEY_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
+# `str.splitlines` breaks on these, and json.dumps leaves them raw without ensure_ascii.
+_LINE_BREAKS = {ord(c): f"\\u{ord(c):04x}" for c in "\x85\u2028\u2029"}
 _FIELDS = r"(?P<fields>(?:[ \t]+[A-Za-z][A-Za-z0-9_-]*=\S+?)*)[ \t]*-->"
 
 
@@ -70,7 +72,7 @@ def first_line_is(body: str, name: str) -> bool:
 
 def render_json(name: str, obj: object) -> str:
     """Render *obj* as a JSON block marker; raise ValueError if it holds ``-->``."""
-    payload = json.dumps(obj, indent=2, ensure_ascii=False)
+    payload = json.dumps(obj, indent=2, ensure_ascii=False).translate(_LINE_BREAKS)
     if "-->" in payload:
         raise ValueError(f"payload for wow-dev:{name} contains '-->'")
     return f"<!-- wow-dev:{_checked_name(name)}\n{payload}\n-->"

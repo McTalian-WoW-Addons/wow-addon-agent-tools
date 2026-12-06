@@ -224,6 +224,13 @@ def mark_ready(n: int, repo: str | None = None) -> None:
     _call(["gh", "pr", "ready", str(n), *_repo_flag(repo)])
 
 
+def prs_for_head(branch: str, repo: str | None = None) -> list[dict]:
+    """Every PR, in any state, whose head branch is named *branch*."""
+    argv = ["gh", "pr", "list", "--head", branch, "--state", "all", "--limit", "100"]
+    argv += ["--json", "number,state,headRefOid,baseRefName,mergedAt", *_repo_flag(repo)]
+    return _json(argv)
+
+
 def _review_comment(raw: dict) -> dict:
     line = raw.get("line")
     return {

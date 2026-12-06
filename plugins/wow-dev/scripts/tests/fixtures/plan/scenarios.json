@@ -1,0 +1,18 @@
+{
+  "flavors": [
+    {"name": "classic_era", "required": true, "why": "no C_Texture.GetAtlasInfo | atlas fallback changed"},
+    {"name": "retail", "required": false, "why": "same path as before"}
+  ],
+  "scenarios": [
+    {"id": "S1", "title": "Upgrade arrow on item rows", "kind": "scripted", "flavors": ["classic_era", "retail"],
+     "tags": ["items"], "cases": ["Items: upgrade arrow shown", "Items: no arrow on <gray> | junk"],
+     "source": "diff"},
+    {"id": "S2", "title": "Quest item border", "kind": "proposed", "flavors": ["classic_era"],
+     "suggestedStep": {"name": "quest border", "tags": ["highlights"], "assertions": ["Quest: border shown"],
+                       "flavors": ["classic_era"]},
+     "source": "flavor-compat:F2"},
+    {"id": "S3", "title": "Arrow looks aligned", "kind": "eyeball", "flavors": ["classic_era", "retail"],
+     "tags": ["icons", "items"], "steps": ["Loot an upgrade", "Look at the arrow"],
+     "reason": "appearance", "source": "diff"}
+  ]
+}
