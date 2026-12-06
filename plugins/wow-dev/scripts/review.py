@@ -1,20 +1,25 @@
 # /// script
 # requires-python = ">=3.12"
 # ///
-"""PR review facts (intake, prior, head, ranges, hunks, env, select) and report posting.
+"""PR review facts (intake, prior, head, ranges, hunks, env, select), report posting
+and the review verdict.
 
 ``start``, ``finish`` and ``abort`` write to the PR: a placeholder comment, the
 report that replaces it, and the ``wow-dev:reviewing`` label. They edit or delete
-only comments authored by the authenticated user. Everything else is read-only,
-and nothing changes the checkout.
+only comments authored by the authenticated user. ``act`` sets the verdict's
+labels and commit statuses, and ``ready-check --apply`` marks a draft ready; nothing
+here approves, requests changes or merges. Everything else (``verdict`` and plain
+``ready-check`` included) is read-only, and nothing changes the checkout.
 Exit codes: 0 ok, 1 fail (``head``: the PR head moved; ``finish``: not exactly one
-live report), 2 usage (``finish``: unreadable or invalid report body).
+live report; ``act``: no own report at the sha; ``ready-check --apply``: not marked),
+2 usage (unreadable or invalid input file).
 """
 
 import argparse
 import contextlib
 import fnmatch
 import glob
+import json
 import os
 import re
 import shutil
@@ -56,6 +61,20 @@ _VERDICTS = {
     "Clean — needs in-game check": "clean-needs-ingame",
 }
 _VERDICT_TEXT = {code: text for text, code in _VERDICTS.items()}
+REVIEW_CONTEXT = "wow-dev/review"
+IN_GAME_CONTEXT = "wow-dev/in-game"
+VERDICT_LABELS = {
+    "review:changes": ("d93f0b", "wow-dev review found changes to make"),
+    "review:clean": ("0e8a16", "wow-dev review found nothing to change"),
+    "verify:needed": ("fbca04", "An in-game check is needed"),
+    "verify:passed": ("0e8a16", "The in-game check passed"),
+    "verify:failed": ("b60205", "The in-game check failed"),
+}
+_STATUS_STATES = {REVIEW_CONTEXT: ("success", "failure"), IN_GAME_CONTEXT: ("pending", "success")}
+_NO_INGAME = "no in-game check needed"
+# GitHub rejects a longer status description.
+_STATUS_CAP = 140
+_OK_CONCLUSIONS = ("success", "neutral", "skipped")
 
 
 def _git(root: Path, *args: str) -> str:
@@ -376,6 +395,210 @@ def read_report(path: Path) -> str:
 
 
 # --------------------------------------------------------------------------
+# verdict, act, ready-check
+# --------------------------------------------------------------------------
+
+
+def _read_json(path: Path, flag: str) -> object:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        C.die(f"cannot read {flag} {path}: {exc}", C.USAGE)
+
+
+def read_findings(path: Path) -> list[dict]:
+    """The standing findings: a bare array, or the ``findings`` of a fan-out result."""
+    data = _read_json(path, "--findings")
+    rows = data.get("findings") if isinstance(data, dict) else data
+    if not isinstance(rows, list) or not all(
+        isinstance(r, dict) and r.get("severity") in ("must", "should", "info") for r in rows
+    ):
+        C.die("--findings needs a list of objects with severity must, should or info", C.USAGE)
+    return rows
+
+
+def read_plan(path: Path) -> dict:
+    # verify.py imports this module.
+    import verify
+
+    plan = _read_json(path, "--plan")
+    errors = verify.check_plan(plan)
+    if errors:
+        C.die(f"--plan is not a valid verification plan: {'; '.join(errors)}", C.USAGE)
+    return plan
+
+
+def _clip(text: str) -> str:
+    return text if len(text) <= _STATUS_CAP else text[: _STATUS_CAP - 1] + "…"
+
+
+def verdict(findings: list[dict], plan: dict) -> dict:
+    must = sum(f["severity"] == "must" for f in findings)
+    should = sum(f["severity"] == "should" for f in findings)
+    flavors = [f["name"] for f in plan["flavors"] if f["required"]]
+    changes = bool(must or should)
+    if changes:
+        code = "changes"
+    else:
+        code = "clean-needs-ingame" if flavors else "clean"
+    add = ["review:changes" if changes else "review:clean"]
+    remove = ["review:clean" if changes else "review:changes"]
+    # A verify:passed or verify:failed label speaks for an earlier commit.
+    remove += ["verify:passed", "verify:failed"]
+    (add if flavors else remove).append("verify:needed")
+    return {
+        "verdict": code,
+        "labels": {"add": add, "remove": remove},
+        "statuses": [
+            {
+                "context": REVIEW_CONTEXT,
+                "state": "failure" if changes else "success",
+                "description": f"{must} must, {should} should findings"
+                if changes
+                else "no must or should findings",
+            },
+            {
+                "context": IN_GAME_CONTEXT,
+                "state": "pending" if flavors else "success",
+                "description": _clip(f"in-game check needed: {', '.join(flavors)}")
+                if flavors
+                else _NO_INGAME,
+            },
+        ],
+    }
+
+
+def read_verdict(path: Path) -> dict:
+    """A ``verdict`` result; ``act`` writes nothing it could not have produced."""
+    data = _read_json(path, "--verdict")
+    try:
+        labels = [*data["labels"]["add"], *data["labels"]["remove"]]
+        rows = {s["context"]: s for s in data["statuses"]}
+        valid = (
+            set(labels) <= set(VERDICT_LABELS)
+            and len(data["statuses"]) == len(rows)
+            and set(rows) == set(_STATUS_STATES)
+            and all(rows[c]["state"] in states for c, states in _STATUS_STATES.items())
+            and all(isinstance(s["description"], str) for s in rows.values())
+        )
+    except (KeyError, TypeError):
+        valid = False
+    if not valid:
+        C.die("--verdict is not the output of `review.py verdict`", C.USAGE)
+    return data
+
+
+def _report_at(number: int, sha: str) -> dict | None:
+    """The newest own live report whose digest names *sha*."""
+    reports = _live_reports(_own_comments(number, _gh.whoami()))
+    return next((r for _, r in reversed(reports) if r["reviewedSha"] == sha), None)
+
+
+def _in_game_recorded(sha: str) -> bool:
+    """True when *sha* carries a result that a review did not write."""
+    return any(
+        s["context"] == IN_GAME_CONTEXT
+        and s["state"] != "pending"
+        and s["description"] != _NO_INGAME
+        for s in _gh.statuses(sha)
+    )
+
+
+def act(number: int, sha: str, result: dict) -> dict:
+    """Apply a verdict to *sha* and the PR. Safe to run again."""
+    report = _report_at(number, sha)
+    if report is None:
+        C.die(f"no live review report of yours for {sha} on PR #{number}", C.FAIL)
+    statuses = result["statuses"]
+    add, remove = result["labels"]["add"], result["labels"]["remove"]
+    # Reviewing a commit again must not erase its in-game result.
+    kept = _in_game_recorded(sha)
+    if kept:
+        statuses = [s for s in statuses if s["context"] != IN_GAME_CONTEXT]
+        add = [n for n in add if not n.startswith("verify:")]
+        remove = [n for n in remove if not n.startswith("verify:")]
+    for s in statuses:
+        _gh.set_status(sha, s["context"], s["state"], _clip(s["description"]), report["url"])
+    present = _gh.pr(number)["labels"]
+    added = [n for n in add if n not in present]
+    for name in added:
+        _gh.ensure_label(name, *VERDICT_LABELS[name])
+    _gh.add_labels(number, added)
+    removed = [n for n in remove if n in present]
+    for name in removed:
+        _gh.remove_label(number, name)
+    return {
+        "sha": sha,
+        "reportUrl": report["url"],
+        "labels": {"added": added, "removed": removed},
+        "statuses": [{"context": s["context"], "state": s["state"]} for s in statuses],
+        "inGameKept": kept,
+    }
+
+
+def _check_blockers(sha: str) -> list[str]:
+    """CI on *sha*. The wow-dev statuses are left out: in-game is the owner's
+    merge check, and the review has its own blocker."""
+    runs = _gh.check_runs(sha)
+    states = [
+        s["state"]
+        for s in _gh.statuses(sha)
+        if s["context"] not in (REVIEW_CONTEXT, IN_GAME_CONTEXT)
+    ]
+    red = any(
+        r["status"] == "completed" and r["conclusion"] not in _OK_CONCLUSIONS for r in runs
+    ) or any(s in ("failure", "error") for s in states)
+    # No check at all is not green: CI may not have started yet.
+    pending = (
+        not (runs or states)
+        or any(r["status"] != "completed" for r in runs)
+        or "pending" in states
+    )
+    return ["checks-red"] * red + ["checks-pending"] * pending
+
+
+def _merge_label_mismatch(labels: list[str]) -> bool:
+    """A ``release:*`` label that names no single release, or that no merge
+    button backs (``pr.py labels`` squashValid and rebaseValid both false)."""
+    releases = [n for n in labels if n.startswith("release:")]
+    backed = "squash-valid" in labels or "rebase-valid" in labels
+    return bool(releases) and (len(releases) > 1 or not backed)
+
+
+def ready_check(number: int, expect: str | None = None, apply: bool = False) -> dict:
+    data = _gh.pr(number)
+    sha = data["headSha"]
+    blockers = []
+    if not data["isDraft"]:
+        blockers.append("not-draft")
+    if expect is not None and sha != expect:
+        blockers.append("head-moved")
+    report = _report_at(number, sha)
+    if report is None:
+        blockers.append("no-report-at-head")
+    elif (
+        report["verdict"] not in ("clean", "clean-needs-ingame")
+        or "review:changes" in data["labels"]
+        or any(
+            s["context"] == REVIEW_CONTEXT and s["state"] != "success" for s in _gh.statuses(sha)
+        )
+    ):
+        blockers.append("review-not-clean")
+    blockers += _check_blockers(sha)
+    if _merge_label_mismatch(data["labels"]):
+        blockers.append("merge-label-mismatch")
+    result = {"ready": not blockers, "blockers": blockers, "headSha": sha}
+    if apply:
+        # The reads above take a while; look at the head once more before writing.
+        if not blockers and _gh.pr(number)["headSha"] != expect:
+            result.update(ready=False, blockers=["head-moved"])
+        result["marked"] = result["ready"]
+        if result["marked"]:
+            _gh.mark_ready(number)
+    return result
+
+
+# --------------------------------------------------------------------------
 # ranges, hunks
 # --------------------------------------------------------------------------
 
@@ -682,11 +905,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_sl.add_argument("--files-from", metavar="FILE|-", required=True)
     p_sl.add_argument("--incremental-from", metavar="FILE")
     sub.add_parser("env", parents=[_common_parser()])
+    p_vd = sub.add_parser("verdict", parents=[_common_parser()])
+    p_vd.add_argument("--findings", type=Path, metavar="FILE", required=True)
+    p_vd.add_argument("--plan", type=Path, metavar="FILE", required=True)
+    p_ac = sub.add_parser("act", parents=[_common_parser()])
+    p_ac.add_argument("--pr", type=int, required=True)
+    p_ac.add_argument("--sha", type=_sha, required=True)
+    p_ac.add_argument("--verdict", type=Path, metavar="FILE", required=True)
+    p_rc = sub.add_parser("ready-check", parents=[_common_parser()])
+    p_rc.add_argument("--pr", type=int, required=True)
+    p_rc.add_argument("--apply", action="store_true")
+    p_rc.add_argument("--expect", type=_sha)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command == "ready-check" and args.apply and args.expect is None:
+        parser.error("--apply needs --expect <sha>")
     root = C.repo_root(getattr(args, "root", None))
     code = C.OK
     if args.command == "select":
@@ -696,6 +933,10 @@ def main(argv: list[str] | None = None) -> int:
         incremental = None if since is None else _read_paths(since)
     # Read before chdir: FILE is relative to the caller's directory.
     report = read_report(args.body) if args.command == "finish" else ""
+    if args.command == "verdict":
+        inputs = read_findings(args.findings), read_plan(args.plan)
+    elif args.command == "act":
+        applied = read_verdict(args.verdict)
     try:
         with contextlib.chdir(root):
             if args.command == "intake":
@@ -712,6 +953,13 @@ def main(argv: list[str] | None = None) -> int:
                 code = C.OK if result["verify"]["exactlyOne"] else C.FAIL
             elif args.command == "abort":
                 result = abort(args.pr)
+            elif args.command == "verdict":
+                result = verdict(*inputs)
+            elif args.command == "act":
+                result = act(args.pr, args.sha, applied)
+            elif args.command == "ready-check":
+                result = ready_check(args.pr, args.expect, args.apply)
+                code = C.FAIL if args.apply and not result["marked"] else C.OK
             elif args.command == "ranges":
                 result = ranges(root, args.base, args.since)
             elif args.command == "hunks":

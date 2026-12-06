@@ -16,6 +16,7 @@ from unittest import mock
 from _helpers import json_out, make_temp_repo, run_script
 import _gh
 import review
+import verify
 
 SHA_A = "a" * 40
 SHA_B = "b" * 40
@@ -883,6 +884,355 @@ class AbortTests(PostingTestCase):
         _, result, _ = self.main("abort", "--pr", "7")
         self.assertEqual(result, {"deleted": [], "labelRemoved": False})
         self.assertEqual(fake.writes, [])
+
+
+class VerdictGitHub(FakeGitHub):
+    """Adds commit statuses, check runs, draft state and a movable head."""
+
+    def __init__(self, *comments: dict):
+        super().__init__(*comments)
+        self.draft = True
+        # One entry per `gh pr view`; the last repeats.
+        self.heads = [SHA_A]
+        self.status_rows: dict[str, dict] = {}
+        self.check_rows = [{"name": "test", "status": "completed", "conclusion": "success"}]
+        self.targets: set[str] = set()
+        self.ready: list[list[str]] = []
+        self.labels_made: dict[str, str] = {}
+        self.label_edits = 0
+
+    def status(self, context: str, state: str, description: str = ""):
+        self.status_rows[context] = {
+            "context": context,
+            "state": state,
+            "description": description,
+        }
+
+    def __call__(self, argv: list[str], cwd: Path) -> subprocess.CompletedProcess:
+        out = ""
+        path = argv[3] if len(argv) > 3 else ""
+        if argv[:3] == ["gh", "api", "--paginate"] and path.endswith(f"{SHA_A}/status"):
+            out = json.dumps({"statuses": list(self.status_rows.values())})
+        elif argv[:3] == ["gh", "api", "--paginate"] and path.endswith(f"{SHA_A}/check-runs"):
+            out = json.dumps({"check_runs": self.check_rows})
+        elif argv[:4] == ["gh", "api", "-X", "POST"] and f"/statuses/{SHA_A}" in argv[4]:
+            fields = dict(a.split("=", 1) for a in argv[6::2])
+            self.targets.add(fields.pop("target_url"))
+            self.status(**fields)
+        elif argv[:3] == ["gh", "pr", "ready"]:
+            self.ready.append(argv)
+        elif argv[:3] == ["gh", "pr", "edit"]:
+            self.label_edits += 1
+            names = set(argv[5].split(","))
+            if argv[4] == "--add-label":
+                self.pr_labels = sorted({*self.pr_labels, *names})
+            else:
+                self.pr_labels = sorted(set(self.pr_labels) - names)
+        elif argv[:3] == ["gh", "pr", "view"]:
+            head = self.heads.pop(0) if len(self.heads) > 1 else self.heads[0]
+            out = json.dumps(
+                {
+                    "number": 7,
+                    "title": "t",
+                    "isDraft": self.draft,
+                    "headRefOid": head,
+                    "headRefName": "f",
+                    "baseRefName": "main",
+                    "url": "u",
+                    "labels": [{"name": n} for n in self.pr_labels],
+                }
+            )
+        else:
+            if argv[:3] == ["gh", "label", "create"]:
+                self.labels_made[argv[3]] = argv[5]
+            return super().__call__(argv, cwd)
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+
+def plan(*required: str) -> dict:
+    scenarios = [
+        {
+            "id": "S1",
+            "title": "t",
+            "kind": "eyeball",
+            "flavors": list(required),
+            "question": "does it look right?",
+            "reason": "visual",
+            "steps": ["open the window"],
+        }
+    ]
+    proposal = {
+        "scenarios": scenarios if required else [],
+        "flavors": [{"name": n, "required": True} for n in required],
+    }
+    return verify.build_plan({"verify": None}, "o/r", 7, SHA_A, proposal)
+
+
+def finding(severity: str) -> dict:
+    return {"file": "a.lua", "line": 1, "severity": severity}
+
+
+class VerdictTestCase(PostingTestCase):
+    def github(self, *comments: dict) -> VerdictGitHub:
+        super().github()
+        fake = VerdictGitHub(*comments)
+        patcher = mock.patch.object(_gh, "RUNNER", fake)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return fake
+
+    def write(self, name: str, obj: object) -> str:
+        path = self.tmp / name
+        path.write_text(json.dumps(obj), encoding="utf-8")
+        return str(path)
+
+    def verdict(self, findings: object, plan_: object, expect: int = 0) -> dict | None:
+        code, result, err = self.main(
+            "verdict",
+            "--findings", self.write("f.json", findings),
+            "--plan", self.write("p.json", plan_),
+        )  # fmt: skip
+        self.assertEqual(code, expect, err)
+        return result
+
+
+class VerdictTests(VerdictTestCase):
+    def setUp(self):
+        self.fake = self.github()
+
+    def states(self, result: dict) -> dict:
+        return {s["context"]: (s["state"], s["description"]) for s in result["statuses"]}
+
+    def test_must_means_changes(self):
+        result = self.verdict({"findings": [finding("must")]}, plan())
+        self.assertEqual(result["verdict"], "changes")
+        self.assertEqual(result["labels"]["add"], ["review:changes"])
+        self.assertIn("review:clean", result["labels"]["remove"])
+        self.assertEqual(
+            self.states(result)["wow-dev/review"], ("failure", "1 must, 0 should findings")
+        )
+
+    def test_should_means_changes_and_keeps_verify_needed(self):
+        result = self.verdict([finding("should")], plan("retail"))
+        self.assertEqual(result["verdict"], "changes")
+        self.assertEqual(result["labels"]["add"], ["review:changes", "verify:needed"])
+
+    def test_info_only_is_clean(self):
+        result = self.verdict([finding("info")], plan())
+        self.assertEqual(result["verdict"], "clean")
+        self.assertEqual(
+            result["labels"],
+            {
+                "add": ["review:clean"],
+                "remove": ["review:changes", "verify:passed", "verify:failed", "verify:needed"],
+            },
+        )
+        self.assertEqual(
+            self.states(result),
+            {
+                "wow-dev/review": ("success", "no must or should findings"),
+                "wow-dev/in-game": ("success", "no in-game check needed"),
+            },
+        )
+
+    def test_required_flavor_needs_in_game(self):
+        result = self.verdict([], plan("retail", "classic_era"))
+        self.assertEqual(result["verdict"], "clean-needs-ingame")
+        self.assertEqual(result["labels"]["add"], ["review:clean", "verify:needed"])
+        self.assertEqual(
+            self.states(result)["wow-dev/in-game"],
+            ("pending", "in-game check needed: retail, classic_era"),
+        )
+
+    def test_unreadable_input_is_a_usage_error(self):
+        for findings, plan_ in (
+            ({}, plan()),
+            ([{"severity": "blocker"}], plan()),
+            ([], {"flavors": []}),
+        ):
+            with self.subTest(findings=findings, plan=plan_):
+                self.verdict(findings, plan_, expect=2)
+
+    def test_runs_as_a_script(self):
+        root = make_temp_repo({"a": "a\n"})
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        cp = run_script(
+            "review.py", "verdict", "--json",
+            "--findings", self.write("f.json", []),
+            "--plan", self.write("p.json", plan()),
+            cwd=root,
+        )  # fmt: skip
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertEqual(json_out(cp)["verdict"], "clean")
+
+
+class ActTests(VerdictTestCase):
+    def act(self, result: dict, expect: int = 0) -> dict | None:
+        code, out, err = self.main(
+            "act", "--pr", "7", "--sha", SHA_A, "--verdict", self.write("v.json", result)
+        )
+        self.assertEqual(code, expect, err)
+        return out
+
+    def test_applies_statuses_and_labels_and_can_run_again(self):
+        fake = self.github(comment(1, "me", report(SHA_A)))
+        fake.pr_labels = ["review:changes", "verify:passed", "x"]
+        out = self.act(review.verdict([], plan("retail")))
+        self.assertEqual(fake.pr_labels, ["review:clean", "verify:needed", "x"])
+        self.assertEqual(fake.labels_made, {"review:clean": "0e8a16", "verify:needed": "fbca04"})
+        self.assertEqual(fake.targets, {"u1"})
+        self.assertEqual(
+            {c: s["state"] for c, s in fake.status_rows.items()},
+            {"wow-dev/review": "success", "wow-dev/in-game": "pending"},
+        )
+        self.assertFalse(out["inGameKept"])
+        edits = fake.label_edits
+        again = self.act(review.verdict([], plan("retail")))
+        self.assertEqual(again["labels"], {"added": [], "removed": []})
+        self.assertEqual(fake.label_edits, edits)
+
+    def test_a_recorded_in_game_result_is_kept(self):
+        for state in ("success", "failure"):
+            with self.subTest(state=state):
+                fake = self.github(comment(1, "me", report(SHA_A)))
+                fake.status("wow-dev/in-game", state, "retail checked")
+                fake.pr_labels = ["verify:passed"]
+                out = self.act(review.verdict([], plan("retail")))
+                self.assertTrue(out["inGameKept"])
+                self.assertEqual(fake.status_rows["wow-dev/in-game"]["state"], state)
+                self.assertEqual(fake.pr_labels, ["review:clean", "verify:passed"])
+
+    def test_an_earlier_reviews_no_check_status_is_replaced(self):
+        fake = self.github(comment(1, "me", report(SHA_A)))
+        fake.status("wow-dev/in-game", "success", "no in-game check needed")
+        self.act(review.verdict([], plan("retail")))
+        self.assertEqual(fake.status_rows["wow-dev/in-game"]["state"], "pending")
+
+    def test_needs_an_own_report_at_the_sha(self):
+        for comments in ([], [comment(1, "me", report(SHA_B))], [comment(1, "other", report(SHA_A))]):
+            fake = self.github(*comments)
+            self.act(review.verdict([], plan()), expect=1)
+            self.assertEqual((fake.status_rows, fake.pr_labels), ({}, []))
+
+    def test_refuses_a_file_verdict_did_not_write(self):
+        fake = self.github(comment(1, "me", report(SHA_A)))
+        good = review.verdict([], plan())
+        for bad in (
+            {},
+            [],
+            good | {"labels": {"add": ["release:major"], "remove": []}},
+            good | {"statuses": good["statuses"][:1]},
+            good | {"statuses": [good["statuses"][0] | {"context": "test"}, good["statuses"][1]]},
+        ):
+            self.act(bad, expect=2)
+        self.assertEqual((fake.status_rows, fake.pr_labels), ({}, []))
+
+
+class ReadyCheckTests(VerdictTestCase):
+    def ready(self, fake: VerdictGitHub, *args: str, expect: int = 0) -> dict:
+        code, out, err = self.main("ready-check", "--pr", "7", *args)
+        self.assertEqual(code, expect, err)
+        return out
+
+    def clean(self, verdict: str = "Clean") -> VerdictGitHub:
+        return self.github(comment(1, "me", report(SHA_A, verdict)))
+
+    def assert_blocked(self, fake: VerdictGitHub, *blockers: str):
+        result = self.ready(fake)
+        self.assertEqual((result["ready"], result["blockers"]), (False, list(blockers)))
+
+    def test_ready_without_apply_writes_nothing(self):
+        fake = self.clean("Clean — needs in-game check")
+        fake.status("wow-dev/in-game", "pending")
+        self.assertEqual(self.ready(fake), {"ready": True, "blockers": [], "headSha": SHA_A})
+        self.assertEqual((fake.ready, fake.writes), ([], []))
+
+    def test_not_draft(self):
+        fake = self.clean()
+        fake.draft = False
+        self.assert_blocked(fake, "not-draft")
+
+    def test_head_moved(self):
+        result = self.ready(self.clean(), "--expect", SHA_B)
+        self.assertEqual(result["blockers"], ["head-moved"])
+
+    def test_no_report_at_head(self):
+        for comments in ([], [comment(1, "me", report(SHA_B))], [comment(1, "other", report(SHA_A))]):
+            self.assert_blocked(self.github(*comments), "no-report-at-head")
+
+    def test_review_not_clean(self):
+        self.assert_blocked(self.clean("Changes needed"), "review-not-clean")
+        fake = self.clean()
+        fake.status("wow-dev/review", "failure")
+        self.assert_blocked(fake, "review-not-clean")
+        fake = self.clean()
+        fake.pr_labels = ["review:changes"]
+        self.assert_blocked(fake, "review-not-clean")
+
+    def test_checks_red(self):
+        fake = self.clean()
+        fake.check_rows = [{"name": "t", "status": "completed", "conclusion": "failure"}]
+        self.assert_blocked(fake, "checks-red")
+        fake = self.clean()
+        fake.status("ci/other", "error")
+        self.assert_blocked(fake, "checks-red")
+
+    def test_checks_pending(self):
+        fake = self.clean()
+        fake.check_rows = [{"name": "t", "status": "in_progress", "conclusion": None}]
+        self.assert_blocked(fake, "checks-pending")
+        fake = self.clean()
+        fake.status("ci/other", "pending")
+        self.assert_blocked(fake, "checks-pending")
+
+    def test_no_checks_yet_is_pending(self):
+        fake = self.clean()
+        fake.check_rows = []
+        fake.status("wow-dev/review", "success")
+        self.assert_blocked(fake, "checks-pending")
+
+    def test_merge_label_mismatch(self):
+        for labels in (["release:minor"], ["release:minor", "release:patch", "squash-valid"]):
+            fake = self.clean()
+            fake.pr_labels = labels
+            self.assert_blocked(fake, "merge-label-mismatch")
+        for labels in (["release:minor", "squash-valid"], ["release:none", "rebase-valid"]):
+            fake = self.clean()
+            fake.pr_labels = labels
+            self.assertTrue(self.ready(fake)["ready"], labels)
+
+    def test_apply_marks_ready_through_gh_pr_ready(self):
+        fake = self.clean()
+        result = self.ready(fake, "--apply", "--expect", SHA_A)
+        self.assertTrue(result["marked"])
+        self.assertEqual(fake.ready, [["gh", "pr", "ready", "7"]])
+
+    def test_apply_refuses_a_moved_head(self):
+        fake = self.clean()
+        result = self.ready(fake, "--apply", "--expect", SHA_B, expect=1)
+        self.assertEqual((result["marked"], result["blockers"]), (False, ["head-moved"]))
+        self.assertEqual(fake.ready, [])
+
+    def test_apply_refuses_a_head_that_moves_during_the_check(self):
+        fake = self.clean()
+        fake.heads = [SHA_A, SHA_B]
+        result = self.ready(fake, "--apply", "--expect", SHA_A, expect=1)
+        self.assertEqual(
+            (result["ready"], result["marked"], result["blockers"]),
+            (False, False, ["head-moved"]),
+        )
+        self.assertEqual(fake.ready, [])
+
+    def test_apply_refuses_any_blocker(self):
+        fake = self.clean("Changes needed")
+        self.assertFalse(self.ready(fake, "--apply", "--expect", SHA_A, expect=1)["marked"])
+        self.assertEqual(fake.ready, [])
+
+    def test_apply_needs_expect(self):
+        fake = self.clean()
+        code, _, err = self.main("ready-check", "--pr", "7", "--apply")
+        self.assertEqual(code, 2, err)
+        self.assertEqual(fake.ready, [])
 
 
 if __name__ == "__main__":
