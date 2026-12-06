@@ -90,17 +90,60 @@ class BuildTests(PlanTestCase):
         source["flavors"][1]["words"] = "money"
         self.assertEqual(self.build(source)["flavors"][1]["words"], "money")
 
-    def test_without_a_full_word_an_untagged_scripted_scenario_keeps_the_tags(self):
+    def test_without_a_full_word_an_untagged_scripted_scenario_defaults_to_all(self):
         source = proposal()
         source["scenarios"][0]["tags"] = []
         profile = copy.deepcopy(self.profile)
         profile["verify"]["full"] = None
-        self.assertEqual(self.build(source, profile)["flavors"][1]["words"], "icons items")
+        self.assertEqual(self.build(source, profile)["flavors"][1]["words"], "all")
 
     def test_untagged_unscripted_scenarios_do_not_ask_for_full(self):
         source = proposal()
         source["scenarios"] = [source["scenarios"][1]]
         self.assertEqual(self.build(source)["flavors"][0]["words"], "")
+
+    def retail_words(self, scenarios: list, words: object = None, full: str | None = "all") -> str:
+        flavor = {"name": "retail", "required": True}
+        if words is not None:
+            flavor["words"] = words
+        profile = copy.deepcopy(self.profile)
+        profile["verify"]["full"] = full
+        plan = self.build({"scenarios": scenarios, "flavors": [flavor]}, profile)
+        self.assertEqual(self.errors(plan), [])
+        return plan["flavors"][0]["words"]
+
+    def test_null_empty_and_given_words(self):
+        untagged = [self.scripted("S1", [])]
+        tagged = [self.scripted("S1", ["items"])]
+        for name, scenarios, expected in (("untagged", untagged, "all"), ("tagged", tagged, "items")):
+            for words in (None, "", "  "):
+                with self.subTest(case=name, words=words):
+                    self.assertEqual(self.retail_words(scenarios, words), expected)
+        self.assertEqual(self.retail_words(untagged, "all"), "all")
+        self.assertEqual(self.retail_words(tagged, "items icons"), "items icons")
+
+    def test_core_only_scenarios_default_to_core(self):
+        scenarios = [self.scripted("S1", ["core"]), self.scripted("S2", ["core"])]
+        for words in (None, ""):
+            with self.subTest(words=words):
+                self.assertEqual(self.retail_words(scenarios, words), "core")
+
+    def test_mixed_tagged_and_untagged_scenarios_default_to_the_full_word(self):
+        scenarios = [self.scripted("S1", ["items"]), self.scripted("S2", [])]
+        self.assertEqual(self.retail_words(scenarios, ""), "all")
+        self.assertEqual(self.retail_words(scenarios, None, full="everything"), "everything")
+
+    def test_no_full_word_in_the_profile_falls_back_to_all(self):
+        self.assertEqual(self.retail_words([self.scripted("S1", [])], "", full=None), "all")
+        self.assertEqual(self.retail_words([self.scripted("S1", ["items"])], "", full=None), "items")
+
+    def test_a_given_word_that_cannot_run_the_scenario_fails_the_plan(self):
+        source = {"scenarios": [self.scripted("S1", [])], "flavors": [{"name": "retail", "required": True, "words": "items"}]}
+        self.assertTrue(any("S1" in e for e in self.errors(self.build(source))))
+
+    def scripted(self, ident: str, tags: list) -> dict:
+        return {"id": ident, "title": ident, "kind": "scripted", "flavors": ["retail"], "tags": tags,
+                "cases": [f"Area: {ident}"]}  # fmt: skip
 
     def test_a_bare_array_lists_its_flavors_as_optional(self):
         plan = self.build(proposal()["scenarios"])
@@ -223,6 +266,43 @@ class CheckTests(PlanTestCase):
     def test_required_flavor_without_scenarios(self):
         self.plan["scenarios"] = []
         self.assert_rejected(self.plan, "a plan without scenarios cannot require a flavor")
+
+    def covered(self, words: str, tags: list, required: bool = True, full: str | None = "all") -> list[str]:
+        plan = {
+            **self.plan,
+            "command": {**self.plan["command"], "full": full},
+            "flavors": [{"name": "retail", "required": required, "why": "", "words": words}],
+            "scenarios": [
+                {"id": "S1", "title": "t", "kind": "scripted", "flavors": ["retail"], "tags": tags,
+                 "suite": "Verify", "cases": ["Area: a"], "suggestedStep": None, "steps": None,
+                 "reason": None, "source": None},
+            ],
+        }  # fmt: skip
+        return self.errors(plan)
+
+    def test_words_must_select_every_scripted_scenario_of_a_required_flavor(self):
+        for words, tags in (("", []), ("items", []), ("items", ["icons"]), ("", ["items"]), ("noreload", ["items"])):
+            with self.subTest(words=words, tags=tags):
+                errors = self.covered(words, tags)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("S1", errors[0])
+                self.assertIn("retail", errors[0])
+
+    def test_words_that_select_the_scenario(self):
+        for words, tags, full in (
+            ("all", [], "all"), ("ALL noreload", [], None), ("everything", [], "everything"),
+            ("items", ["Items"], "all"), ("icons items", ["items"], "all"),
+            ("", ["core"], "all"), ("noreload", ["recent"], "all"), ("core", ["core"], None),
+        ):  # fmt: skip
+            with self.subTest(words=words, tags=tags):
+                self.assertEqual(self.covered(words, tags, full=full), [])
+
+    def test_words_are_not_checked_when_nothing_is_typed(self):
+        self.assertEqual(self.covered("", [], required=False), [])
+        self.plan["command"] = None
+        self.plan["scenarios"] = []
+        self.plan["flavors"] = [{"name": "retail", "required": False, "why": "", "words": ""}]
+        self.assertEqual(self.errors(self.plan), [])
 
     def test_multi_line_words(self):
         self.plan["flavors"][0]["words"] = "items\n/quit"

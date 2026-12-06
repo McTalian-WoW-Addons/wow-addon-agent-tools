@@ -31,6 +31,10 @@ SCENARIO_KEYS = (
 )  # fmt: skip
 NO_COMMAND_REASON = "the repo has no verify command, so the scripted cases are checked by hand"
 NO_SCENARIO_REASON = "the proposer found nothing to check in game"
+# LibGameTest NewVerify: `all` picks every step; no typed tag picks the steps tagged core or recent.
+ALL_WORD = "all"
+DEFAULT_TAGS = ("core", "recent")
+WORD_FLAGS = ("all", "list", "noreload")
 SECTION = "### In-game verification"
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
 _PR_URL_RE = re.compile(r"https://[^/]+/([^/]+/[^/]+)/pull/\d+")
@@ -86,11 +90,9 @@ def _listed(scenario: object, key: str) -> list[str]:
 
 
 def _default_words(scenarios: list, full: str | None) -> str:
-    """The union of the tags, or *full* when a scripted scenario has no tag to select it."""
-    if full and any(
-        isinstance(s, dict) and s.get("kind") == "scripted" and not _listed(s, "tags") for s in scenarios
-    ):
-        return full
+    """The union of the tags; the full word (else ``all``) when a scripted scenario has no tag."""
+    if any(isinstance(s, dict) and s.get("kind") == "scripted" and not _listed(s, "tags") for s in scenarios):
+        return full or ALL_WORD
     return " ".join(dict.fromkeys(t for s in scenarios for t in _listed(s, "tags")))
 
 
@@ -112,7 +114,7 @@ def _flavors(raw: list, scenarios: list, verify: dict | None) -> list:
         words = row.get("words")
         if verify is None:
             words = ""
-        elif words is None:
+        elif not isinstance(words, str) or not words.strip():
             words = _default_words(mine, verify["full"])
         why = row.get("why")
         if why is None:
@@ -195,6 +197,34 @@ def _check_header(plan: dict, errors: list[str]) -> None:
         errors.append("alsoRead must be a list of suite names")
 
 
+def _selects(words: str, full: str | None, tags: list[str]) -> bool:
+    """Whether NewVerify would run a scripted scenario with *tags* when *words* is typed."""
+    typed = {w for w in words.lower().split() if w not in WORD_FLAGS}
+    if {w.lower() for w in words.split()} & {ALL_WORD, (full or ALL_WORD).lower()}:
+        return True
+    wanted = typed or set(DEFAULT_TAGS)
+    return bool(wanted & {t.lower() for t in tags})
+
+
+def _check_words(plan: dict, errors: list[str]) -> None:
+    """A required flavor's words must run every scripted scenario listed for it."""
+    command = plan.get("command")
+    if not isinstance(command, dict) or not isinstance(plan.get("flavors"), list):
+        return
+    full = command.get("full") if isinstance(command.get("full"), str) else None
+    for row in plan["flavors"]:
+        if not (isinstance(row, dict) and row.get("required") is True and isinstance(row.get("words"), str)):
+            continue
+        for s in plan.get("scenarios") or []:
+            if not (isinstance(s, dict) and s.get("kind") == "scripted"):
+                continue
+            if row.get("name") in _listed(s, "flavors") and not _selects(row["words"], full, _listed(s, "tags")):
+                errors.append(
+                    f"flavors {row['name']}: words {row['words']!r} do not run scripted scenario "
+                    f"{s.get('id')} (tags {_listed(s, 'tags')}); type the full word or one of its tags"
+                )
+
+
 def _check_flavor_names(names: object, where: str, known: list[str] | None, errors: list[str]) -> None:
     if not _is_texts(names):
         errors.append(f"{where} must be a non-empty list of flavor names")
@@ -274,6 +304,7 @@ def check_plan(plan: object, known_flavors: list[str] | None = None) -> list[str
     scenarios = plan.get("scenarios")
     if not isinstance(scenarios, list):
         return [*errors, "scenarios must be a list"]
+    _check_words(plan, errors)
     seen: set[str] = set()
     for i, s in enumerate(scenarios):
         if not isinstance(s, dict) or not _is_text(s.get("id")):
