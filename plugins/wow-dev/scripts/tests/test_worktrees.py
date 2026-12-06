@@ -445,6 +445,69 @@ class HeldBranchTest(SweepCase):
         self.assertEqual(self.names(), [])
 
 
+class IgnoredFileTest(SweepCase):
+    def setUp(self):
+        super().setUp()
+        exclude = self.main / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.write_text(".env*\nbuild/\nnode_modules/\n", encoding="utf-8")
+
+    def write(self, tree: Path, name: str, text: str) -> Path:
+        path = tree / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_differing_env_is_reported_and_survives_apply(self):
+        self.write(self.main, ".env", "KEY=main")
+        path = self.tree("secret")
+        env = self.write(path, ".env", "KEY=tree")
+        result = self.sweep(apply=True)
+        self.assertEqual(self.verdict(result, "secret"), ("report", "local-only: .env"))
+        self.assertEqual(env.read_text(encoding="utf-8"), "KEY=tree")
+        self.assertIn("secret", self.branches())
+        self.assertNotIn("KEY=", json.dumps(result))
+
+    def test_env_missing_from_main_is_reported_wherever_it_is(self):
+        path = self.tree("nested")
+        self.write(path, "sub/.env.local", "x")
+        self.write(path, "build/.env", "x")
+        self.assertEqual(
+            self.verdict(self.sweep(), "nested"),
+            ("report", "local-only: build/.env, sub/.env.local"),
+        )
+
+    def test_identical_env_and_build_output_stay_removable(self):
+        self.write(self.main, ".env", "KEY=same")
+        path = self.tree("same")
+        self.write(path, ".env", "KEY=same")
+        self.write(path, "build/out.bin", "x")
+        self.write(path, "node_modules/pkg/.env", "x")
+        result = self.sweep(apply=True)
+        self.assertEqual(self.verdict(result, "same"), ("removable", "no-commits"))
+        self.assertFalse(path.exists())
+
+    def test_env_changed_after_planning_is_not_removed(self):
+        path = self.tree("late")
+        planned = W.plan(self.main, now=time.time() + 10 * DAY)
+        self.write(path, ".env", "x")
+        W.apply(planned)
+        self.assertEqual(planned["rows"][0]["reason"], "remove-failed: became local-only: .env")
+        self.assertTrue((path / ".env").exists())
+
+    def test_unlistable_ignored_files_keep(self):
+        self.tree("blind")
+        real = W._run_git
+
+        def refuse(cwd, *args):
+            if args[0] == "ls-files":
+                return subprocess.CompletedProcess(args, 128, "", "fatal: nope\n")
+            return real(cwd, *args)
+
+        with mock.patch.object(W, "_run_git", refuse):
+            self.assertEqual(self.verdict(self.sweep(), "blind"), ("keep", "unreadable"))
+
+
 class DryRunTest(SweepCase):
     def test_changes_nothing_but_remote_tracking_refs(self):
         path = self.tree("empty")
