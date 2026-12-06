@@ -131,11 +131,7 @@ chore: resolve the locale next region to <version>
 
    Then `git push`.
 
-The pre-push hook (wow-addon-trunk-configs) only warns on a leftover `next`. The PR CI check
-(wow-build-tools reusable pr-checks) fails it, plus a new key outside the top region and a
-changed value that has translations. The job runs only in repos whose pr-checks call sets
-`locale-changes-ref` (wow-addon-trunk-configs v0.3.0 or newer); without it nothing blocks a
-merge with `next` left in.
+Hooks and CI do not block a leftover `next` in every repo: REFERENCE.md §Locale checks.
 
 ## Before merging
 
@@ -147,6 +143,15 @@ uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" labels <pr-number>
 - `mismatchSuspected:true` → title and commits disagree on release type; fix before merge.
 - A draft is marked ready (`gh pr ready <pr-number>`) once review and CI are clean; the
   owner decides, so ask first.
+
+## Stale worktrees
+
+```bash
+uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/worktrees.py" sweep
+```
+
+- Dry run; read each row's reason (REFERENCE.md §worktree-sweep).
+- Add `--apply` only with the owner's OK. Allowlist the dry run only.
 
 ## Hook gates: commit, push, PR
 
