@@ -53,7 +53,7 @@ Exactly one fenced `json` block, nothing else:
 - `flavors`: every profile flavor once; scenario flavors use these names.
 - `words`: the space-joined union of the `tags` of that flavor's scripted scenarios (`core` stays when a scenario's tags hold it). `null` when one of them has no tags: `verify.py` picks the word. `""` when it has none or is not required.
 - `id`s are unique (`S1`, `S2`, …). No string contains `-->`.
-- An empty `scenarios` list is valid: every flavor `required:false`, `why` saying what the diff holds.
+- An empty `scenarios` list is valid: every flavor `required:false`, and a top-level `reason` says what the diff holds.
 
 ## Never
 - Invent a scenario the diff does not support.
