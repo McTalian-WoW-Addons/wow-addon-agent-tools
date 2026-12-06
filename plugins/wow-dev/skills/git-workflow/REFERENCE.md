@@ -97,13 +97,15 @@ merge with `next` left in.
 `worktrees.py sweep [--apply] [--idle-days N] [--json]` runs anywhere inside a repo and works
 from the main checkout. The base is `origin/main`.
 
-Without `--apply` the only change is the fetch: it updates and prunes `refs/remotes/origin`.
-Tags, local branches, worktrees, files, indexes and config stay as they were.
+Without `--apply` the only writes are the fetch's: `.git/FETCH_HEAD`, the remote-tracking refs
+under `refs/remotes/origin` (updated and pruned) with their reflogs, and fetched objects. The
+working trees, indexes, config, tags, local branches and worktrees stay as they were.
 
 Rows: every linked worktree, then every local branch no worktree holds; a branch that a
 half-done rebase (`--update-refs` included) or bisect will return to is held. Protected branches
 (`main`, `master`, and origin's default branch as `git ls-remote` or the local `origin/HEAD`
-names it) get no branch row and are never deleted. Actions are `removable`, `keep` and `report` (kept; a person decides).
+names it) get no branch row and are never deleted. Actions are `removable`, `keep` and `report`
+(kept; a person decides).
 
 ### Rules, first match wins
 
