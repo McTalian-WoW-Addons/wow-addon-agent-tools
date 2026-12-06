@@ -4,7 +4,7 @@ Run `/wow-dev:flavor-verify --pr 123`: builds 0123456 (alpha), deploys, then per
 
 | Flavor | Required | Why | Type in chat (own line) | Then | Agent reads |
 | --- | --- | --- | --- | --- | --- |
-| classic_era | yes | no C_Texture.GetAtlasInfo \| atlas fallback changed | `/addon verify items icons` | click **Reload** | Verify, Smoke Test, Integration Test |
+| classic_era | yes | no C_Texture.GetAtlasInfo \| atlas fallback changed | `/addon verify items` | click **Reload** | Verify, Smoke Test, Integration Test |
 | retail | no | same path as before | — | — | — |
 
 | ID | Scenario | Kind | Flavors | Evidence the agent checks |
@@ -36,13 +36,13 @@ Run `/wow-dev:flavor-verify --pr 123`: builds 0123456 (alpha), deploys, then per
       "name": "classic_era",
       "required": true,
       "why": "no C_Texture.GetAtlasInfo | atlas fallback changed",
-      "words": "items icons"
+      "words": "items"
     },
     {
       "name": "retail",
       "required": false,
       "why": "same path as before",
-      "words": "items icons"
+      "words": "items"
     }
   ],
   "scenarios": [

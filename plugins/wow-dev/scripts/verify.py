@@ -90,10 +90,11 @@ def _listed(scenario: object, key: str) -> list[str]:
 
 
 def _default_words(scenarios: list, full: str | None) -> str:
-    """The union of the tags; the full word (else ``all``) when a scripted scenario has no tag."""
+    """The union of the scripted tags; the full word (else ``all``) when a scripted scenario has no tag."""
     if any(isinstance(s, dict) and s.get("kind") == "scripted" and not _listed(s, "tags") for s in scenarios):
         return full or ALL_WORD
-    return " ".join(dict.fromkeys(t for s in scenarios for t in _listed(s, "tags")))
+    scripted = [s for s in scenarios if isinstance(s, dict) and s.get("kind") == "scripted"]
+    return " ".join(dict.fromkeys(t for s in scripted for t in _listed(s, "tags")))
 
 
 def _flavors(raw: list, scenarios: list, verify: dict | None) -> list:

@@ -70,9 +70,20 @@ class BuildTests(PlanTestCase):
         self.assertEqual(plan["scenarios"][1]["tags"], [])
         self.assertNotIn("reason", plan)
 
-    def test_words_default_to_the_union_of_the_flavor_tags(self):
+    def test_words_default_to_the_union_of_the_flavor_scripted_tags(self):
         words = {f["name"]: f["words"] for f in self.build()["flavors"]}
-        self.assertEqual(words, {"classic_era": "items icons", "retail": "items icons"})
+        self.assertEqual(words, {"classic_era": "items", "retail": "items"})
+
+    def test_default_words_hold_only_scripted_tags(self):
+        scenarios = [
+            {**self.scripted("S1", ["items"]), "flavors": ["retail"]},
+            {"id": "S2", "title": "Look", "kind": "eyeball", "flavors": ["retail"], "tags": ["icons"],
+             "steps": ["Look"], "reason": "appearance"},
+            {"id": "S3", "title": "Step", "kind": "proposed", "flavors": ["retail"], "tags": ["quest"],
+             "suggestedStep": {"name": "n", "assertions": ["Quest: a"]}},
+        ]  # fmt: skip
+        self.assertEqual(self.retail_words(scenarios, None), "items")
+        self.assertEqual(self.retail_words(scenarios, ""), "items")
 
     def test_given_words_are_kept(self):
         source = proposal()
@@ -86,7 +97,7 @@ class BuildTests(PlanTestCase):
              "cases": ["Money: row shown"]}
         )  # fmt: skip
         words = {f["name"]: f["words"] for f in self.build(source)["flavors"]}
-        self.assertEqual(words, {"classic_era": "items icons", "retail": "all"})
+        self.assertEqual(words, {"classic_era": "items", "retail": "all"})
         source["flavors"][1]["words"] = "money"
         self.assertEqual(self.build(source)["flavors"][1]["words"], "money")
 
