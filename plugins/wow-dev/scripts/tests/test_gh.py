@@ -59,6 +59,8 @@ def raw_pr(files: list[dict]) -> dict:
         "url": "https://example.test/pr/7",
         "labels": [{"name": "one"}],
         "files": files,
+        "mergeable": "CONFLICTING",
+        "mergeStateStatus": "DIRTY",
     }
 
 
@@ -84,14 +86,17 @@ class ReadTests(GhTestCase):
             runner.calls,
             [[
                 "gh", "pr", "view", "7", "--json",
-                "number,title,body,author,isDraft,headRefOid,headRefName,baseRefName,url,labels,files",
+                "number,title,body,author,isDraft,headRefOid,headRefName,baseRefName,url,labels,files,mergeable,mergeStateStatus",
             ]],
         )  # fmt: skip
         self.assertEqual(
             list(result),
             ["number", "title", "body", "author", "isDraft", "headSha", "headRef",
-             "baseRef", "url", "labels", "files"],
+             "baseRef", "url", "labels", "files", "mergeable", "mergeStateStatus"],
         )  # fmt: skip
+        self.assertEqual(
+            (result["mergeable"], result["mergeStateStatus"]), ("CONFLICTING", "DIRTY")
+        )
         self.assertEqual(result["author"], "alice")
         self.assertEqual(result["labels"], ["one"])
         self.assertEqual(result["files"], [{"path": "a", "status": "removed"}])
