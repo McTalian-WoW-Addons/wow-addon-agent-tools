@@ -1,0 +1,52 @@
+[
+  {
+    "id": 301,
+    "user": {
+      "login": "alice"
+    },
+    "state": "COMMENTED",
+    "body": "overall: see inline",
+    "html_url": "https://example.test/r/301",
+    "submitted_at": "2026-01-01T10:09:00Z"
+  },
+  {
+    "id": 302,
+    "user": {
+      "login": "alice"
+    },
+    "state": "COMMENTED",
+    "body": "",
+    "html_url": "https://example.test/r/302",
+    "submitted_at": "2026-01-01T10:31:00Z"
+  },
+  {
+    "id": 303,
+    "user": {
+      "login": "bob"
+    },
+    "state": "CHANGES_REQUESTED",
+    "body": "",
+    "html_url": "https://example.test/r/303",
+    "submitted_at": "2026-01-01T10:33:00Z"
+  },
+  {
+    "id": 304,
+    "user": {
+      "login": "me"
+    },
+    "state": "COMMENTED",
+    "body": "",
+    "html_url": "https://example.test/r/304",
+    "submitted_at": "2026-01-01T10:08:00Z"
+  },
+  {
+    "id": 305,
+    "user": {
+      "login": "me"
+    },
+    "state": "PENDING",
+    "body": "unsent draft",
+    "html_url": "https://example.test/r/305",
+    "submitted_at": null
+  }
+]
