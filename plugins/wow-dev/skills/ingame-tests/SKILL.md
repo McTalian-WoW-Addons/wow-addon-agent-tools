@@ -78,7 +78,11 @@ Name the option `printLine`; an option named `print` trips the repo's print lint
 
 A build exactly on a release tag counts as a release and comments out the alpha blocks. The dev build target passes the build tool's force-alpha flag (`wow-build-tools build -d … --force-alpha`).
 
-## 6. Check
+## 6. Verify command
+
+For one slash command that runs tagged steps and ends in a reload, follow `${CLAUDE_PLUGIN_ROOT}/skills/ingame-tests/VERIFY.md`: `NewVerify`, `VerifyAll.lua`, the `verify` key of `.claude/repo.json` and `docs/agent/verification.md`.
+
+## 7. Check
 
 ```bash
 make toc_check
