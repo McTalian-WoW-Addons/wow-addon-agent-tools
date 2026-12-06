@@ -52,6 +52,7 @@ AGENT_FIELD_ORDER: tuple[str, ...] = ("name", "description", "tools", "model", "
 AGENT_ROSTER_NAMES: tuple[str, ...] = (
     "wow-api-researcher",
     "impl-researcher",
+    "verify-scenario-proposer",
     "lua-feature-builder",
     "spec-author",
     "ingame-test-author",
