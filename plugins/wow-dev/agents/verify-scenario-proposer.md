@@ -29,7 +29,7 @@ effort: medium
 `cases` are exact full strings from the steps file; the grader compares by equality. A name assembled at run time counts only when every part is fixed. No such case: not `scripted`.
 
 6. Narrow each scenario's `flavors` by the guards on the changed code; read the guard's definition before trusting its name.
-7. Mark a flavor `required` where a flavor-compat finding names a gap or a flavor-gated branch changed. With scenarios and none required that way, require one they cover, installed if named.
+7. Mark a flavor `required` where a flavor-compat finding names a gap or a flavor-gated branch changed. With scenarios and none required that way, require one they cover: an installed one if named, else the first in profile order.
 
 ## Always `eyeball`, and `reason` says which
 This list wins over every kind, `manual` included.
@@ -51,7 +51,7 @@ Exactly one fenced `json` block, nothing else:
 - `steps`: array of strings, one action each, in order.
 - `source`: `diff`, `flavor-compat:<finding id, else F<n> in given order>`, or `pitfall:<id in PITFALLS.md>`.
 - `flavors`: every profile flavor once; scenario flavors use these names.
-- `words`: the space-joined union of the `tags` of that flavor's scripted scenarios, `core` included: typed words run only the steps they tag. `""` (runs `core` and `recent`) when empty or not required. Use `verify.full`, if not `null`, when the change reaches most steps or a cited step has no tags.
+- `words`: the space-joined union of the `tags` of that flavor's scripted scenarios (`core` stays when a scenario's tags hold it). `null` when one of them has no tags: `verify.py` picks the word. `""` when it has none or is not required.
 - `id`s are unique (`S1`, `S2`, …). No string contains `-->`.
 - An empty `scenarios` list is valid: every flavor `required:false`, `why` saying what the diff holds.
 
