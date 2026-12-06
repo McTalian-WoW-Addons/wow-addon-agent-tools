@@ -1,0 +1,10 @@
+{
+  "id": 110,
+  "user": {
+    "login": "me"
+  },
+  "body": "<!-- wow-dev:address-comments -->\ndone",
+  "html_url": "https://example.test/c/110",
+  "created_at": "2026-01-01T10:20:00Z",
+  "updated_at": "2026-01-01T10:20:00Z"
+}

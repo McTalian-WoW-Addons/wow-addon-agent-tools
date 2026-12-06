@@ -1,0 +1,93 @@
+[
+  {
+    "id": 201,
+    "user": {
+      "login": "alice"
+    },
+    "body": "this is wrong",
+    "html_url": "https://example.test/c/201",
+    "created_at": "2026-01-01T10:04:00Z",
+    "updated_at": "2026-01-01T10:04:00Z",
+    "path": "Addon/Core.lua",
+    "line": 3,
+    "original_line": 7,
+    "subject_type": "line",
+    "pull_request_review_id": 301
+  },
+  {
+    "id": 202,
+    "user": {
+      "login": "alice"
+    },
+    "body": "already settled",
+    "html_url": "https://example.test/c/202",
+    "created_at": "2026-01-01T10:07:00Z",
+    "updated_at": "2026-01-01T10:07:00Z",
+    "path": "Addon/Core.lua",
+    "line": 3,
+    "original_line": 7,
+    "subject_type": "line",
+    "pull_request_review_id": 301
+  },
+  {
+    "id": 203,
+    "user": {
+      "login": "me"
+    },
+    "body": "agreed",
+    "html_url": "https://example.test/c/203",
+    "created_at": "2026-01-01T10:08:00Z",
+    "updated_at": "2026-01-01T10:08:00Z",
+    "path": "Addon/Core.lua",
+    "line": 3,
+    "original_line": 7,
+    "subject_type": "line",
+    "pull_request_review_id": 304,
+    "in_reply_to_id": 202
+  },
+  {
+    "id": 204,
+    "user": {
+      "login": "alice"
+    },
+    "body": "anchor moved",
+    "html_url": "https://example.test/c/204",
+    "created_at": "2026-01-01T10:09:00Z",
+    "updated_at": "2026-01-01T10:09:00Z",
+    "path": "Addon/Core.lua",
+    "line": null,
+    "original_line": 7,
+    "subject_type": "line",
+    "pull_request_review_id": 301
+  },
+  {
+    "id": 205,
+    "user": {
+      "login": "alice"
+    },
+    "body": "late remark",
+    "html_url": "https://example.test/c/205",
+    "created_at": "2026-01-01T10:31:00Z",
+    "updated_at": "2026-01-01T10:31:00Z",
+    "path": "Addon/Core.lua",
+    "line": 3,
+    "original_line": 7,
+    "subject_type": "line",
+    "pull_request_review_id": 302
+  },
+  {
+    "id": 206,
+    "user": {
+      "login": "bob"
+    },
+    "body": "from a long review",
+    "html_url": "https://example.test/c/206",
+    "created_at": "2026-01-01T10:10:00Z",
+    "updated_at": "2026-01-01T10:10:00Z",
+    "path": "Addon/Core.lua",
+    "line": 3,
+    "original_line": 7,
+    "subject_type": "line",
+    "pull_request_review_id": 303
+  }
+]

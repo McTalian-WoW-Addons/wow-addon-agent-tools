@@ -1,0 +1,10 @@
+{
+  "id": 102,
+  "user": {
+    "login": "me"
+  },
+  "body": "<!-- wow-dev:review-pr -->\n> **Changes needed** · 1 ⛔ · 1 ⚠️ · reviewed bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb · full\n<!-- wow-dev:reviewed sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb mode=full since=- -->\n\n### Findings\n\n| ID | sev | where | problem | fix | reviewer |\n|---|---|---|---|---|---|\n| F1 | ⛔ | `Addon/Core.lua:12` | calls a \\| b | guard it | lua |\n| F2 | should | Addon/Core.lua:20-24 | stale string | add a key | loc |\n| F3 | ℹ️ | `Addon/Addon.toc` | note only | none | lua |\n\n### Notes",
+  "html_url": "https://example.test/c/102",
+  "created_at": "2026-01-01T10:02:00Z",
+  "updated_at": "2026-01-01T10:02:00Z"
+}

@@ -222,3 +222,79 @@ def check_runs(sha: str, repo: str | None = None) -> list[dict]:
 
 def mark_ready(n: int, repo: str | None = None) -> None:
     _call(["gh", "pr", "ready", str(n), *_repo_flag(repo)])
+
+
+def _review_comment(raw: dict) -> dict:
+    line = raw.get("line")
+    return {
+        **_comment(raw),
+        "path": raw["path"],
+        # A detached anchor has no current line; the original one still locates it.
+        "line": raw.get("original_line") if line is None else line,
+        "lineDetached": line is None and raw.get("subject_type") != "file",
+        "inReplyTo": raw.get("in_reply_to_id"),
+        "reviewId": raw.get("pull_request_review_id"),
+    }
+
+
+def review_comments(n: int, repo: str | None = None) -> list[dict]:
+    """Inline (diff) comments, replies included."""
+    pages = _documents(["gh", "api", "--paginate", _path(f"pulls/{n}/comments", repo)])
+    return [_review_comment(raw) for page in pages for raw in page]
+
+
+def reviews(n: int, repo: str | None = None) -> list[dict]:
+    pages = _documents(["gh", "api", "--paginate", _path(f"pulls/{n}/reviews", repo)])
+    return [
+        {
+            "id": r["id"],
+            "login": (r.get("user") or {}).get("login", ""),
+            "state": r["state"],
+            "body": r.get("body") or "",
+            "url": r["html_url"],
+            # A pending review has not been submitted.
+            "submittedAt": r.get("submitted_at"),
+        }
+        for page in pages
+        for r in page
+    ]
+
+
+def reply_review_comment(n: int, comment_id: int, body: str, repo: str | None = None) -> dict:
+    """Reply in an inline thread; *comment_id* must be the thread's first comment."""
+    return _write_comment("POST", _path(f"pulls/{n}/comments/{comment_id}/replies", repo), body)
+
+
+_THREADS_QUERY = """
+query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $endCursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes { isResolved isOutdated comments(first: 100) { nodes { databaseId } } }
+      }
+    }
+  }
+}
+"""
+
+
+def review_threads(n: int, repo: str | None = None) -> list[dict]:
+    """Inline threads with their resolved/outdated state and comment ids (REST has neither)."""
+    if repo:
+        owner, name = repo.split("/", 1)
+        where = ["-f", f"owner={owner}", "-f", f"name={name}"]
+    else:
+        # Only -F fills the {owner}/{repo} placeholders.
+        where = ["-F", "owner={owner}", "-F", "name={repo}"]
+    argv = ["gh", "api", "graphql", "--paginate", "-f", f"query={_THREADS_QUERY}", *where]
+    pages = _documents([*argv, "-F", f"number={n}"])
+    return [
+        {
+            "isResolved": t["isResolved"],
+            "isOutdated": t["isOutdated"],
+            "commentIds": [c["databaseId"] for c in t["comments"]["nodes"]],
+        }
+        for page in pages
+        for t in page["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]
+    ]
