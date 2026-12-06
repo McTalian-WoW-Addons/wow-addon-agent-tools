@@ -81,6 +81,8 @@ def intake(number: int) -> dict:
         "url": data["url"],
         "files": data["files"],
         "labels": data["labels"],
+        "mergeable": data["mergeable"],
+        "mergeStateStatus": data["mergeStateStatus"],
     }
 
 

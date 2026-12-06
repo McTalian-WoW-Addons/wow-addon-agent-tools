@@ -359,6 +359,7 @@ class PrCommandTests(unittest.TestCase):
         "number": 7, "title": "t", "body": "b", "author": "me", "isDraft": True,
         "headSha": SHA_A, "headRef": "f", "baseRef": "main", "url": "u",
         "labels": ["x"], "files": [{"path": "a", "status": "added"}],
+        "mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY",
     }  # fmt: skip
 
     def main(self, *argv: str) -> tuple[int, str]:
@@ -376,9 +377,12 @@ class PrCommandTests(unittest.TestCase):
         self.assertEqual(
             list(result),
             ["number", "title", "body", "author", "me", "ownPr", "isDraft", "headRef",
-             "headSha", "baseRef", "url", "files", "labels"],
+             "headSha", "baseRef", "url", "files", "labels", "mergeable", "mergeStateStatus"],
         )  # fmt: skip
         self.assertTrue(result["ownPr"])
+        self.assertEqual(
+            (result["mergeable"], result["mergeStateStatus"]), ("CONFLICTING", "DIRTY")
+        )
 
     def test_head_unmoved(self):
         code, out = self.main("head", "--pr", "7", "--expect", SHA_A)
