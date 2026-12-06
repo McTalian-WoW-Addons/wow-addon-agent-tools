@@ -111,7 +111,20 @@ A suite may also hold these keys:
 | `cases` | `[{section,name,ok,detail,skip?}]` | one entry per assertion; a skipped case omits `ok`, gives the reason in `skip` and is not a failure |
 | `selection` | `{words,tags,ran[],notRun[],skipped[{name,reason}],errored[{name,error}],timedOut[]}` | verify suite only: what was typed and what happened to each step |
 
-A suite that only records notes omits `successes` and `failures`. `deck.py results` exits 1 when any suite has `failures > 0`; `deck.py bugs` exits 1 when BugGrabber saved an error naming any addon folder (or `--match`); `deck.py matrix` combines both over every installed flavor.
+A suite that only records notes omits `successes` and `failures`. `deck.py results` exits 1 when any suite has `failures > 0`; `deck.py bugs` exits 1 when BugGrabber saved an error naming any addon folder (or `--match`); `deck.py matrix` combines both over every installed flavor; `results --json` passes `running`, `cases` and `selection` through. Neither checks the build or whether a run finished: `check` does.
+
+### Grading against a plan (`deck.py check`)
+
+`check --plan FILE [--flavors a,b] [--expect-sha S] [--since ISO]` grades saved results against a verification plan (schema 1). Flavors default to those the plan requires, the commit to the plan's `sha`. It prints `{"flavors":[{flavor,installed,installedVersion,fresh,suites,scenarios,bugs,ok,reasons}],"ok"}` and exits 0 when ok, 1 when not, 2 for an unreadable or invalid plan.
+
+A flavor is ok when `reasons` is empty:
+
+- the installed version carries `-g<sha7>` of the expected commit;
+- the plan's suite, its `alsoRead` suites and each scripted scenario's suite have status `pass`. Others: `missing`; `partial` (still `running`, or a verify or scripted suite with no counts); `stale` (saved by a version other than the installed one, or not of the commit); `fail` (`failures > 0`);
+- every `scripted` scenario is `pass`; `skipped` is also accepted on a flavor the plan does not require;
+- BugGrabber's saved variables are readable and hold no error naming a repo addon since `--since` (without it, every saved error counts).
+
+A scripted scenario takes the worst of its cases, matched by exact name: `fail`, `not-run`, `missing`, `skipped`, `pass`. A case that is not saved is `not-run` when the run left steps out and its `selection.tags` share none of the scenario's tags, otherwise `missing`; a `stale` suite's cases are all `missing`. `proposed`, `eyeball` and `manual` scenarios are `manual` and not graded. With no flavor to grade, the plan is ok only when it has no scenarios.
 
 ### Saved addon log (`deck.py log`)
 

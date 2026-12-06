@@ -5,6 +5,7 @@ A local directory stands in for the device (DECK_LOCAL_ROOT), so no ssh or rsync
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import tempfile
@@ -430,6 +431,191 @@ class TestMatrix(DeckTestCase):
         cp = self.run_deck("matrix", "--json")
         self.assertEqual(cp.returncode, 1)
         self.assertFalse(_helpers.json_out(cp)["flavors"][0]["saved"])
+
+
+SHA = "abc1234" + "0" * 33
+BUILD = "v1.2.0-4-gabc1234"
+OLD_BUILD = "v1.2.0-3-g9999999"
+CASES = ["Items: arrow shown", "Items: name shown"]
+
+
+def plan(**over) -> dict:
+    scripted = {
+        "id": "S1", "title": "Item rows", "kind": "scripted", "flavors": ["retail", "classic_era"],
+        "tags": ["items"], "suite": "Verify", "cases": CASES,
+    }  # fmt: skip
+    eyeball = {
+        "id": "S2", "title": "Row looks right", "kind": "eyeball", "flavors": ["retail"],
+        "steps": ["look"], "reason": "layout",
+    }  # fmt: skip
+    out = {
+        "schema": 1, "repo": "o/r", "pr": 3, "sha": SHA,
+        "command": {"base": "/a verify", "full": "all", "endsWith": "reload-click"},
+        "suite": "Verify", "alsoRead": ["Smoke Test"],
+        "flavors": [
+            {"name": "retail", "required": True, "why": "", "words": "items"},
+            {"name": "classic_era", "required": False, "why": "", "words": "items"},
+        ],
+        "scenarios": [scripted, eyeball],
+    }  # fmt: skip
+    out.update(over)
+    return out
+
+
+def lua_list(*items) -> dict:
+    return dict(enumerate(items, 1))
+
+
+def saved_run(version=BUILD, cases=None, tags=("items",), not_run=(), **over) -> dict:
+    cases = [{"section": "Item rows", "name": n, "ok": True} for n in CASES] if cases is None else cases
+    run = {
+        "successes": sum(c.get("ok") is True for c in cases),
+        "failures": sum(c.get("ok") is False for c in cases),
+        "addonVersion": version,
+        "cases": lua_list(*cases),
+        "selection": {
+            "words": lua_list(*tags), "tags": lua_list(*tags), "ran": lua_list("Item rows"),
+            "notRun": lua_list(*not_run), "skipped": {}, "errored": {}, "timedOut": {},
+        },
+    }  # fmt: skip
+    run.update(over)
+    return {k: v for k, v in run.items() if v is not None}
+
+
+class TestCheck(DeckTestCase):
+    def device_run(self, run=None, folder="_retail_", installed=BUILD, bugs=None, smoke=BUILD):
+        suites = {"Smoke Test": {"successes": 3, "failures": 0, "addonVersion": smoke}}
+        suites["Verify"] = saved_run() if run is None else run
+        sv = {"AddonDB": {"global": {"testResults": suites}}}
+        base = self.install(folder, sv=sv, bugs=bug_db() if bugs is None else bugs)
+        (base / "Interface" / "AddOns" / "Addon" / "Addon.toc").write_text(
+            f"## Version: {installed}\n", encoding="utf-8"
+        )
+
+    def check(self, *args: str, the_plan: dict | None = None):
+        path = self.device / "plan.json"
+        path.write_text(json.dumps(plan() if the_plan is None else the_plan), encoding="utf-8")
+        return self.run_deck("check", "--plan", str(path), *args)
+
+    def graded(self, *args: str, code: int = 1) -> dict:
+        cp = self.check(*args, "--json")
+        self.assertEqual(cp.returncode, code, cp.stdout + cp.stderr)
+        return _helpers.json_out(cp)["flavors"][0]
+
+    def statuses(self, row: dict) -> dict:
+        return {s["id"]: s["status"] for s in row["scenarios"]}
+
+    def test_passing_run_grades_the_required_flavors_only(self):
+        self.device_run()
+        cp = self.check("--json")
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        obj = _helpers.json_out(cp)
+        self.assertTrue(obj["ok"])
+        self.assertEqual([r["flavor"] for r in obj["flavors"]], ["retail"])
+        row = obj["flavors"][0]
+        self.assertEqual((row["fresh"], row["bugs"], row["reasons"]), (True, 0, []))
+        self.assertEqual(self.statuses(row), {"S1": "pass", "S2": "manual"})
+        self.assertEqual(row["suites"]["Verify"]["selection"]["ran"], ["Item rows"])
+
+    def test_text_output_says_what_failed(self):
+        self.device_run(saved_run(cases=[{"name": CASES[0], "ok": False, "detail": "expected true, got false"}]))
+        cp = self.check()
+        self.assertEqual(cp.returncode, 1, cp.stderr)
+        self.assertIn("S1: fail", cp.stdout)
+        self.assertIn("Items: arrow shown: expected true, got false", cp.stdout)
+        self.assertIn("needs attention", cp.stdout)
+
+    def test_stale_results_are_not_a_pass(self):
+        self.device_run(saved_run(version=OLD_BUILD))
+        row = self.graded()
+        self.assertEqual(row["suites"]["Verify"]["status"], "stale")
+        self.assertFalse(row["fresh"])
+        self.assertEqual(self.statuses(row)["S1"], "missing")
+
+    def test_stale_login_suite_is_not_a_pass(self):
+        self.device_run(smoke=OLD_BUILD)
+        self.assertEqual(self.graded()["suites"]["Smoke Test"]["status"], "stale")
+
+    def test_old_build_with_matching_old_results_fails_the_plan_sha(self):
+        self.device_run(saved_run(version=OLD_BUILD), installed=OLD_BUILD, smoke=OLD_BUILD)
+        row = self.graded()
+        self.assertFalse(row["fresh"])
+        self.assertEqual(row["suites"]["Verify"]["status"], "stale")
+
+    def test_expect_sha_overrides_the_plan(self):
+        self.device_run()
+        self.assertEqual(self.check("--expect-sha", "abc1234").returncode, 0)
+        self.assertFalse(self.graded("--expect-sha", "1234567")["fresh"])
+        self.assertEqual(self.check("--expect-sha", "nope").returncode, 2)
+
+    def test_partial_run(self):
+        self.device_run(saved_run(running=True, successes=None, failures=None))
+        row = self.graded()
+        self.assertEqual(row["suites"]["Verify"]["status"], "partial")
+        self.assertTrue(row["suites"]["Verify"]["running"])
+
+    def test_missing_case(self):
+        self.device_run(saved_run(cases=[{"name": CASES[0], "ok": True}]))
+        self.assertEqual(self.statuses(self.graded())["S1"], "missing")
+
+    def test_skipped_case_fails_a_required_flavor_only(self):
+        cases = [{"name": CASES[0], "ok": True}, {"name": CASES[1], "skip": "no atlas"}]
+        self.device_run(saved_run(cases=cases))
+        self.device_run(saved_run(cases=cases), folder="_classic_era_")
+        row = self.graded()
+        self.assertEqual(self.statuses(row)["S1"], "skipped")
+        self.assertEqual(row["scenarios"][0]["cases"][1]["detail"], "no atlas")
+        optional = self.graded("--flavors", "classic_era", code=0)
+        self.assertEqual(self.statuses(optional)["S1"], "skipped")
+
+    def test_step_the_typed_words_did_not_pick_is_not_run(self):
+        self.device_run(saved_run(cases=[], tags=("money",), not_run=("Item rows",)))
+        self.assertEqual(self.statuses(self.graded())["S1"], "not-run")
+
+    def test_missing_suites_and_saved_variables(self):
+        self.install("_retail_", bugs=bug_db())
+        row = self.graded()
+        self.assertEqual(row["suites"]["Verify"]["status"], "missing")
+        self.assertEqual(self.statuses(row)["S1"], "missing")
+
+    def test_addon_errors_since(self):
+        self.device_run(bugs=bug_db({"message": "Addon: boom", "time": 1_700_000_000, "counter": 1}))
+        self.assertEqual(self.graded()["bugs"], 1)
+        self.assertEqual(self.check("--since", "2025-01-01").returncode, 0)
+
+    def test_without_buggrabber_errors_are_unchecked(self):
+        self.device_run()
+        sv_dir = self.device / WOW / "_retail_" / "WTF" / "Account" / ACCOUNT / "SavedVariables"
+        (sv_dir / "!BugGrabber.lua").unlink()
+        self.assertIsNone(self.graded()["bugs"])
+
+    def test_required_flavor_not_installed(self):
+        self.install("_classic_era_")
+        self.assertFalse(self.graded()["installed"])
+
+    def test_plan_without_a_verify_command(self):
+        self.device_run()
+        manual = plan()["scenarios"][1]
+        bare = plan(command=None, suite=None, alsoRead=[], scenarios=[manual])
+        cp = self.check("--json", the_plan=bare)
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        self.assertEqual(_helpers.json_out(cp)["flavors"][0]["suites"], {})
+
+    def test_scenarios_with_no_required_flavor_are_not_ok(self):
+        optional = [dict(f, required=False) for f in plan()["flavors"]]
+        self.assertEqual(self.check(the_plan=plan(flavors=optional)).returncode, 1)
+
+    def test_invalid_plan_is_a_usage_error(self):
+        cp = self.check(the_plan={"schema": 2})
+        self.assertEqual(cp.returncode, 2)
+        self.assertIn("invalid verification plan", cp.stderr)
+
+    def test_results_passes_the_run_record_through(self):
+        self.device_run()
+        suite = _helpers.json_out(self.run_deck("results", "--flavor", "retail", "--json"))["suites"]["Verify"]
+        self.assertFalse(suite["running"])
+        self.assertEqual([c["name"] for c in suite["cases"]], CASES)
+        self.assertEqual(suite["selection"]["tags"], ["items"])
 
 
 class TestCompanions(DeckTestCase):
