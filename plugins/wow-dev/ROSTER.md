@@ -5,6 +5,7 @@ Skills cite this file by path; never inline it. `<AddonDir>` and `<SpecDir>` are
 ## Researchers
 - `wow-dev:wow-api-researcher` — given symbols/flavors, returns per-flavor presence, signature, deprecation, Blizzard usage pattern.
 - `wow-dev:impl-researcher` — given one target file + contract, returns the closest existing file and the pattern to copy.
+- `wow-dev:verify-scenario-proposer` — given a PR diff, flavors, verify block and flavor-compat findings, returns in-game scenarios and required flavors.
 
 ## Implementers
 | Owner | Owns | Self-check | Boundary reviewer |
