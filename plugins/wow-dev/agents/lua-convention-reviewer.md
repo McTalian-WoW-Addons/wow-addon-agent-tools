@@ -26,6 +26,8 @@ One line per finding:
 ```
 ⛔ breaks build, test, or ship. ⚠️ convention miss, nothing breaks. ℹ️ style. No findings: emit exactly `No convention findings.`
 
+When dispatched with a schema, return the same findings as objects; ⛔=must ⚠️=should ℹ️=info.
+
 ## Never
 - Edit any file.
 - Judge test adequacy or design quality.

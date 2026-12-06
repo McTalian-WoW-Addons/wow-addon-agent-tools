@@ -1,0 +1,275 @@
+"""Workflow script checks: structure by regex, behaviour with a stubbed runtime.
+
+The behaviour tests run only where ``node`` is installed.
+
+Run: uv run --no-project python -m unittest \
+    plugins/wow-dev/scripts/tests/test_workflows.py -v
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+TESTS_DIR = Path(__file__).resolve().parent
+FIXTURES = TESTS_DIR / "fixtures" / "workflows"
+
+sys.path.insert(0, str(TESTS_DIR))
+
+import test_roster as roster  # noqa: E402  (also puts the scripts dir on sys.path)
+
+PLUGIN_DIR = roster.PLUGIN_DIR
+FANOUT = PLUGIN_DIR / "skills" / "review-pr" / "fanout.workflow.js"
+
+META_RE = re.compile(r"^export const meta = \{\n(.*?)^\}", re.MULTILINE | re.DOTALL)
+REQUIRE_RE = re.compile(r"\brequire\s*\(")
+
+
+def _inside_try(text: str, index: int) -> bool:
+    depth = 0
+    for i in range(index - 1, -1, -1):
+        if text[i] == "}":
+            depth += 1
+        elif text[i] == "{":
+            if depth:
+                depth -= 1
+            elif re.search(r"\btry\s*$", text[:i]):
+                return True
+    return False
+
+
+def check_workflow_structure(plugin_dir: Path) -> list[str]:
+    problems = []
+    for path in roster.workflow_files(plugin_dir):
+        text = path.read_text(encoding="utf-8")
+        meta = META_RE.search(text)
+        if meta is None:
+            problems.append(f"{path.name}: no `export const meta`")
+        else:
+            problems += [
+                f"{path.name}: meta has no {key}"
+                for key in ("name", "description", "whenToUse")
+                if not re.search(rf"^  {key}:", meta.group(1), re.MULTILINE)
+            ]
+        if REQUIRE_RE.search(text):
+            problems.append(f"{path.name}: require( is not available to workflows")
+        problems += [
+            f"{path.name}: Date.now outside a try"
+            for m in re.finditer(r"\bDate\.now\b", text)
+            if not _inside_try(text, m.start())
+        ]
+    return problems
+
+
+def check_workflows(plugin_dir: Path) -> list[str]:
+    return (
+        check_workflow_structure(plugin_dir)
+        + roster.check_workflow_agent_types(plugin_dir)
+        + roster.check_workflow_models(plugin_dir)
+    )
+
+
+class StructureTests(unittest.TestCase):
+    def test_real_workflows_pass(self) -> None:
+        self.assertIn(FANOUT, roster.workflow_files(PLUGIN_DIR))
+        self.assertEqual(check_workflows(PLUGIN_DIR), [])
+
+    def test_every_roster_reviewer_is_in_the_fanout(self) -> None:
+        rows = roster.review.parse_reviewers((PLUGIN_DIR / "ROSTER.md").read_text(encoding="utf-8"))
+        text = FANOUT.read_text(encoding="utf-8")
+        for row in rows:
+            self.assertIn(f"agentType: 'wow-dev:{row['name']}'", text)
+
+    def test_bad_agent_type_fails(self) -> None:
+        problems = check_workflows(FIXTURES / "bad_agent")
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("missing-reviewer", problems[0])
+
+    def test_require_fails(self) -> None:
+        problems = check_workflows(FIXTURES / "require")
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("require(", problems[0])
+
+    def test_try_detection(self) -> None:
+        for text, inside in (
+            ("try { const t = Date.now() }", True),
+            ("try { if (a) { b() }\n Date.now() }", True),
+            ("try { a() } catch (e) { Date.now() }", False),
+            ("const t = Date.now()", False),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(_inside_try(text, text.index("Date.now")), inside)
+
+
+# Runs the workflow body with stub globals. `replies` maps an agent label to
+# its result; "throw" raises, a missing label resolves to null.
+HARNESS = """
+const fs = require('fs')
+const { script, args, replies } = JSON.parse(fs.readFileSync(0, 'utf8'))
+const calls = []
+const agent = async (prompt, opts) => {
+  calls.push({ prompt, ...opts, schema: undefined })
+  const reply = replies[opts.label]
+  if (reply === 'throw') throw new Error('boom')
+  return reply === undefined ? null : reply
+}
+const parallel = (thunks) => Promise.all(thunks.map((t) => t().catch(() => null)))
+const body = fs.readFileSync(script, 'utf8').replace(/^export const meta/m, 'const meta')
+const run = new (Object.getPrototypeOf(async () => {}).constructor)('args', 'agent', 'parallel', 'log', body)
+run(args, agent, parallel, () => {}).then(
+  (result) => console.log(JSON.stringify({ result, calls })),
+  (err) => console.log(JSON.stringify({ error: err.message, calls })),
+)
+"""
+
+LUA = "lua-convention-reviewer"
+FLAVOR = "flavor-compat-reviewer"
+COMMIT = "commit-type-reviewer"
+SWEEP = "claim-evidence-reviewer"
+
+
+def finding(line: int = 5, problem: str = "Bad call", file: str = "A/x.lua", severity: str = "must") -> dict:
+    return {
+        "file": file, "line": line, "severity": severity,
+        "problem": problem, "why": "w", "fix": "f", "premise": "p",
+    }  # fmt: skip
+
+
+def verdict(refuted: bool = False, unsettled: bool = False, control: str = "") -> dict:
+    return {"refuted": refuted, "unsettled": unsettled, "why": "because", "positiveControl": control}
+
+
+def report(*findings: dict, **extra: str) -> dict:
+    return {"findings": list(findings), "checked": ["diff"], **extra}
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class FanoutTests(unittest.TestCase):
+    def run_fanout(self, replies: dict, *reviewers: str, **overrides: object) -> dict:
+        args = {
+            "tree": "/t",
+            "base": "main",
+            "reviewedSha": "a" * 40,
+            "mergeBaseRange": "base1..HEAD",
+            "incrementalRange": None,
+            "files": ["A/x.lua"],
+            "hunks": {"A/x.lua": [[5, 10]]},
+            "reviewers": [{"name": n, "surface": "merge-base"} for n in reviewers],
+            "prBody": "tests pass",
+            "commits": ["fix: x"],
+        }
+        args.update(overrides)
+        replies = {SWEEP: {"claims": []}, **replies}
+        proc = subprocess.run(
+            ["node", "-e", HARNESS],
+            input=json.dumps({"script": str(FANOUT), "args": args, "replies": replies}),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout)
+
+    def test_gate_sends_unchanged_lines_out_of_range(self) -> None:
+        out = self.run_fanout(
+            {
+                LUA: report(
+                    finding(5, "a"),
+                    finding(10, "b", "./A/x.lua"),
+                    finding(11, "c"),
+                    finding(5, "d", "A/other.lua"),
+                    finding(5, "e", "/t/A/x.lua"),
+                )
+            },
+            LUA,
+        )
+        result = out["result"]
+        self.assertEqual([f["problem"] for f in result["findings"]], ["a", "b", "e"])
+        self.assertEqual([f["problem"] for f in result["outOfRange"]], ["c", "d"])
+        self.assertEqual(sum(c["label"].startswith("refute:") for c in out["calls"]), 3)
+
+    def test_surfaces_gate_against_their_own_hunks(self) -> None:
+        out = self.run_fanout(
+            {LUA: report(finding(5, "old")), FLAVOR: report(finding(5, "old"))},
+            incrementalRange="mid1..HEAD",
+            hunks={"A/x.lua": [[20, 20]]},
+            mergeBaseHunks={"A/x.lua": [[5, 5]]},
+            reviewers=[{"name": LUA, "surface": "incremental"}, {"name": FLAVOR, "surface": "merge-base"}],
+        )
+        self.assertEqual([f["reviewer"] for f in out["result"]["outOfRange"]], [LUA])
+        self.assertEqual([f["reviewer"] for f in out["result"]["findings"]], [FLAVOR])
+        prompts = {c["label"]: c["prompt"] for c in out["calls"]}
+        self.assertIn("Range: mid1..HEAD", prompts[LUA])
+        self.assertIn("Range: base1..HEAD", prompts[FLAVOR])
+        self.assertIn("git -C /t", prompts[LUA])
+
+    def test_incremental_round_needs_merge_base_hunks(self) -> None:
+        out = self.run_fanout({}, FLAVOR, incrementalRange="mid1..HEAD")
+        self.assertEqual(out["error"], "missing arg: mergeBaseHunks")
+
+    def test_commit_findings_skip_the_line_gate(self) -> None:
+        out = self.run_fanout({COMMIT: report(finding(0, file="abc1234"))}, COMMIT)
+        self.assertEqual(len(out["result"]["findings"]), 1)
+        self.assertEqual(out["result"]["outOfRange"], [])
+
+    def test_one_sonnet_refuter_per_problem_group(self) -> None:
+        out = self.run_fanout({LUA: report(finding(5, "Bad call."), finding(6, "bad  call"))}, LUA)
+        refuters = [c for c in out["calls"] if c["label"].startswith("refute:")]
+        self.assertEqual([(c["label"], c["model"]) for c in refuters], [(f"refute:{LUA}:1", "sonnet")])
+        self.assertEqual(len(out["result"]["findings"]), 2)
+
+    def test_verdicts(self) -> None:
+        cases = (
+            (LUA, verdict(refuted=True, control="grep found the sibling"), True),
+            (LUA, verdict(refuted=True), False),
+            (LUA, verdict(refuted=True, control=" n/a. "), False),
+            (LUA, verdict(control="x"), False),
+            (LUA, verdict(unsettled=True), True),
+            (FLAVOR, verdict(unsettled=True), False),
+            (FLAVOR, verdict(refuted=True, unsettled=True, control="x"), False),
+        )
+        for name, reply, dropped in cases:
+            with self.subTest(name=name, reply=reply):
+                result = self.run_fanout({name: report(finding()), f"refute:{name}:1": reply}, name)["result"]
+                self.assertEqual((len(result["refuted"]), len(result["findings"])), (int(dropped), int(not dropped)))
+                if dropped:
+                    self.assertEqual(result["refuted"][0]["refuter"]["why"], "because")
+
+    def test_failed_refuter_leaves_the_group_standing(self) -> None:
+        for replies in ({}, {f"refute:{LUA}:1": "throw"}):
+            with self.subTest(replies=replies):
+                result = self.run_fanout({LUA: report(finding()), **replies}, LUA)["result"]
+                self.assertEqual(len(result["findings"]), 1)
+                self.assertEqual(result["unadjudicated"][0]["sites"], ["A/x.lua:5"])
+
+    def test_skipped_and_dead_agents_are_listed(self) -> None:
+        out = self.run_fanout(
+            {FLAVOR: report(skipped="one flavor"), LUA: "throw", SWEEP: "throw", COMMIT: report()},
+            LUA, FLAVOR, COMMIT, "localization-reviewer", "new-reviewer",
+        )  # fmt: skip
+        skipped = {s["name"]: s["why"] for s in out["result"]["reviewersSkipped"]}
+        self.assertEqual(
+            skipped,
+            {
+                LUA: "agent returned nothing",
+                FLAVOR: "one flavor",
+                "localization-reviewer": "agent returned nothing",
+                "new-reviewer": "not registered in fanout.workflow.js",
+                SWEEP: "agent returned nothing",
+            },
+        )
+
+    def test_claims_pass_through_and_args_may_be_a_string(self) -> None:
+        row = {"claim": "c", "probe": "p", "result": "r", "verdict": "proven", "probeKind": "diff"}
+        out = self.run_fanout({SWEEP: {"claims": [row]}})
+        self.assertEqual(out["result"]["claims"], [row])
+        self.assertIn("tests pass", out["calls"][0]["prompt"])
+
+
+if __name__ == "__main__":
+    unittest.main()

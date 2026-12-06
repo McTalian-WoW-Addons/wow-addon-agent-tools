@@ -33,6 +33,8 @@ One line per finding:
 ```
 ⛔ a literal ships without going through `L`, `i18n.py check` fails, a translated value changed, or `next` is left on a merge-ready PR. ⚠️ a new key lands outside `--#region next`, or reuses an old key with new text. ℹ️ style. No findings: emit exactly `No localization findings.` No locale dir: emit exactly `No localization findings (no i18n).`
 
+When dispatched with a schema, return the same findings as objects; ⛔=must ⚠️=should ℹ️=info.
+
 Fix for a changed translated value: restore the old value and add a new key with `/wow-dev:add-locale-key`.
 
 ## Never

@@ -31,6 +31,8 @@ One line per finding:
 ```
 ⛔ unguarded, reachable at load or enable on a flavor that lacks it. ⚠️ unguarded on a later path, or an atlas/texture with no existence check. ℹ️ a guard exists but covers fewer flavors than the repo has. End with `Unchecked: <names>` when any flavor ref was missing. No findings: emit exactly `No compatibility findings.`
 
+When dispatched with a schema, return the same findings as objects; ⛔=must ⚠️=should ℹ️=info.
+
 ## Never
 - Edit any file.
 - Run the addon, `busted` or `make test`.

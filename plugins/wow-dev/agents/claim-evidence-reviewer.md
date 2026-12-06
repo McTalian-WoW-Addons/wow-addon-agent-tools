@@ -26,6 +26,8 @@ effort: medium
 | <claim as written> | <exact command run> | <one-line result> | proven \| unproven \| false |
 ```
 
+When dispatched with a schema, return the same rows as objects; verdict `false` is `refuted`.
+
 ## Never
 - Edit any file.
 - Mark a claim `proven` from the absence of a contradicting search alone.
