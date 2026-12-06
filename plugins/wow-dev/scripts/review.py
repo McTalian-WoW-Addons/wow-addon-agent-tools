@@ -1,14 +1,20 @@
 # /// script
 # requires-python = ">=3.12"
 # ///
-"""PR review facts: intake, prior rounds, diff ranges, head check, hunks, environment.
+"""PR review facts (intake, prior, head, ranges, hunks, env, select) and report posting.
 
-Read-only: nothing here posts to GitHub or changes the checkout.
-Exit codes: 0 ok, 1 fail (``head``: the PR head moved), 2 usage.
+``start``, ``finish`` and ``abort`` write to the PR: a placeholder comment, the
+report that replaces it, and the ``wow-dev:reviewing`` label. They edit or delete
+only comments authored by the authenticated user. Everything else is read-only,
+and nothing changes the checkout.
+Exit codes: 0 ok, 1 fail (``head``: the PR head moved; ``finish``: not exactly one
+live report), 2 usage (``finish``: unreadable or invalid report body).
 """
 
 import argparse
 import contextlib
+import fnmatch
+import glob
 import os
 import re
 import shutil
@@ -24,6 +30,20 @@ import deck
 import wow_api
 
 SPAWNED_BRANCH_PREFIX = "worktree-bridge-cse_"
+ROSTER_PATH = Path(__file__).resolve().parent.parent / "ROSTER.md"
+# A guard can live outside the incremental range.
+MERGE_BASE_REVIEWERS = frozenset({"flavor-compat-reviewer"})
+CONDITIONS = ("flavors>=2", "has.i18n", "always")
+PLACEHOLDERS = {"<AddonDir>": "dir", "<SpecDir>": "specDir"}
+_REVIEWER_RE = re.compile(r"- `wow-dev:([a-z0-9-]+)` — (.+?)(?:; if (\S+))?")
+_GLOB_RE = re.compile(r"`([^`\s]+)`")
+REVIEWING_LABEL = "wow-dev:reviewing"
+REVIEWING_COLOR = "fbca04"
+_REVIEWING_DESC = "A wow-dev review is in progress"
+# GitHub rejects a longer comment body.
+_COMMENT_CAP = 65536
+_TRUNCATED = "\n\n_(truncated)_"
+_WRAPPER_OPEN = "<details><summary>Superseded by "
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
 _HUNK_RE = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@")
 _VERDICT_RE = re.compile(r"^>\s*\*\*(Changes needed|Clean — needs in-game check|Clean)\*\*", re.M)
@@ -35,6 +55,7 @@ _VERDICTS = {
     "Clean": "clean",
     "Clean — needs in-game check": "clean-needs-ingame",
 }
+_VERDICT_TEXT = {code: text for text, code in _VERDICTS.items()}
 
 
 def _git(root: Path, *args: str) -> str:
@@ -81,6 +102,8 @@ def intake(number: int) -> dict:
         "url": data["url"],
         "files": data["files"],
         "labels": data["labels"],
+        "mergeable": data["mergeable"],
+        "mergeStateStatus": data["mergeStateStatus"],
     }
 
 
@@ -178,6 +201,181 @@ def head(number: int, expect: str) -> dict:
 
 
 # --------------------------------------------------------------------------
+# start, finish, abort
+# --------------------------------------------------------------------------
+
+
+def _own_comments(number: int, me: str) -> list[dict]:
+    """Comments authored by *me*, oldest first; the only ones ever written to."""
+    own = [c for c in _gh.issue_comments(number) if c["login"] == me]
+    return sorted(own, key=_age)
+
+
+def _age(comment: dict) -> tuple[str, int]:
+    """Sort key: creation order."""
+    return comment["createdAt"], comment["id"]
+
+
+def _placeholders(comments: list[dict]) -> list[dict]:
+    return [c for c in comments if _markers.first_line_is(c["body"], "review-pr:in-progress")]
+
+
+def _live_reports(comments: list[dict]) -> list[tuple[dict, dict]]:
+    return [(c, r) for c in comments if (r := live_report(c)) is not None]
+
+
+def _gone(exc: _gh.GhError) -> bool:
+    return "HTTP 404" in exc.stderr
+
+
+def _write_over(number: int, target: dict | None, body: str) -> tuple[dict, bool]:
+    """Write *body* into *target*, or into a new comment when there is no target
+    or it has been deleted. Return ``(comment, created)``."""
+    if target is not None:
+        try:
+            return _gh.update_comment(target["id"], body), False
+        except _gh.GhError as exc:
+            if not _gone(exc):
+                raise
+    return _gh.create_comment(number, body), True
+
+
+def _delete(comment_id: int) -> None:
+    try:
+        _gh.delete_comment(comment_id)
+    except _gh.GhError as exc:
+        if not _gone(exc):
+            raise
+
+
+def _drop_reviewing_label(number: int) -> bool:
+    """Remove the label when the PR carries it; return whether it did."""
+    if REVIEWING_LABEL not in _gh.pr(number)["labels"]:
+        return False
+    _gh.remove_label(number, REVIEWING_LABEL)
+    return True
+
+
+def start(number: int, sha: str) -> dict:
+    me = _gh.whoami()
+    existing = _placeholders(_own_comments(number, me))
+    marker = _markers.render("review-pr:in-progress", sha=sha)
+    body = f"{marker}\nwow-dev review in progress for {sha[:7]}…\n"
+    comment, created = _write_over(number, existing[-1] if existing else None, body)
+    label_created = _gh.ensure_label(REVIEWING_LABEL, REVIEWING_COLOR, _REVIEWING_DESC)
+    _gh.add_labels(number, [REVIEWING_LABEL])
+    return {
+        "commentId": comment["id"],
+        "commentUrl": comment["url"],
+        "label": REVIEWING_LABEL,
+        "labelCreated": label_created,
+        "resumed": not created,
+    }
+
+
+def _without_wrapper(body: str) -> str:
+    """Drop an earlier superseded ``<details>`` wrapper, keeping what it holds.
+
+    A report's own collapsed sections are content and stay.
+    """
+    lines = body.replace("\r\n", "\n").split("\n")
+    while True:
+        end = next((i for i, line in enumerate(lines) if line.startswith("### ")), len(lines))
+        opening = next((i for i in range(end) if lines[i].startswith(_WRAPPER_OPEN)), None)
+        if opening is None:
+            return "\n".join(lines)
+        for closing in range(len(lines) - 1, opening, -1):
+            if lines[closing].strip() == "</details>":
+                del lines[closing]
+                break
+        del lines[opening]
+
+
+def superseded_body(old_body: str, report: dict, new_url: str) -> str:
+    """The collapsed stub that replaces a live report once *new_url* exists."""
+    verdict = _VERDICT_TEXT.get(report["verdict"], "not stated")
+    head_lines = (
+        f"{_markers.render('review-pr:superseded')}\n"
+        f"*Earlier verdict: {verdict}*\n\n"
+        f"{_WRAPPER_OPEN}{new_url} (reviewed {report['reviewedSha'][:7]})</summary>\n\n"
+    )
+    tail = "\n\n</details>\n"
+    inner = _without_wrapper(old_body).strip("\n")
+    room = _COMMENT_CAP - len(head_lines) - len(tail)
+    if len(inner) > room:
+        inner = inner[: room - len(_TRUNCATED)] + _TRUNCATED
+    return f"{head_lines}{inner}{tail}"
+
+
+def _same_text(a: str, b: str) -> bool:
+    return a.replace("\r\n", "\n").rstrip() == b.replace("\r\n", "\n").rstrip()
+
+
+def finish(number: int, body: str) -> dict:
+    """Publish *body* as the one live report. Safe to run again after a failure."""
+    me = _gh.whoami()
+    own = _own_comments(number, me)
+    placeholders = _placeholders(own)
+    # An earlier run of this call may have published these exact words already.
+    # A placeholder newer than that report belongs to a new round instead.
+    posted = next(
+        (c for c, _ in reversed(_live_reports(own)) if _same_text(c["body"], body)), None
+    )
+    if posted is not None and placeholders and _age(placeholders[-1]) > _age(posted):
+        posted = None
+    reposted = False
+    if posted is None:
+        target = placeholders.pop() if placeholders else None
+        posted, reposted = _write_over(number, target, body)
+    superseded = []
+    for comment, report in _live_reports(own):
+        if comment["id"] == posted["id"]:
+            continue
+        _gh.update_comment(comment["id"], superseded_body(comment["body"], report, posted["url"]))
+        superseded.append({"id": comment["id"], "url": comment["url"]})
+    for orphan in placeholders:
+        _delete(orphan["id"])
+    label_removed = _drop_reviewing_label(number)
+    live = [c["id"] for c, _ in _live_reports(_own_comments(number, me))]
+    return {
+        "reportUrl": posted["url"],
+        "commentId": posted["id"],
+        "reposted": reposted,
+        "superseded": superseded,
+        "orphanedPlaceholders": [c["id"] for c in placeholders],
+        "labelRemoved": label_removed,
+        "verify": {"ownLiveReports": live, "exactlyOne": len(live) == 1},
+    }
+
+
+def abort(number: int) -> dict:
+    deleted = []
+    for comment in _placeholders(_own_comments(number, _gh.whoami())):
+        _delete(comment["id"])
+        deleted.append(comment["id"])
+    return {"deleted": deleted, "labelRemoved": _drop_reviewing_label(number)}
+
+
+def read_report(path: Path) -> str:
+    """Read a report body; exit USAGE when it would not count as a live report."""
+    try:
+        body = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        C.die(f"cannot read --body {path}: {exc}", C.USAGE)
+    if not _markers.first_line_is(body, "review-pr"):
+        C.die("--body line 1 must be <!-- wow-dev:review-pr -->", C.USAGE)
+    if live_report({"id": 0, "url": "", "body": body}) is None:
+        C.die(
+            "--body needs a valid <!-- wow-dev:reviewed sha=… mode=… since=… --> digest "
+            "on its own line above the first ### section",
+            C.USAGE,
+        )
+    if len(body) > _COMMENT_CAP:
+        C.die(f"--body is longer than {_COMMENT_CAP} characters", C.USAGE)
+    return body
+
+
+# --------------------------------------------------------------------------
 # ranges, hunks
 # --------------------------------------------------------------------------
 
@@ -255,6 +453,131 @@ def hunks(root: Path, range_: str) -> dict:
         "--inter-hunk-context=0", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/", range_, "--",
     )  # fmt: skip
     return parse_hunks(diff)
+
+
+# --------------------------------------------------------------------------
+# select
+# --------------------------------------------------------------------------
+
+
+def parse_reviewers(text: str) -> list[dict]:
+    """``{name,globs,cond}`` per line of ROSTER.md §Reviewers, in file order.
+
+    Raises ValueError on a list item, table row or agent mention that is not a
+    reviewer line, so a mistyped line cannot silently drop a reviewer.
+    """
+    rows: list[dict] = []
+    in_section = False
+    for line in text.splitlines():
+        if line.startswith("## "):
+            in_section = line.rstrip() == "## Reviewers"
+            continue
+        if not in_section or not re.match(r"\s*(?:[-*+|]|\d+\.)\s|.*`wow-dev:\w", line):
+            continue
+        match = _REVIEWER_RE.fullmatch(line.rstrip())
+        if match is None:
+            raise ValueError(f"unparseable reviewer line: {line}")
+        name, listed, cond = match.groups()
+        globs = [_GLOB_RE.fullmatch(item.strip()) for item in listed.split(",")]
+        if not all(globs):
+            raise ValueError(f"unparseable glob list: {line}")
+        patterns = [g.group(1) for g in globs]
+        for pattern in patterns:
+            bare = pattern
+            for placeholder in PLACEHOLDERS:
+                bare = bare.replace(placeholder, "")
+            if "<" in bare or ">" in bare:
+                raise ValueError(f"unknown placeholder in {pattern}: {line}")
+            if any("**" in part and part != "**" for part in pattern.split("/")):
+                raise ValueError(f"** must be a whole path segment in {pattern}: {line}")
+        if cond is not None and cond not in CONDITIONS:
+            raise ValueError(f"unknown condition {cond}: {line}")
+        if any(row["name"] == name for row in rows):
+            raise ValueError(f"reviewer listed twice: {name}")
+        rows.append({"name": name, "globs": patterns, "cond": cond})
+    if not rows:
+        raise ValueError("no reviewer lines under ## Reviewers")
+    return rows
+
+
+def _match_parts(pattern: list[str], path: list[str]) -> bool:
+    if not pattern:
+        return not path
+    head, rest = pattern[0], pattern[1:]
+    if head == "**":
+        if not rest:
+            return bool(path)
+        return any(_match_parts(rest, path[i:]) for i in range(len(path)))
+    return bool(path) and fnmatch.fnmatchcase(path[0], head) and _match_parts(rest, path[1:])
+
+
+def glob_match(pattern: str, path: str) -> bool:
+    """fnmatch per path segment; a ``**`` segment matches any number of segments."""
+    return _match_parts(pattern.split("/"), path.split("/"))
+
+
+def expand_glob(pattern: str, addons: list[dict]) -> list[str]:
+    """*pattern* once per addon that has every folder it names; as is without placeholders."""
+    used = [(p, key) for p, key in PLACEHOLDERS.items() if p in pattern]
+    if not used:
+        return [pattern]
+    out = []
+    for addon in addons:
+        if all(addon[key] for _, key in used):
+            expanded = pattern
+            for placeholder, key in used:
+                expanded = expanded.replace(placeholder, glob.escape(addon[key]))
+            out.append(expanded)
+    return out
+
+
+def _failed_condition(cond: str | None, profile: dict) -> str | None:
+    if cond == "flavors>=2":
+        # Several interface numbers can belong to one flavor.
+        count = len({f["name"] for f in profile["flavors"]})
+        if count < 2:
+            return f"condition flavors>=2 failed: the profile lists {count}"
+    if cond == "has.i18n" and not profile["has"]["i18n"]:
+        return "condition has.i18n failed"
+    return None
+
+
+def select(
+    rows: list[dict], profile: dict, files: list[str], incremental: list[str] | None = None
+) -> dict:
+    """Which reviewers run, why, and on which diff surface.
+
+    *files* are the merge-base range's paths. *incremental* is the incremental
+    range's paths, or None when there is no such range. A reviewer's globs are
+    matched against the paths of its own surface.
+    """
+    reviewers, skipped = [], []
+    for row in rows:
+        name = row["name"]
+        full = incremental is None or name in MERGE_BASE_REVIEWERS
+        surface = "merge-base" if full else "incremental"
+        why = _failed_condition(row["cond"], profile)
+        if why is None and row["cond"] == "always":
+            reviewers.append({"name": name, "why": "always", "surface": surface})
+            continue
+        if why is None:
+            paths = files if full else incremental
+            patterns = [e for g in row["globs"] for e in expand_glob(g, profile["addons"])]
+            hit = next((p for p in patterns if any(glob_match(p, f) for f in paths)), None)
+            if hit is not None:
+                reviewers.append({"name": name, "why": hit, "surface": surface})
+                continue
+            why = f"no path in the {surface} range matches {', '.join(row['globs'])}"
+        skipped.append({"name": name, "why": why})
+    return {"reviewers": reviewers, "skipped": skipped}
+
+
+def _read_paths(source: str) -> list[str]:
+    try:
+        text = sys.stdin.read() if source == "-" else Path(source).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        C.die(f"cannot read {source}: {exc}", C.USAGE)
+    return [line for line in text.splitlines() if line.strip()]
 
 
 # --------------------------------------------------------------------------
@@ -336,19 +659,28 @@ def _common_parser() -> argparse.ArgumentParser:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="review.py", description="PR review facts as JSON.", parents=[_common_parser()]
+        prog="review.py",
+        description="PR review facts and posting, as JSON.",
+        parents=[_common_parser()],
     )
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("intake", "prior", "head"):
+    for name in ("intake", "prior", "head", "start", "finish", "abort"):
         p = sub.add_parser(name, parents=[_common_parser()])
         p.add_argument("--pr", type=int, required=True)
         if name == "head":
             p.add_argument("--expect", type=_sha, required=True)
+        elif name == "start":
+            p.add_argument("--sha", type=_sha, required=True)
+        elif name == "finish":
+            p.add_argument("--body", type=Path, metavar="FILE", required=True)
     p_rg = sub.add_parser("ranges", parents=[_common_parser()])
     p_rg.add_argument("--base", required=True)
     p_rg.add_argument("--since", type=_sha)
     p_hk = sub.add_parser("hunks", parents=[_common_parser()])
     p_hk.add_argument("--range", dest="range_", metavar="A..B", required=True)
+    p_sl = sub.add_parser("select", parents=[_common_parser()])
+    p_sl.add_argument("--files-from", metavar="FILE|-", required=True)
+    p_sl.add_argument("--incremental-from", metavar="FILE")
     sub.add_parser("env", parents=[_common_parser()])
     return parser
 
@@ -357,6 +689,13 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     root = C.repo_root(getattr(args, "root", None))
     code = C.OK
+    if args.command == "select":
+        # Read before the chdir below: relative list paths belong to the caller.
+        files = _read_paths(args.files_from)
+        since = args.incremental_from
+        incremental = None if since is None else _read_paths(since)
+    # Read before chdir: FILE is relative to the caller's directory.
+    report = read_report(args.body) if args.command == "finish" else ""
     try:
         with contextlib.chdir(root):
             if args.command == "intake":
@@ -366,10 +705,23 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "head":
                 result = head(args.pr, args.expect)
                 code = C.FAIL if result["moved"] else C.OK
+            elif args.command == "start":
+                result = start(args.pr, args.sha)
+            elif args.command == "finish":
+                result = finish(args.pr, report)
+                code = C.OK if result["verify"]["exactlyOne"] else C.FAIL
+            elif args.command == "abort":
+                result = abort(args.pr)
             elif args.command == "ranges":
                 result = ranges(root, args.base, args.since)
             elif args.command == "hunks":
                 result = hunks(root, args.range_)
+            elif args.command == "select":
+                try:
+                    rows = parse_reviewers(ROSTER_PATH.read_text(encoding="utf-8"))
+                except ValueError as exc:
+                    C.die(f"{ROSTER_PATH}: {exc}", C.FAIL)
+                result = select(rows, C.load_profile(root), files, incremental)
             else:
                 result = env_info(root)
     except _gh.GhError as exc:
