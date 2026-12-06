@@ -70,5 +70,13 @@ class JsonMarkerTests(unittest.TestCase):
             _markers.render_json("verify-plan", {"title": "a --> b"})
 
 
+class JsonLineBreakTests(unittest.TestCase):
+    def test_unicode_line_breaks_are_escaped(self):
+        obj = {"a\u2028": "b\u2029c\x85d"}
+        text = _markers.render_json("verify-plan", obj)
+        self.assertEqual(text.splitlines(), text.split("\n"))
+        self.assertEqual(_markers.parse_json(text, "verify-plan"), obj)
+
+
 if __name__ == "__main__":
     unittest.main()
