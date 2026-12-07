@@ -645,6 +645,10 @@ class PrivatePathTests(RoundTestCase):
             with self.subTest(probe=probe):
                 self.assertEqual(report._redact_row(claim(probe, "x"), tree)["verdict"], "proven")
 
+    def test_a_transcript_data_file_is_still_a_transcript(self):
+        row = report._redact_row(claim("cat transcript.json", "x"), "/tmp/fake-tree")
+        self.assertEqual(row["verdict"], "unproven")
+
 
 class MergeRowTests(RoundTestCase):
     def test_github_and_local_probe(self):
