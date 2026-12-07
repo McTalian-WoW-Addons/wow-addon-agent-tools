@@ -73,3 +73,4 @@ In place only in a spawned session's own worktree: a linked worktree on a `workt
 - No formal approve or request-changes: author and reviewer are one account.
 - No `gh pr comment`: it would add a second report beside the live one.
 - No prose fan-out when `Workflow` is missing: unrefuted findings would pass as adjudicated ones.
+- No `scriptPath` for the fan-out: the tool takes only a path under the working directory or an added one, and the installed plugin folder is neither. The script is read and passed as `script`. `docs/decisions/105-fanout-script-inline.md`.
