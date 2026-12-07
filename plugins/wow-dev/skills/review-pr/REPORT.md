@@ -1,7 +1,7 @@
 <!-- wow-dev:review-pr -->
 > **<Changes needed \| Incomplete \| Clean \| Clean — needs in-game check>** · <n> ⛔ · <n> ⚠️ · reviewed <sha40> · <full \| incremental since sha7>[ · did not run: <names>][ · <n> unchecked][ · <n> false claims]
 
-<!-- wow-dev:reviewed sha=<sha40> mode=<full|incremental> since=<sha40|->[ complete=no] -->
+<!-- wow-dev:reviewed sha=<sha40> mode=<full|incremental> since=<sha40|-> last=<n>[ complete=no] -->
 
 ### Mechanical
 
@@ -10,7 +10,7 @@ Checks ran on the PR head <sha7>, not on a merge with <base>. Base since the bra
 | Check | Status |
 | --- | --- |
 | test, i18n, toc, untracked, trunk | <PASS \| FAIL \| SKIP — not detected in this repo> |
-| title | <PASS \| FAIL> |
+| title | <PASS \| FAIL>[ — <errors or warnings>] |
 | mergeable | <PASS \| FAIL — paths \| UNKNOWN — merge-tree clean \| UNKNOWN — unresolved> |
 
 Commit lint: rebaseValid <true \| false> · releaseType <minor \| patch \| none> · merge labels <labels>
@@ -19,7 +19,7 @@ Commit lint: rebaseValid <true \| false> · releaseType <minor \| patch \| none>
 
 | ID | Sev | Where | Problem | Fix | Reviewer |
 | --- | --- | --- | --- | --- | --- |
-| F1 | <⛔ \| ⚠️ \| ℹ️> | <path:line> | <problem> | <fix> | <reviewer \| orchestrator \| mechanical> |
+| F1 | <⛔ \| ⚠️ \| ℹ️> | <path:line> | <problem> | <fix> | <reviewer \| claim-evidence-reviewer for a `false claim:` row \| orchestrator \| mechanical> |
 
 ### Unchecked
 

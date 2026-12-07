@@ -92,14 +92,14 @@ run review.py head --pr <n> --expect <sha>
 Exit 1 means the head moved. Once per round:
 
 1. `gh pr checkout <n> --detach`
-2. `run report.py scope --pr <n> --work WORK --rescope`, and take the new `sha`.
+2. `run report.py scope --pr <n> --work WORK --rescope`, and take the new `sha`. It also
+   runs the mechanical checks again.
 3. `run review.py start --pr <n> --sha <sha>`
-4. `run report.py mechanical --pr <n> --work WORK`
-5. Non-null `workflowArgs`: run the workflow again, into the new `fanoutResult`.
+4. Non-null `workflowArgs`: run the workflow again, into the new `fanoutResult`.
 
 ## 5. Plan
 
-Spawn `wow-dev:verify-scenario-proposer` with `TREE`, every field of `proposer`, and the
+Spawn `wow-dev:verify-scenario-proposer` (`${CLAUDE_PLUGIN_ROOT}/ROSTER.md` §Researchers) with `TREE`, every field of `proposer`, and the
 flavor-compat findings. Write its JSON block to `WORK/proposal.json`.
 
 ```bash
@@ -110,8 +110,8 @@ Gate: exit 0. On errors, send them back to the proposer once; still failing: abo
 
 ## 6. Adjudicate and post
 
-When `prior` lists findings (or a second pass ran), read each at the new head. Then write
-`WORK/orchestrator.json`; every key is optional:
+When `prior` lists findings, read each at the new head. Then write
+`WORK/orchestrator.json`; every key is optional, and no other key is accepted:
 
 ```json
 {"resolved": {"F2": "what at which path:line fixes it"},
@@ -121,12 +121,18 @@ When `prior` lists findings (or a second pass ran), read each at the new head. T
 
 - A prior finding stays unless `resolved` names its ID. Resolve only what you read as fixed
   or shown wrong; an answer or a promise in a comment is neither.
-- `findings` is for a problem you found yourself. Check, title and conflict failures are
-  added for you.
+- A `false claim:` row is resolved only when the PR body and commits stop saying it, or a
+  probe you ran now proves it.
+- Never list a `mechanical` row in `resolved`: each is measured again.
+- `findings` is for a problem you found yourself. Check, title, conflict and false-claim
+  findings are added for you.
 
 ```bash
 run report.py render --work WORK
 ```
+
+After a second pass, first-pass findings get their IDs from this command. Read those it
+prints at the new head; for any the new commits fixed, add `resolved` and render again.
 
 ```bash
 run review.py head --pr <n> --expect <sha>

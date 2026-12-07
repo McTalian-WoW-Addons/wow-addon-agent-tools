@@ -9,8 +9,8 @@ Background for `SKILL.md`. `REPORT.md` is the shape of what `report.py render` w
 | `<!-- wow-dev:review-pr -->` | line 1 of a comment | the live report |
 | `<!-- wow-dev:review-pr:in-progress sha=<40> -->` | line 1 | placeholder of a running round |
 | `<!-- wow-dev:review-pr:superseded -->` | line 1 | an earlier report, collapsed |
-| `<!-- wow-dev:reviewed sha=<40> mode=<full\|incremental> since=<40\|-> [complete=no] -->` | above the first `###` | what the round covered |
-| `<!-- wow-dev:verify-plan` JSON `-->` | in `### In-game verification` | the plan `flavor-verify` reads |
+| `<!-- wow-dev:reviewed sha=<40> mode=<full\|incremental> since=<40\|-> last=<n> [complete=no] -->` | above the first `###` | what the round covered; the highest finding number given out |
+| `<!-- wow-dev:verify-plan` JSON `-->` | in `### In-game verification` | the plan, read back with `verify.py extract` |
 
 Only comments by the authenticated user count. Label: `wow-dev:reviewing`. Verdict labels: `review:changes`, `review:clean`, `verify:needed`, `verify:passed`, `verify:failed`. Statuses: `wow-dev/review`, `wow-dev/in-game`.
 
@@ -34,13 +34,17 @@ Only comments by the authenticated user count. Label: `wow-dev:reviewing`. Verdi
 - A round is incremental when the last report is complete and its SHA is an ancestor of the head. A rebase, or a merge of the base since then, makes it full.
 - Nothing changed since the last report: no agent runs; findings, unchecked items and the plan carry over, and the mechanical checks run again.
 - Prior findings carry into every round, full ones too, until `orchestrator.json` resolves them. Mechanical findings are measured again each round instead.
+- A finding repeats an earlier one when reviewer, problem and line match, the line followed through the new commits. A repeat can raise the severity, never lower it. Anything else is a new row.
+- A `false` claim is a `should` finding, so it carries like one. A later `proven` result does not remove it by itself.
+- Finding IDs are never reused.
+- An unchecked item carries until its reviewer has read the whole PR again.
 - `flavor-compat-reviewer` reads the whole PR every round: a guard can sit outside the new commits.
 
 ## Verdict
 
 | Verdict | When | `wow-dev/review` |
 | --- | --- | --- |
-| Changes needed | any `must` or `should` finding | failure |
+| Changes needed | any `must` or `should` finding; a `false` claim is one | failure |
 | Incomplete | no such finding, but a selected reviewer or the claim sweep did not run | error |
 | Clean — needs in-game check | neither, and a flavor is required | success |
 | Clean | neither, and none is | success |
@@ -56,13 +60,13 @@ A round where something did not run is marked `complete=no`, whatever its verdic
 | `finish` failed | run the same command again; it does not post twice |
 | `exactlyOne` false | read `verify.ownLiveReports`; run `finish` again |
 | `act` refuses | the live report is for another SHA or states another verdict: run `render` and `finish` again |
-| Head moved during the fan-out | `scope --rescope` reviews only the new commits, once. First-pass findings stay unless resolved |
+| Head moved during the fan-out | `scope --rescope` reviews only the new commits, once, and re-runs `mechanical`. First-pass findings stay unless resolved |
 | Head moved again, or after rendering | post for the reviewed SHA. `act` writes its statuses and leaves the PR's labels |
 | `render` rejects `plan.json` | the plan is for an older SHA: run stage 5 again |
 
 ## Checkout
 
-In place only in a spawned session's own worktree: a linked worktree on a `worktree-bridge-cse_*` branch, with a clean tree. The head is checked out detached, because git refuses a branch another worktree holds. After that the branch reads `HEAD`, so a second review in the same session uses `EnterWorktree`.
+In place only in a spawned session's own worktree: a linked worktree on a `worktree-bridge-cse_*` branch, with a clean tree. The head is checked out detached, because git refuses a branch another worktree holds. After that `review.py env` reports an empty branch, so a second review in the same session uses `EnterWorktree`.
 
 ## Why not
 
