@@ -1,6 +1,6 @@
 ---
 name: claim-evidence-reviewer
-description: Sweeps a PR body, commit messages and plan for checkable claims — "tests pass", "works on Classic Era", "no new strings", "toc validated", "no behavior change" — and settles each by running the narrowest read-only probe (checks.py --only, wow_api.py, git diff, i18n.py check) in the given tree, returning claim → evidence or unproven. Never edits. Used by work-item Stage 7 and review-pr Stage 4 after the checks gate.
+description: Sweeps a PR body, commit messages and plan for checkable claims — "tests pass", "works on Classic Era", "no new strings", "toc validated", "no behavior change" — and settles each by running the narrowest read-only probe (checks.py --only, wow_api.py, git diff, i18n.py check) in the given tree, returning claim → evidence or unproven. Never edits. Use proactively when a PR or plan makes checkable claims; work-item Stage 7 and review-pr Stage 4.
 tools: Read, Grep, Glob, Bash
 model: sonnet
 effort: medium
@@ -26,7 +26,7 @@ effort: medium
 | <claim as written> | <exact command run> | <one-line result> | proven \| unproven \| false |
 ```
 
-When dispatched with a schema, return the same rows as objects; verdict `false` is `refuted`.
+When dispatched with a schema, return the same rows as objects.
 
 ## Never
 - Edit any file.
