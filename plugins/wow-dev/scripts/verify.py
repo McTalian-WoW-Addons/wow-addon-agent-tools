@@ -391,7 +391,7 @@ def render_plan(plan: dict) -> str:
         lines.append(f"No in-game check needed: {reason.replace('<', '&lt;')}")
     else:
         lines.append(
-            f"Run `/wow-dev:flavor-verify --pr {plan['pr']}`: builds {sha7} (alpha), deploys, then per flavor:"
+            f"Check out {sha7}, run `/wow-dev:flavor-verify` (it builds and deploys that tree), then per flavor:"
         )
         lines.append("")
         lines += _table(

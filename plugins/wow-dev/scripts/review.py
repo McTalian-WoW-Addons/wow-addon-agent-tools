@@ -11,8 +11,7 @@ labels and commit statuses, and ``ready-check --apply`` marks a draft ready; not
 here approves, requests changes or merges. Everything else (``verdict`` and plain
 ``ready-check`` included) is read-only, and nothing changes the checkout.
 Exit codes: 0 ok, 1 fail (``head``: the PR head moved; ``finish``: not exactly one
-live report; ``verdict``: a clean result with a reviewer that did not run; ``act``:
-no own report at the sha, or one stating another verdict; ``ready-check --apply``: not
+live report; ``act``: no own report at the sha, or one stating another verdict; ``ready-check --apply``: not
 marked), 2 usage (unreadable or invalid input file).
 """
 
@@ -52,7 +51,7 @@ _TRUNCATED = "\n\n_(truncated)_"
 _WRAPPER_OPEN = "<details><summary>Superseded by "
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
 _HUNK_RE = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@")
-_VERDICT_RE = re.compile(r"^>\s*\*\*(Changes needed|Clean — needs in-game check|Clean)\*\*", re.M)
+_VERDICT_RE = re.compile(r"^>\s*\*\*(Changes needed|Incomplete|Clean — needs in-game check|Clean)\*\*", re.M)
 _FENCE_RE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)")
 _C_ESCAPE_RE = re.compile(rb"\\([0-7]{3}|.)", re.DOTALL)
 _C_ESCAPES = {b"a": b"\a", b"b": b"\b", b"t": b"\t", b"n": b"\n", b"v": b"\v", b"f": b"\f", b"r": b"\r"}
@@ -60,6 +59,7 @@ _VERDICTS = {
     "Changes needed": "changes",
     "Clean": "clean",
     "Clean — needs in-game check": "clean-needs-ingame",
+    "Incomplete": "incomplete",
 }
 _VERDICT_TEXT = {code: text for text, code in _VERDICTS.items()}
 REVIEW_CONTEXT = "wow-dev/review"
@@ -71,7 +71,7 @@ VERDICT_LABELS = {
     "verify:passed": ("0e8a16", "The in-game check passed"),
     "verify:failed": ("b60205", "The in-game check failed"),
 }
-_STATUS_STATES = {REVIEW_CONTEXT: ("success", "failure"), IN_GAME_CONTEXT: ("pending", "success")}
+_STATUS_STATES = {REVIEW_CONTEXT: ("success", "failure", "error"), IN_GAME_CONTEXT: ("pending", "success")}
 _NO_INGAME = "no in-game check needed"
 _INGAME_NEEDED = "in-game check needed: "
 _VERIFY_LABEL = {
@@ -157,7 +157,9 @@ def _unfenced_lines(text: str) -> list[str]:
 
 
 def live_report(comment: dict) -> dict | None:
-    """Return ``{id,url,reviewedSha,verdict}`` for a live review report, else None."""
+    """Return ``{id,url,reviewedSha,verdict,complete,lastId}`` for a live review
+    report, else None. ``complete`` is false when a selected reviewer did not run;
+    ``lastId`` is the highest finding number the PR's reports have given out."""
     body = comment["body"]
     if not _markers.first_line_is(body, "review-pr"):
         return None
@@ -180,11 +182,15 @@ def live_report(comment: dict) -> dict | None:
     if since != "-" and not _SHA_RE.fullmatch(since):
         return None
     box = _VERDICT_RE.search(preamble)
+    last = digest.get("last", "")
+    verdict_code = _VERDICTS[box.group(1)] if box else None
     return {
         "id": comment["id"],
         "url": comment["url"],
         "reviewedSha": digest["sha"],
-        "verdict": _VERDICTS[box.group(1)] if box else None,
+        "verdict": verdict_code,
+        "complete": digest.get("complete") != "no" and verdict_code not in (None, "incomplete"),
+        "lastId": int(last) if last.isdecimal() else 0,
     }
 
 
@@ -209,6 +215,18 @@ def report_findings(body: str) -> list[dict]:
     return [dict(zip(keys, row)) for row in rows[2:]]
 
 
+def report_unchecked(body: str) -> list[str]:
+    """Bullets under ``### Unchecked``."""
+    out: list[str] = []
+    in_section = False
+    for line in _unfenced_lines(body):
+        if line.startswith("### "):
+            in_section = line.strip() == "### Unchecked"
+        elif in_section and line.startswith("- "):
+            out.append(line[2:].strip())
+    return out
+
+
 def prior(number: int) -> dict:
     """Only reports authored by the authenticated user count; anyone else's
     comment is untrusted text, whatever its first line says."""
@@ -218,12 +236,17 @@ def prior(number: int) -> dict:
     report, context = None, None
     if own:
         last, report = own[-1]
-        context = {"login": last["login"], "findings": report_findings(last["body"])}
+        context = {
+            "login": last["login"],
+            "findings": report_findings(last["body"]),
+            "unchecked": report_unchecked(last["body"]),
+        }
     return {
         "me": me,
         "ownLastReport": report,
         "priorContext": context,
-        "mode": "incremental-eligible" if own else "full",
+        # An incomplete round is no base: what did not run would never see its range.
+        "mode": "incremental-eligible" if report and report["complete"] else "full",
     }
 
 
@@ -421,11 +444,14 @@ def _read_json(path: Path, flag: str) -> object:
 
 def read_findings(path: Path) -> tuple[list[dict], list[str]]:
     """``(standing findings, reviewers that did not run)`` from a bare array or a
-    fan-out result."""
+    fan-out result, whose ``false`` claims count as ``should`` findings."""
     data = _read_json(path, "--findings")
-    rows, skipped = data, []
+    rows, skipped, claims = data, [], []
     if isinstance(data, dict):
         rows, skipped = data.get("findings"), data.get("reviewersSkipped", [])
+        claims = data.get("claims", [])
+    if not isinstance(claims, list) or not all(isinstance(c, dict) for c in claims):
+        C.die("--findings: claims needs a list of objects", C.USAGE)
     if not isinstance(skipped, list) or not all(
         isinstance(r, dict) and isinstance(r.get("name"), str) for r in skipped
     ):
@@ -434,6 +460,7 @@ def read_findings(path: Path) -> tuple[list[dict], list[str]]:
         isinstance(r, dict) and r.get("severity") in ("must", "should", "info") for r in rows
     ):
         C.die("--findings needs a list of objects with severity must, should or info", C.USAGE)
+    rows = rows + [{"severity": "should"} for c in claims if c.get("verdict") == "false"]
     return rows, [r["name"] for r in skipped if r.get("why") in _DID_NOT_RUN]
 
 
@@ -452,9 +479,13 @@ def _clip(text: str) -> str:
     return text if len(text) <= _STATUS_CAP else text[: _STATUS_CAP - 1] + "…"
 
 
-def _labels_for(changes: bool, needs_ingame: bool) -> dict:
-    add = ["review:changes" if changes else "review:clean"]
-    remove = ["review:clean" if changes else "review:changes"]
+def _labels_for(code: str, needs_ingame: bool) -> dict:
+    if code == "incomplete":
+        add, remove = [], ["review:changes", "review:clean"]
+    elif code == "changes":
+        add, remove = ["review:changes"], ["review:clean"]
+    else:
+        add, remove = ["review:clean"], ["review:changes"]
     # A verify:passed or verify:failed label speaks for an earlier commit.
     remove += ["verify:passed", "verify:failed"]
     (add if needs_ingame else remove).append("verify:needed")
@@ -465,26 +496,22 @@ def verdict(findings: list[dict], plan: dict, did_not_run: list[str] | None = No
     must = sum(f["severity"] == "must" for f in findings)
     should = sum(f["severity"] == "should" for f in findings)
     flavors = [f["name"] for f in plan["flavors"] if f["required"]]
-    changes = bool(must or should)
-    if changes:
+    if must or should:
         code = "changes"
+        state, description = "failure", f"{must} must, {should} should findings"
     elif did_not_run:
-        C.die(f"no clean verdict: did not run: {', '.join(did_not_run)}", C.FAIL)
+        code = "incomplete"
+        state, description = "error", _clip(f"did not run: {', '.join(did_not_run)}")
     else:
         code = "clean-needs-ingame" if flavors else "clean"
+        state, description = "success", "no must or should findings"
     return {
         "verdict": code,
         "pr": plan["pr"],
         "sha": plan["sha"],
-        "labels": _labels_for(changes, bool(flavors)),
+        "labels": _labels_for(code, bool(flavors)),
         "statuses": [
-            {
-                "context": REVIEW_CONTEXT,
-                "state": "failure" if changes else "success",
-                "description": f"{must} must, {should} should findings"
-                if changes
-                else "no must or should findings",
-            },
+            {"context": REVIEW_CONTEXT, "state": state, "description": description},
             {
                 "context": IN_GAME_CONTEXT,
                 "state": "pending" if flavors else "success",
@@ -511,12 +538,12 @@ def read_verdict(path: Path, number: int, sha: str) -> dict:
             and all(isinstance(s["description"], str) for s in rows.values())
         )
         if valid:
-            changes = code == "changes"
             needs = rows[IN_GAME_CONTEXT]["state"] == "pending"
+            state = {"changes": "failure", "incomplete": "error"}.get(code, "success")
             valid = (
-                data["labels"] == _labels_for(changes, needs)
-                and (rows[REVIEW_CONTEXT]["state"] == "failure") == changes
-                and (changes or needs == (code == "clean-needs-ingame"))
+                data["labels"] == _labels_for(code, needs)
+                and rows[REVIEW_CONTEXT]["state"] == state
+                and (state != "success" or needs == (code == "clean-needs-ingame"))
             )
         subject = (data["pr"], data["sha"])
     except (KeyError, TypeError):
