@@ -134,8 +134,8 @@ def _cites_private(value: object, tree: str) -> bool:
 
 def _redact_row(row: object, tree: str) -> object:
     """A report row that cites a private path, or a claim probed in a private
-    source, says nothing it learned there: its free text is withheld, and a claim
-    is unproven. Only the probe is searched, so a row may still name what the
+    source, says nothing it learned there: its free text is withheld, and a
+    proven claim is unproven. Only the probe is searched, so a row may still name what the
     owner has to check."""
     if not isinstance(row, dict) or not (
         _cites_private(row, tree) or _PRIVATE_PROBE_RE.search(row.get("probe", ""))
@@ -145,7 +145,8 @@ def _redact_row(row: object, tree: str) -> object:
     out.update({k: WITHHELD for k in _FREE_TEXT if k in out})
     if "premise" in out:
         out["premise"] = ""
-    if "claim" in out:
+    # A withheld proof proves nothing; a false claim must keep gating.
+    if out.get("verdict") == "proven":
         out["verdict"] = "unproven"
     if "refuter" in out:
         out["refuter"] = {"why": WITHHELD}

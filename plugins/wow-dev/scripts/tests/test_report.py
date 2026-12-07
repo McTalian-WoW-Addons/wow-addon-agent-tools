@@ -464,8 +464,8 @@ class ReviewFindingTests(RoundTestCase):
                     self.render(expect=2)
 
 
-def claim(probe: str, result: str, verdict: str = "false") -> dict:
-    return {"claim": "the setting is on", "probe": probe, "result": result, "verdict": verdict, "probeKind": "other"}
+def claim(probe: str, result: str, verdict: str = "proven", text: str = "the setting is on") -> dict:
+    return {"claim": text, "probe": probe, "result": result, "verdict": verdict, "probeKind": "other"}
 
 
 class PrivatePathTests(RoundTestCase):
@@ -503,7 +503,7 @@ class PrivatePathTests(RoundTestCase):
 
     def test_the_tree_and_the_plugin_are_not_private(self):
         probe = f"git -C {self.root} diff {self.root}/one.lua; uv run {report.PLUGIN_DIR}/scripts/i18n.py check"
-        result, body = self.first_round(fanout(claims=[claim(probe, f"clean in {self.root}.")]))
+        result, body = self.first_round(fanout(claims=[claim(probe, f"clean in {self.root}.", "false")]))
         self.assertIn("git -C . diff one.lua; uv run ${CLAUDE_PLUGIN_ROOT}/scripts/i18n.py check", body)
         self.assertIn("clean in ..", body)
         self.assertEqual(len(result["findings"]), 1)
@@ -554,6 +554,17 @@ class PrivatePathTests(RoundTestCase):
         for text in ("a ~= b", "takes ~5 s", "type /home in chat", "docs/home/index.md", "https://x.io/Users/a"):
             with self.subTest(text=text):
                 self.assertFalse(report._cites_private(text, str(self.root)))
+
+    def test_a_withheld_false_claim_stays_false(self):
+        rows = [
+            claim("git grep -n credentials -- one.lua", "SECRET-VALUE", "false", "no literals"),
+            claim("git diff -- one.lua", "the line now writes to $HOME", "false", "no behavior change"),
+        ]
+        result, body = self.first_round(fanout(claims=rows))
+        self.assertEqual(result["verdict"], "changes")
+        self.assertEqual(len(result["findings"]), 2)
+        self.assertEqual(body.count("| false |"), 2)
+        self.assertNotIn("SECRET-VALUE", body)
 
 
 class MergeRowTests(RoundTestCase):
