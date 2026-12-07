@@ -61,6 +61,7 @@ def raw_pr(files: list[dict]) -> dict:
         "files": files,
         "mergeable": "CONFLICTING",
         "mergeStateStatus": "DIRTY",
+        "state": "OPEN",
     }
 
 
@@ -86,13 +87,13 @@ class ReadTests(GhTestCase):
             runner.calls,
             [[
                 "gh", "pr", "view", "7", "--json",
-                "number,title,body,author,isDraft,headRefOid,headRefName,baseRefName,url,labels,files,mergeable,mergeStateStatus",
+                "number,title,body,author,isDraft,headRefOid,headRefName,baseRefName,url,labels,files,mergeable,mergeStateStatus,state",
             ]],
         )  # fmt: skip
         self.assertEqual(
             list(result),
             ["number", "title", "body", "author", "isDraft", "headSha", "headRef",
-             "baseRef", "url", "labels", "files", "mergeable", "mergeStateStatus"],
+             "baseRef", "url", "labels", "files", "mergeable", "mergeStateStatus", "state"],
         )  # fmt: skip
         self.assertEqual(
             (result["mergeable"], result["mergeStateStatus"]), ("CONFLICTING", "DIRTY")
@@ -155,13 +156,9 @@ class ReadTests(GhTestCase):
         )
 
     def test_check_runs(self):
-        runner = self.fake(
-            {"check_runs": [{"name": "n", "status": "completed", "conclusion": "failure"}]}
-        )
-        self.assertEqual(
-            _gh.check_runs("abc"),
-            [{"name": "n", "status": "completed", "conclusion": "failure"}],
-        )
+        run = {"name": "n", "status": "completed", "conclusion": "failure"}
+        runner = self.fake({"check_runs": [run | {"id": 3, "app": {"slug": "ci"}}]})
+        self.assertEqual(_gh.check_runs("abc"), [run | {"id": 3, "app": "ci"}])
         self.assertEqual(
             runner.calls, [["gh", "api", "--paginate", f"{REPO_PATH}/commits/abc/check-runs"]]
         )

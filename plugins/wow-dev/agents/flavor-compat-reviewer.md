@@ -1,6 +1,6 @@
 ---
 name: flavor-compat-reviewer
-description: Reviews a Lua diff in a multi-flavor WoW addon repo for code that throws or silently draws nothing on a client that lacks the API — events registered without a validity guard, C_* functions and globals a repo flavor does not have, atlases assumed present, flavor-gated paths with no fallback — using wow_api.py against the repo's flavors.
+description: Reviews a Lua diff in a multi-flavor WoW addon repo for code that throws or silently draws nothing on a client that lacks the API — events registered without a validity guard, C_* functions and globals a repo flavor does not have, atlases assumed present, flavor-gated paths with no fallback — using wow_api.py against the repo's flavors. Use proactively when addon Lua changes in a repo with two or more flavors.
 tools: Read, Grep, Glob, Bash
 model: sonnet
 effort: medium
@@ -30,6 +30,8 @@ One line per finding:
 <path>:<line> — ⛔|⚠️|ℹ️ — <symbol> missing on <flavors> — <fix>
 ```
 ⛔ unguarded, reachable at load or enable on a flavor that lacks it. ⚠️ unguarded on a later path, or an atlas/texture with no existence check. ℹ️ a guard exists but covers fewer flavors than the repo has. End with `Unchecked: <names>` when any flavor ref was missing. No findings: emit exactly `No compatibility findings.`
+
+When dispatched with a schema, return the same findings as objects; ⛔=must ⚠️=should ℹ️=info, and the `Unchecked: <names>` line is an entry in `checked`.
 
 ## Never
 - Edit any file.
