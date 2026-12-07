@@ -464,6 +464,258 @@ class ReviewFindingTests(RoundTestCase):
                     self.render(expect=2)
 
 
+def claim(probe: str, result: str, verdict: str = "proven", text: str = "the setting is on") -> dict:
+    return {"claim": text, "probe": probe, "result": result, "verdict": verdict, "probeKind": "other"}
+
+
+class PrivatePathTests(RoundTestCase):
+    def test_a_claim_proved_from_a_private_file_is_unproven_and_says_nothing(self):
+        probes = (
+            "cat ~/.claude/settings.json",
+            "grep key /home/someone/.netrc",
+            "jq . $HOME/.claude.json",
+            "type C:\\Users\\someone\\token",
+            "cd ~ && cat .netrc",
+        )
+        result, body = self.first_round(fanout(claims=[claim(p, "SECRET-VALUE") for p in probes]))
+        for leak in ("SECRET-VALUE", "someone", ".netrc", "settings.json", ".claude.json"):
+            self.assertNotIn(leak, body)
+        self.assertEqual(body.count("| unproven |"), len(probes))
+        self.assertEqual(result["findings"], [])
+
+    def test_a_claim_probed_in_a_private_source_with_no_path_is_withheld(self):
+        probes = (
+            "parse that session's transcript",
+            "check settings.json for additionalDirectories",
+            "read the run record promptPreview",
+            "grep abc.jsonl",
+            "look at the user settings",
+        )
+        result, body = self.first_round(fanout(claims=[claim(p, "SECRET-VALUE") for p in probes]))
+        self.assertNotIn("SECRET-VALUE", body)
+        self.assertEqual(body.count("| unproven |"), len(probes))
+        self.assertEqual(result["findings"], [])
+
+    def test_what_the_owner_must_check_is_kept(self):
+        row = claim("none", "owner must check: settings.json has no Read rule", "unproven")
+        _, body = self.first_round(fanout(claims=[row]))
+        self.assertIn("owner must check: settings.json has no Read rule", body)
+
+    def test_the_tree_and_the_plugin_are_not_private(self):
+        probe = f"git -C {self.root} diff {self.root}/one.lua; uv run {report.PLUGIN_DIR}/scripts/i18n.py check"
+        result, body = self.first_round(fanout(claims=[claim(probe, f"clean in {self.root}.", "false")]))
+        self.assertIn("git -C . diff one.lua; uv run ${CLAUDE_PLUGIN_ROOT}/scripts/i18n.py check", body)
+        self.assertIn("clean in ..", body)
+        self.assertEqual(len(result["findings"]), 1)
+        self.assertNotIn("withheld", body)
+
+    def test_no_row_or_note_carries_a_private_path(self):
+        leak = "~/.claude/projects/x/session.jsonl says SECRET-VALUE"
+        row = found(leak)
+        self.new_round()
+        self.mechanical()
+        self.write(
+            "fanout-1.json",
+            fanout(
+                findings=[row],
+                refuted=[found("p") | {"refuter": {"why": leak}}],
+                outOfRange=[found(leak)],
+                reviewersSkipped=[{"name": "x", "why": leak}],
+                unadjudicated=[{"reviewer": "x", "problem": leak}],
+                unchecked=[{"reviewer": "x", "note": leak}],
+            ),
+        )
+        self.write(
+            "orchestrator.json",
+            {"findings": [{"severity": "info", "problem": leak, "fix": "f"}], "notes": [leak]},
+        )
+        self.plan()
+        result, body = self.render()
+        self.assertNotIn("SECRET-VALUE", body + json.dumps(result))
+        self.assertNotIn("session.jsonl", body + json.dumps(result))
+        self.assertIn(report.WITHHELD, body)
+        self.assertIn("one.lua:1", body)
+
+    def test_an_earlier_report_is_not_repeated(self):
+        _, body = self.first_round(fanout(findings=[found("harmless")]))
+        self.post(body.replace("harmless", "/home/someone/x holds SECRET-VALUE"))
+        _, body = self.first_round(fanout())
+        self.assertNotIn("SECRET-VALUE", body)
+        self.assertIn("| F1 |", body)
+
+    def test_a_tree_under_a_home_directory_hides_nothing_outside_it(self):
+        tree = "/home/someone/repo"
+        self.assertEqual(report._clean(f"{tree}/a.lua in {tree}", tree), "a.lua in .")
+        for text in (f"{tree}/../secrets", f"{tree}-private/key", "/home/someone/.netrc"):
+            with self.subTest(text=text):
+                self.assertTrue(report._cites_private(text, tree))
+
+    def test_ordinary_text_is_left_alone(self):
+        for text in ("a ~= b", "takes ~5 s", "type /home in chat", "docs/home/index.md", "https://x.io/Users/a"):
+            with self.subTest(text=text):
+                self.assertFalse(report._cites_private(text, str(self.root)))
+
+    def test_a_withheld_false_claim_stays_false(self):
+        rows = [
+            claim("git grep -n credentials -- one.lua", "SECRET-VALUE", "false", "no literals"),
+            claim("git diff -- one.lua", "the line now writes to $HOME", "false", "no behavior change"),
+        ]
+        result, body = self.first_round(fanout(claims=rows))
+        self.assertEqual(result["verdict"], "changes")
+        self.assertEqual(len(result["findings"]), 2)
+        self.assertEqual(body.count("| false |"), 2)
+        self.assertNotIn("SECRET-VALUE", body)
+
+    def test_distinct_withheld_findings_do_not_merge(self):
+        one, two = found("~/.fake-rc sets one"), found("~/.fake-rc sets two")
+        self.new_round()
+        self.mechanical()
+        self.write("fanout-1.json", fanout(findings=[one, two, one]))
+        own = [{"severity": s, "problem": f"~/.fake-rc {s}", "fix": "f"} for s in ("must", "should")]
+        self.write("orchestrator.json", {"findings": own})
+        self.plan()
+        result, body = self.render()
+        self.assertEqual(len(result["findings"]), 4)
+        self.post(body)
+        self.head = commit(self.root, "two.lua", "two\n")
+        self.new_round()
+        self.mechanical()
+        self.plan()
+        self.write("fanout-1.json", fanout(findings=[found("~/.fake-rc sets three")]))
+        self.write("orchestrator.json", {"resolved": {"F1": "gone"}})
+        result, _ = self.render()
+        self.assertEqual(len(result["findings"]), 4)
+
+    def test_a_carried_unchecked_line_is_withheld(self):
+        note = {"reviewer": "flavor-compat-reviewer", "note": "Unchecked: harmless"}
+        _, body = self.first_round(fanout(unchecked=[note]))
+        self.post(body.replace("Unchecked: harmless", "Unchecked: ~/.fake-rc holds FAKE-VALUE"))
+        result, body = self.first_round(fanout())
+        self.assertNotIn("FAKE-VALUE", body + json.dumps(result))
+        self.assertIn(f"flavor-compat-reviewer — {report.WITHHELD}", body)
+
+    def test_a_withheld_reason_resolves_nothing(self):
+        _, body = self.first_round(fanout(findings=[found("harmless")]))
+        self.post(body)
+        self.new_round()
+        self.mechanical()
+        self.plan()
+        self.write("orchestrator.json", {"resolved": {"F1": "~/.fake-rc shows it is fixed"}})
+        result, body = self.render()
+        self.assertEqual((result["verdict"], [f["id"] for f in result["findings"]]), ("changes", ["F1"]))
+        self.assertIn("F1 not resolved", body)
+
+    def test_more_forms_are_caught(self):
+        tree = "/tmp/fake-tree"
+        paths = (
+            "ls -A ~", "find ~ -name x", "grep -r key ~", "ls '~' | wc", "cat ../../.netrc", "ls ../..",
+            "cat ../.netrc", "type ~\\.fake\\t", "type $env:USERPROFILE\\t", "type %HOMEPATH%\\t",
+            "cat /mnt/c/Users/fake/token", "cat /c/Users/fake/token", "grep -f/home/fake/pat x",
+        )  # fmt: skip
+        for text in paths:
+            with self.subTest(text=text):
+                self.assertTrue(report._cites_private(text, tree))
+        for probe in ("check the user's settings", "check the settings file", "read the credential file",
+                      "read user-settings", "check the owner's settings"):  # fmt: skip
+            with self.subTest(probe=probe):
+                self.assertEqual(report._redact_row(claim(probe, "x"), tree)["verdict"], "unproven")
+
+    def test_unshown_fields_withhold_nothing(self):
+        row = found("nil deref") | {"why": "see ~/.fake-rc", "premise": "grep ~/code/x for it"}
+        refuted = found("gone") | {"why": "~/.fake-rc", "refuter": {"why": "not there"}}
+        result, body = self.first_round(fanout(findings=[row], refuted=[refuted]))
+        self.assertEqual(result["findings"][0]["problem"], "nil deref")
+        self.assertIn("not there", body)
+        self.assertNotIn("withheld", body)
+
+    def test_known_checkouts_do_not_over_withhold(self):
+        tree = "/home/fake/repo"
+        with (
+            mock.patch.object(Path, "home", return_value=Path("/home/fake")),
+            mock.patch.dict(os.environ, {"WOW_UI_SOURCE": "/home/fake/src/wow-ui-source"}),
+        ):
+            for text in (
+                "git -C ~/src/wow-ui-source grep x", "$HOME/src/wow-ui-source/a.lua", "$HOME/repo/a.lua",
+                "${HOME}/repo/a.lua", f"{tree}/Addon/...", f"ls {report.PLUGIN_DIR}",
+            ):  # fmt: skip
+                with self.subTest(text=text):
+                    self.assertFalse(report._cites_private(text, tree))
+            self.assertTrue(report._cites_private("~/src/wow-ui-source/../x", tree))
+        for probe in ("git diff -- Transcript.lua", "grep configure-aws-credentials .github"):
+            with self.subTest(probe=probe):
+                self.assertEqual(report._redact_row(claim(probe, "x"), tree)["verdict"], "proven")
+
+    def test_a_transcript_data_file_is_still_a_transcript(self):
+        row = report._redact_row(claim("cat transcript.json", "x"), "/tmp/fake-tree")
+        self.assertEqual(row["verdict"], "unproven")
+
+    def test_an_unusable_source_setting_changes_no_text(self):
+        text = "must false agent returned nothing src/a.lua ~/.fake-rc"
+        for value in ("", "/", "//", "src", "~", "/home", "/home/fake/", "~nobody-here/x"):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {"HOME": "/home/fake", "WOW_UI_SOURCE": value}):
+                self.assertEqual(report._relative(text, "/tmp/fake-tree"), text)
+
+    def test_an_empty_source_setting_means_the_default(self):
+        with mock.patch.dict(os.environ, {"HOME": "/home/fake", "WOW_UI_SOURCE": ""}):
+            self.assertFalse(report._cites_private("~/code/wow-ui-source/a.lua", "/tmp/fake-tree"))
+
+    def test_a_source_setting_with_a_tilde_is_expanded(self):
+        with mock.patch.dict(os.environ, {"HOME": "/home/fake", "WOW_UI_SOURCE": "~/src/ui"}):
+            self.assertFalse(report._cites_private("/home/fake/src/ui/a.lua", "/tmp/fake-tree"))
+
+    def test_an_empty_source_setting_cannot_clear_a_report(self):
+        with mock.patch.dict(os.environ, {"WOW_UI_SOURCE": ""}):
+            result, _ = self.first_round(fanout(findings=[found("harmless")]))
+        self.assertEqual(result["verdict"], "changes")
+
+    def test_a_pathological_rule_cannot_change_the_verdict(self):
+        scripted = {
+            "id": "S1", "title": "t", "kind": "eyeball", "flavors": ["retail"], "tags": [], "suite": None,
+            "cases": [], "suggestedStep": None, "steps": ["look"], "reason": "appearance", "source": "diff",
+        }  # fmt: skip
+        profile = {"verify": None, "flavors": [{"name": "retail"}]}
+        proposal = {"scenarios": [scripted], "flavors": [{"name": "retail", "required": True, "why": "w", "words": ""}]}
+        cases = {
+            "incomplete": fanout(reviewersSkipped=[{"name": "commit-type-reviewer", "why": "agent returned nothing"}]),
+            "changes-claim": fanout(claims=[claim("git diff", "x", "false")]),
+            "changes-finding": fanout(findings=[found("harmless")]),
+            "clean-needs-ingame": fanout(refuted=[found("p") | {"refuter": {"why": "no"}}]),
+        }
+        # Every string it is given gets rewritten, and reads as private.
+        broken = (
+            mock.patch.object(report, "_relative", lambda text, tree: f"{text}X"),
+            mock.patch.object(report, "_PRIVATE_RE", re.compile(r".+")),
+        )
+        for name, result in cases.items():
+            with self.subTest(name=name):
+                self.new_round()
+                self.mechanical()
+                self.write("fanout-1.json", result)
+                self.write("plan.json", verify.build_plan(profile, "o/r", 7, self.head, proposal))
+                want, before = self.render()
+                with broken[0], broken[1]:
+                    got, after = self.render()
+                self.assertTrue(name.startswith(want["verdict"]), want["verdict"])
+                for key in ("verdict", "sha", "didNotRun"):
+                    self.assertEqual(got[key], want[key])
+                for key in ("id", "severity", "reviewer"):
+                    self.assertEqual([f[key] for f in got["findings"]], [f[key] for f in want["findings"]])
+                marker = r"<!-- wow-dev:reviewed [^>]*>"
+                self.assertEqual(re.findall(marker, after), re.findall(marker, before))
+                plans = [json.loads(re.search(r"wow-dev:verify-plan\n(.*?)\n-->", b, re.S)[1]) for b in (before, after)]
+                for plan in plans:
+                    for s in plan["scenarios"]:
+                        del s["title"], s["steps"], s["reason"]
+                    for f in plan["flavors"]:
+                        del f["why"]
+                    plan.pop("reason", None)
+                self.assertEqual(plans[1], plans[0])
+
+    def test_a_plural_source_file_is_not_a_transcript(self):
+        row = report._redact_row(claim("git diff -- Transcripts.lua", "x"), "/tmp/fake-tree")
+        self.assertEqual(row["verdict"], "proven")
+
+
 class MergeRowTests(RoundTestCase):
     def test_github_and_local_probe(self):
         self.assertEqual(report.merge_row(self.root, "MERGEABLE", "main")["status"], "PASS")

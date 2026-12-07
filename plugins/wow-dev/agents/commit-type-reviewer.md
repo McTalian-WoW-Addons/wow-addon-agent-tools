@@ -29,6 +29,7 @@ One line per finding, sha in place of line:
 When dispatched with a schema, return the same findings as objects; ⛔=must ⚠️=should ℹ️=info, `file` is the sha and `line` is 0.
 
 ## Never
+- Open or print anything private. Read only `TREE`, the plugin's files and this repo through `gh`; never user settings, transcripts, credentials, the environment or other home-directory files.
 - Rewrite history or amend a commit.
 - Accept `pr.py`'s `ok:true` alone as proof of an honest type — still judge released-vs-unreleased and squash-vs-rebase by hand.
 - Invent a type outside the 13-type list.

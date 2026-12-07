@@ -15,7 +15,10 @@ Exit codes: 0 ok, 1 fail (head not checked out, a failed probe, gh error),
 
 import argparse
 import contextlib
+import copy
+import hashlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -52,6 +55,40 @@ _RANK = ("info", "should", "must")
 _SPAN_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@", re.M)
 MECHANICAL = "mechanical"
 ORCHESTRATOR = "orchestrator"
+PLUGIN_DIR = SCRIPTS.parent
+PRIVATE = "[private path]"
+WITHHELD = "withheld: it cites a private source"
+# A probe of one of these, with or without a path to it.
+_PRIVATE_PROBE_RE = re.compile(
+    # Not a source file named after one, such as Transcript.lua.
+    r"transcript(?!s?\.(?:lua|py|js|ts|xml|md)\b)|\.jsonl\b|\bsettings(?:\.local)?\.json\b|\.claude\.json\b"
+    r"|\b(?:user|owner|claude(?: code)?)(?:['’]s)?[ -]settings\b|\bsettings files?\b"
+    r"|\brun records?\b|(?<![\w-])credentials|\bcredential files?\b",
+    re.I,
+)
+# A home directory, however it is written, with whatever path follows it.
+_PRIVATE_RE = re.compile(
+    r"""(?:(?<![\w.~-])~(?:[A-Za-z_][\w.-]*)?[\\/]
+        # A tilde on its own; "~ 5 s" and Lua's "~=" are not one.
+        |(?<![^\s"'`=(])~(?![^\s"'`;|&)])(?!\s*\d)
+        # Two levels up, or one up into a hidden file.
+        |(?<![\w.-])\.\./(?=\.\.(?![\w.-])|\.\w)
+        |(?:(?<![\w.-])|(?<=\ -\w))(?:/var)?/home/(?=[\w.-])
+        |(?<![\w.-])(?:/mnt)?/[a-z]/Users/(?=[\w.-])
+        |(?<![\w.-])/Users/(?=[\w.-])
+        |(?<![\w.-])/root(?![\w.-])
+        |\$\{?HOME\b\}?
+        |%(?:USERPROFILE|APPDATA|LOCALAPPDATA|HOMEPATH)%
+        |\$env:(?:USERPROFILE|APPDATA|LOCALAPPDATA|HOMEPATH)\b
+        |\b[A-Za-z]:[\\/]+Users[\\/]+)
+        [^\s`"'|<>()\[\]{},;]*""",
+    re.X,
+)
+# The free text of a row: all of it goes when any of it cites a private path.
+_FREE_TEXT = ("probe", "result", "problem", "why", "fix", "note")
+# The only fields ever rewritten. The others (verdict, severity, IDs, names)
+# decide something and stay as written.
+_CELLS = (*_FREE_TEXT, "claim", "file", "where")
 
 
 def _load(path: Path) -> object:
@@ -63,6 +100,130 @@ def _load(path: Path) -> object:
 
 def _sorted_union(a: list, b: list) -> list:
     return list(dict.fromkeys([*a, *b]))
+
+
+# --------------------------------------------------------------------------
+# private paths
+# --------------------------------------------------------------------------
+
+
+def _source_root(home: str) -> str | None:
+    """The wow-ui-source checkout, or None for a setting that cannot be one: not
+    absolute, or "/", a home directory or above one, which would rewrite or
+    expose far more than a checkout."""
+    # An empty setting means wow_api.py's default.
+    raw = os.environ.get("WOW_UI_SOURCE") or f"{home}/code/wow-ui-source"
+    root = os.path.normpath(os.path.expanduser(raw))
+    if not os.path.isabs(root) or not root.strip("/") or f"{home}/".startswith(f"{root}/"):
+        return None
+    return root
+
+
+def _relative(text: str, tree: str) -> str:
+    """*text* with the reviewed tree, the plugin and the API source checkout, which
+    may all sit under a home directory, written without it. A path that climbs
+    out keeps it."""
+    home = str(Path.home())
+    roots = ((tree, ""), (str(PLUGIN_DIR), "${CLAUDE_PLUGIN_ROOT}"), (_source_root(home), "wow-ui-source"))
+    for root, name in roots:
+        if root is None:
+            continue
+        forms = [root]
+        if root.startswith(f"{home}/"):
+            forms += [short + root[len(home) :] for short in ("~", "$HOME", "${HOME}")]
+        for form in forms:
+            # Not followed by a ".." segment anywhere in the same path.
+            inside = re.escape(form) + r"""(?![^\s"'`]*/\.\.(?![\w.-]))"""
+            if not name:
+                text = re.sub(inside + "/", "", text)
+            text = re.sub(inside + r"(?!\.?[\w-])", lambda _: name or ".", text)
+    return text
+
+
+def _map_text(value: object, fn) -> object:
+    """*value* with *fn* applied to every string in it."""
+    if isinstance(value, str):
+        return fn(value)
+    if isinstance(value, list):
+        return [_map_text(v, fn) for v in value]
+    if isinstance(value, dict):
+        return {k: _map_text(v, fn) for k, v in value.items()}
+    return value
+
+
+def _clean(value: object, tree: str) -> object:
+    """*value* with every private path in it replaced."""
+    return _map_text(value, lambda s: _PRIVATE_RE.sub(PRIVATE, _relative(s, tree)))
+
+
+def _cites_private(value: object, tree: str) -> bool:
+    return _clean(value, tree) != _map_text(value, lambda s: _relative(s, tree))
+
+
+def _withheld(text: str, tree: str) -> str:
+    """The placeholder for *text*, tagged so that two different ones never read as
+    the same finding, in this round or a later one."""
+    flat = " ".join(_relative(text, tree).lower().split()).rstrip(".!?;:,")
+    return f"{WITHHELD} (#{hashlib.sha256(flat.encode()).hexdigest()[:6]})"
+
+
+def _redact_line(line: str, tree: str) -> str:
+    """A ``reviewer — note`` line of the Unchecked list."""
+    reviewer, sep, note = line.partition(" — ")
+    if not sep:
+        reviewer, note = "", line
+    note = _withheld(note, tree) if _cites_private(note, tree) else _clean(note, tree)
+    return f"{reviewer}{sep}{note}"
+
+
+def _redact_row(row: dict, tree: str) -> dict:
+    """A report row that cites a private path, or a claim probed in a private
+    source, says nothing it learned there: its free text is withheld, and a
+    proven claim is unproven. Only the probe is searched for a source, so a row
+    may still name what the owner has to check."""
+    cells = {k: row[k] for k in _CELLS if k in row}
+    # A finding's reasoning is never shown, so it withholds nothing.
+    if "severity" in row:
+        cells.pop("why", None)
+    # These fixed reasons make a round incomplete.
+    if cells.get("why") in review._DID_NOT_RUN:
+        del cells["why"]
+    if "refuter" in row:
+        cells["refuter"] = {"why": row["refuter"]["why"]}
+    out = row | _clean(cells, tree)
+    if not (_cites_private(cells, tree) or _PRIVATE_PROBE_RE.search(row.get("probe", ""))):
+        return out
+    out.update({k: WITHHELD for k in _FREE_TEXT if k in cells})
+    # What tells two rows apart.
+    for key in ("problem", "note"):
+        if key in cells:
+            out[key] = _withheld(row[key], tree)
+    # A withheld proof proves nothing; a false claim must keep gating.
+    if out.get("verdict") == "proven":
+        out["verdict"] = "unproven"
+    if "refuter" in out:
+        out["refuter"] = {"why": WITHHELD}
+    return out
+
+
+def _clean_plan(plan: dict, tree: str) -> dict:
+    """*plan* with private paths replaced in its prose. Names, kinds, tags and
+    cases are read back and compared, so they stay as written."""
+    out = copy.deepcopy(plan)
+
+    def clean(obj: dict, *keys: str) -> None:
+        for key in keys:
+            if obj.get(key):
+                obj[key] = _clean(obj[key], tree)
+
+    clean(out, "reason")
+    for scenario in out.get("scenarios", []):
+        clean(scenario, "title", "reason", "steps")
+        if scenario.get("suggestedStep"):
+            clean(scenario["suggestedStep"], "name", "assertions")
+    for flavor in out.get("flavors", []):
+        clean(flavor, "why")
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -318,8 +479,8 @@ def _check_row(path: Path, key: str, row: object) -> None:
         C.die(f"{path}: a claim verdict is one of {', '.join(CLAIM_VERDICTS)}", C.USAGE)
 
 
-def read_fanouts(work: Path, passes: int) -> tuple[dict, list[dict]]:
-    """Every pass's result joined, and each on its own."""
+def read_fanouts(work: Path, passes: int, tree: str) -> tuple[dict, list[dict]]:
+    """Every pass's result joined, and each on its own, private paths redacted."""
     joined: dict = {key: [] for key in FANOUT_KEYS}
     results = []
     for n in range(1, passes + 1):
@@ -331,12 +492,13 @@ def read_fanouts(work: Path, passes: int) -> tuple[dict, list[dict]]:
             for row in data[key]:
                 _check_row(path, key, row)
         for key in FANOUT_KEYS:
+            data[key] = [_redact_row(row, tree) for row in data[key]]
             joined[key] += data[key]
         results.append(data)
     return joined, results
 
 
-def read_orchestrator(work: Path) -> dict:
+def read_orchestrator(work: Path, tree: str) -> dict:
     path = work / "orchestrator.json"
     data = _load(path) if path.exists() else {}
     if not isinstance(data, dict) or set(data) - set(ORCHESTRATOR_KEYS):
@@ -353,7 +515,18 @@ def read_orchestrator(work: Path) -> dict:
         C.die(f"{path}: findings need severity must, should or info, a problem and a fix", C.USAGE)
     if not isinstance(notes, list) or not all(isinstance(n, str) for n in notes):
         C.die(f"{path}: notes is a list of strings", C.USAGE)
-    return {"resolved": resolved, "findings": findings, "notes": notes}
+    notes = [WITHHELD if _cites_private(n, tree) else _clean(n, tree) for n in notes]
+    # A reason the report cannot show clears nothing.
+    notes += [
+        f"{k} not resolved, its reason cites a private path: give another and render again"
+        for k, v in resolved.items()
+        if _cites_private(v, tree)
+    ]
+    return {
+        "resolved": {k: _clean(v, tree) for k, v in resolved.items() if not _cites_private(v, tree)},
+        "findings": [_redact_row(f, tree) for f in findings],
+        "notes": notes,
+    }
 
 
 def _number(finding_id: str) -> int:
@@ -412,7 +585,8 @@ def standing_findings(
     raise its severity."""
     tree, sha, prior = scope_["proposer"]["tree"], scope_["sha"], scope_["prior"] or {}
     rows = prior.get("findings", [])
-    carried = _carried(prior)
+    # An earlier report may predate the redaction.
+    carried = [_redact_row(f, tree) for f in _carried(prior)]
     for f in carried:
         f["where"] = moved_where(tree, prior["reviewedSha"], sha, f["where"])
     # Mechanical rows are measured again; resolving one means nothing.
@@ -535,8 +709,9 @@ def render(work: Path) -> dict:
         C.die(f"plan.json is not this round's plan: {'; '.join(errors)}", C.USAGE)
     if mech["sha"] != scope_["sha"]:
         C.die(f"mechanical.json is for {mech['sha']}, not {scope_['sha']}: run mechanical again", C.USAGE)
-    fanout, results = read_fanouts(work, scope_["passes"])
-    own = read_orchestrator(work)
+    tree = scope_["proposer"]["tree"]
+    fanout, results = read_fanouts(work, scope_["passes"], tree)
+    own = read_orchestrator(work, tree)
     findings, notes, last_id = standing_findings(scope_, mech, results, own)
 
     skipped = fanout["reviewersSkipped"]
@@ -558,6 +733,8 @@ def render(work: Path) -> dict:
     unchecked = _sorted_union(
         carried, [f"{cell(u['reviewer'])} — {cell(u['note'])}" for u in fanout["unchecked"]]
     )
+    # An earlier report may predate the redaction.
+    unchecked = [_redact_line(line, tree) for line in unchecked]
 
     box = [
         f"> **{review._VERDICT_TEXT[result['verdict']]}**",
@@ -638,7 +815,8 @@ def render(work: Path) -> dict:
         "",
         _markers.render("reviewed", **digest),
     ]
-    plan_markdown = verify.render_plan(plan).rstrip("\n")
+    # The proposer writes the plan, so it is cleaned like a row.
+    plan_markdown = verify.render_plan(_clean_plan(plan, tree)).rstrip("\n")
 
     def assemble() -> str:
         lines = list(head)
