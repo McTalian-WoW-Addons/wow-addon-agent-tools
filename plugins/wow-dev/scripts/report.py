@@ -61,7 +61,7 @@ WITHHELD = "withheld: it cites a private source"
 # A probe of one of these, with or without a path to it.
 _PRIVATE_PROBE_RE = re.compile(
     # Not a source file named after one, such as Transcript.lua.
-    r"transcripts?(?!\.(?:lua|py|js|ts|xml|md)\b)|\.jsonl\b|\bsettings(?:\.local)?\.json\b|\.claude\.json\b"
+    r"transcript(?!s?\.(?:lua|py|js|ts|xml|md)\b)|\.jsonl\b|\bsettings(?:\.local)?\.json\b|\.claude\.json\b"
     r"|\b(?:user|owner|claude(?: code)?)(?:['’]s)?[ -]settings\b|\bsettings files?\b"
     r"|\brun records?\b|(?<![\w-])credentials|\bcredential files?\b",
     re.I,

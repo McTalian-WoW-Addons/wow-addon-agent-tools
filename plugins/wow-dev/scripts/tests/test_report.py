@@ -711,6 +711,10 @@ class PrivatePathTests(RoundTestCase):
                     plan.pop("reason", None)
                 self.assertEqual(plans[1], plans[0])
 
+    def test_a_plural_source_file_is_not_a_transcript(self):
+        row = report._redact_row(claim("git diff -- Transcripts.lua", "x"), "/tmp/fake-tree")
+        self.assertEqual(row["verdict"], "proven")
+
 
 class MergeRowTests(RoundTestCase):
     def test_github_and_local_probe(self):
