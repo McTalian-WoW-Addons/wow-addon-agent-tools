@@ -50,6 +50,8 @@
 
 **AD. Verify steps from proposals — the in-game test author writes them, into an existing runner only.** An approved `suggestedStep` is a second contract form of `ingame-test-author`, not a new agent: the folder, alpha-block rule and self-check are the same, and the roster keeps one owner per file. Assertion strings are copied verbatim as literals, because the next proposer round and the grader find a case by equality. A client that cannot check an assertion records a skip under that same name, so the case is present in the results and not read as missing. The agent stops when `verify.stepsFile` registers nothing on a `NewVerify` object: moving a repo's own runner onto the library is a repo change with its own review. Rejected: creating the `NewVerify` object and slash branch on demand, and writing the step in the repo's own runner style, which records no `selection`.
 
+**AE. Verify how-to — a reference file beside the skill.** The `NewVerify` how-to does not fit in the `ingame-tests` skill budget with the library setup, and most uses of the skill add a suite and not a verify command, so it is `ingame-tests/VERIFY.md`, read only when wanted. It restates the `verify` sub-keys because `docs/contract.md` is not installed with the plugin. "Released" for LibGameTest-1.0 means merged to its default branch: the repo has no tags and the `.pkgmeta` entry names none, so the how-to names `MINOR` 4. `onboard-repo` owns the `verification.md` placeholders and `VERIFY.md` points there, so they are listed once. Rejected: raising the skill budget; a `verify-command` skill of its own, which would repeat the embed and alpha rules.
+
 ## Displaced rationale
 
 Appended by implementers when rationale is removed from hot-path files.

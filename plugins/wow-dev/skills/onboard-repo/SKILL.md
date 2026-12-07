@@ -52,7 +52,26 @@ bullet under each of `Structure`, `WoW API`, `Strings`, `Testing`, `Packaging` â
 write it to `docs/agent/conventions.md`. Skip this step only when the profile has no
 Lua source.
 
-## 5. Gitignore
+## 5. Verification doc
+
+Only when the profile's `verify` is not null. Fill
+`${CLAUDE_PLUGIN_ROOT}/skills/onboard-repo/templates/verification.md.tmpl` and write it to
+`verify.doc` (`docs/agent/verification.md` when null). Keep an existing file.
+
+| Placeholder | Fill with |
+| --- | --- |
+| `{{command}}`, `{{suite}}` | `verify.command`, `verify.suite` |
+| `{{full}}`, `{{list}}`, `{{noReload}}` | `verify.full`, `.list`, `.noReload`; null: `all`, `list`, `noreload` |
+| `{{also_read}}` | `verify.alsoRead` joined with commas; empty: `none` |
+| `{{how_it_ends}}` | `reload-click`: `a click on the **Reload** button`; `reload-typed`: `a typed /reload`, and delete the `{{noReload}}` row |
+| `{{what_it_runs}}` | one sentence naming the steps in `verify.stepsFile` |
+| `{{core_covers}}` | what the `core` steps there check |
+| `{{tag}}`, `{{tag_covers}}` | one row per other tag there except `recent`; none: delete the row |
+| `{{known_limit}}` | what no step can check on some flavor; none known: delete the line |
+
+No `{{` may remain. A profile error on `verify` is fixed in `.claude/repo.json` first.
+
+## 6. Gitignore
 
 Append these two lines to `.gitignore` before any check runs and writes a record:
 
@@ -61,7 +80,7 @@ Append these two lines to `.gitignore` before any check runs and writes a record
 .claude/.last-checks.json
 ```
 
-## 6. Verify
+## 7. Verify
 
 ```bash
 uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/doclint.py" --root "${CLAUDE_PROJECT_DIR}"
@@ -90,7 +109,7 @@ claude -p "List every skill name available. One per line." --output-format text
 
 The output must contain `wow-dev:run-checks`.
 
-## 7. Commit
+## 8. Commit
 
 ```
 chore: enable wow-dev plugin

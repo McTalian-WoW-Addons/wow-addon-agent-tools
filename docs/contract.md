@@ -79,7 +79,7 @@ A repo declares its one-command in-game check with the `verify` key of `.claude/
 
 Unknown sub-keys are an error. The profile's `verify` is `null` without the key; with it, every sub-key is present, an omitted string as `null` and an omitted `alsoRead` as `[]`.
 
-`NewVerify` and the library's reload button need a LibGameTest-1.0 release that includes McTalian-WoW-Addons/LibGameTest-1.0#8 and McTalian-WoW-Addons/LibGameTest-1.0#9. Until then `reload-typed` is the ending available.
+`NewVerify` and the library's reload button are in LibGameTest-1.0 from `MINOR` 4. The how-to shipped with the plugin is `plugins/wow-dev/skills/ingame-tests/VERIFY.md`; a change to this section changes it too.
 
 A repo meets the contract when:
 
