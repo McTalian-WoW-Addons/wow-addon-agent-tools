@@ -163,6 +163,10 @@ class TestCheckRationale(unittest.TestCase):
         text = "See docs/agent/decisions.md because that has the history."
         self.assertEqual(self._rule_hits(text), [])
 
+    def test_exempt_lines_with_decisions_dir(self):
+        text = "See docs/decisions/ because that has the history."
+        self.assertEqual(self._rule_hits(text), [])
+
     def test_exempt_lines_with_reference_md(self):
         text = "PR #123 is explained in REFERENCE.md."
         self.assertEqual(self._rule_hits(text), [])

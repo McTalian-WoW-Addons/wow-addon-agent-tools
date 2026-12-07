@@ -60,10 +60,8 @@ Add `<name>` to `AGENT_ROSTER_NAMES` in `scripts/doclint.py`.
 
 ## Stage 5 — decision record
 
-Add an entry to `docs/decisions.md`, above `## Displaced rationale`: the agent's role, its
-model and effort choice, and the alternative rejected. Its letter is the one after the
-highest in use, counting entries that open PRs add (`gh pr list`, `gh pr diff <n>`); never
-fill a gap.
+Add `docs/decisions/<issue>-<slug>.md`, following `docs/decisions/README.md`: the agent's
+role, its model and effort choice, and the alternative rejected.
 
 ## Stage 6 — wire and check
 
@@ -94,7 +92,7 @@ Undo or rewrite the same four places in reverse order:
 3. The `ROSTER.md` row and every reference to it (boundary-reviewer cells included).
 4. `agents/<name>.md` (rename: move it and change `name`).
 
-Record the change in `docs/decisions.md`; leave earlier entries as written. Find leftover
+Record the change in a new file under `docs/decisions/`; leave earlier entries as written. Find leftover
 references, then run Stage 6's checks:
 
 ```bash
