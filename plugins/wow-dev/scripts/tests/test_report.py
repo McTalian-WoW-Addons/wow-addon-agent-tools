@@ -586,6 +586,14 @@ class PrivatePathTests(RoundTestCase):
         result, _ = self.render()
         self.assertEqual(len(result["findings"]), 4)
 
+    def test_a_carried_unchecked_line_is_withheld(self):
+        note = {"reviewer": "flavor-compat-reviewer", "note": "Unchecked: harmless"}
+        _, body = self.first_round(fanout(unchecked=[note]))
+        self.post(body.replace("Unchecked: harmless", "Unchecked: ~/.fake-rc holds FAKE-VALUE"))
+        result, body = self.first_round(fanout())
+        self.assertNotIn("FAKE-VALUE", body + json.dumps(result))
+        self.assertIn(f"flavor-compat-reviewer — {report.WITHHELD}", body)
+
 
 class MergeRowTests(RoundTestCase):
     def test_github_and_local_probe(self):

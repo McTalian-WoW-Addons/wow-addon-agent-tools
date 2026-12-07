@@ -140,6 +140,14 @@ def _withheld(text: str, tree: str) -> str:
     return f"{WITHHELD} (#{hashlib.sha256(flat.encode()).hexdigest()[:6]})"
 
 
+def _redact_line(line: str, tree: str) -> str:
+    """A ``reviewer — note`` line of the Unchecked list."""
+    if not _cites_private(line, tree):
+        return _clean(line, tree)
+    reviewer, sep, note = line.partition(" — ")
+    return f"{_clean(reviewer, tree)}{sep}{_withheld(note, tree)}" if sep else _withheld(line, tree)
+
+
 def _redact_row(row: object, tree: str) -> object:
     """A report row that cites a private path, or a claim probed in a private
     source, says nothing it learned there: its free text is withheld, and a
@@ -665,7 +673,8 @@ def render(work: Path) -> dict:
     unchecked = _sorted_union(
         carried, [f"{cell(u['reviewer'])} — {cell(u['note'])}" for u in fanout["unchecked"]]
     )
-    unchecked = _clean(unchecked, tree)
+    # An earlier report may predate the redaction.
+    unchecked = [_redact_line(line, tree) for line in unchecked]
 
     box = [
         f"> **{review._VERDICT_TEXT[result['verdict']]}**",
