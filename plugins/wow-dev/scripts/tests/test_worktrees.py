@@ -495,6 +495,46 @@ class IgnoredFileTest(SweepCase):
         self.assertEqual(planned["rows"][0]["reason"], "remove-failed: became local-only: .env")
         self.assertTrue((path / ".env").exists())
 
+    def test_literal_pathspecs_do_not_hide_env(self):
+        env = self.write(self.tree("literal"), ".env", "x")
+        with mock.patch.dict(os.environ, {"GIT_LITERAL_PATHSPECS": "1"}):
+            result = self.sweep(apply=True)
+        self.assertEqual(self.verdict(result, "literal"), ("report", "local-only: .env"))
+        self.assertTrue(env.exists())
+
+    def test_files_under_env_named_directories_are_reported(self):
+        names = [".env.d/prod", ".env/prod", ".envs/.production/.django"]
+        path = self.tree("dirs")
+        for name in names:
+            self.write(path, name, "x")
+        result = self.sweep(apply=True)
+        self.assertEqual(
+            self.verdict(result, "dirs"), ("report", f"local-only: {', '.join(names)}")
+        )
+        self.assertTrue(path.exists())
+
+    def test_virtualenv_named_env_stays_removable(self):
+        path = self.tree("venv")
+        self.write(path, ".env/pyvenv.cfg", "x")
+        self.write(path, ".env/lib/mod.py", "x")
+        self.assertEqual(self.verdict(self.sweep(), "venv"), ("removable", "no-commits"))
+
+    def test_main_copy_that_links_into_the_tree_is_no_copy(self):
+        path = self.tree("linked")
+        env = self.write(path, ".env", "x")
+        (self.main / ".env").symlink_to(env)
+        result = self.sweep(apply=True)
+        self.assertEqual(self.verdict(result, "linked"), ("report", "local-only: .env"))
+        self.assertTrue(env.exists())
+
+    def test_ignored_nested_repo_is_reported(self):
+        path = self.tree("holds-repo")
+        self.git(path, "init", "-q", "build/clone")
+        self.write(path, "build/clone/file", "x")
+        self.assertEqual(
+            self.verdict(self.sweep(), "holds-repo"), ("report", "local-only: build/clone/")
+        )
+
     def test_unlistable_ignored_files_keep(self):
         self.tree("blind")
         real = W._run_git

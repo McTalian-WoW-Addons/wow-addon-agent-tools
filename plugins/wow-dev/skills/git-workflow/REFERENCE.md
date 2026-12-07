@@ -128,7 +128,6 @@ names it) get no branch row and are never deleted. Actions are `removable`, `kee
 | newest PR merged elsewhere, its head is HEAD, and no `origin` ref holds it | report | `pr-merged-elsewhere: …` |
 | newest PR closed unmerged, and its head is HEAD | report | `pr-closed` |
 | anything else | report | `unclassified` |
-| a worktree otherwise removable holds an ignored `.env*` file that the main checkout lacks or has with other contents | report | `local-only: <files>` |
 | `gh` or git could not answer | keep | `gh-failed`, `unreadable` |
 
 - Merged status for a squash merge comes from the PR state; ancestry cannot show it.
@@ -137,8 +136,12 @@ names it) get no branch row and are never deleted. Actions are `removable`, `kee
 - No upstream means none configured, one that is gone, a local one, or `origin/main` itself.
 - A detached HEAD has no PR to look up: removable only when base contains it, `unpushed` when
   no `origin` ref contains it, else `unclassified` (a review worktree at a PR head).
-- The `.env*` comparison is with the same path in the main checkout. It skips files under
-  `node_modules`, `.venv`, `venv`, `.trunk` and `.release`, and never prints contents.
+- A worktree the table makes `removable` turns into `report`, `local-only: <files>`, when it
+  holds an ignored `.env*` file (or a file under an `.env*` directory) that the main checkout
+  lacks or has with other contents at the same path, or an ignored nested git repo (`<dir>/`,
+  whatever it holds). A main copy that resolves inside the worktree counts as lacking. Anything
+  under `node_modules`, `.venv`, `venv`, `.trunk`, `.release` or an `.env*` virtualenv (one
+  with `pyvenv.cfg`) is skipped. Contents are never printed.
 - A process whose cwd cannot be read (another user's) is not counted.
 
 ### `--apply`
@@ -161,7 +164,7 @@ ever deleted.
 Limits:
 
 - `git worktree remove` deletes ignored files with the tree, and the recovery file cannot bring
-  them back. Only `.env*` files are checked; any other local-only ignored file goes.
+  them back. Only what `local-only` covers is checked; any other local-only ignored file goes.
 - `git status` does not show edits to files marked `skip-worktree` or `assume-unchanged`, so
   such a tree reads clean and `--apply` deletes the edits with it.
 - A restore needs the commit to still exist. After `git gc` drops a squash-merged one, fetch it
