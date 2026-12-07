@@ -739,9 +739,11 @@ def _write_record(number: int, head: str, plan: dict, sha: str, graded: list[dic
     # The head's record stays on top when an older commit is recorded late.
     records.sort(key=lambda r: r["sha"] != head)
     body = render_record(records, head)
-    while len(body) > _COMMENT_CAP and len(records) > 1:
-        drop = next(i for i in range(len(records) - 1, -1, -1) if records[i]["sha"] != sha)
-        del records[drop]
+    while len(body) > _COMMENT_CAP:
+        older = [i for i, r in enumerate(records) if r["sha"] not in (sha, head)]
+        if not older:
+            C.die("the record is too long for a comment; shorten the notes", C.FAIL)
+        del records[older[-1]]
         body = render_record(records, head)
     written = _gh.update_comment(own[0]["id"], body) if own else _gh.create_comment(number, body)
     return written["url"], record
