@@ -605,6 +605,21 @@ class PrivatePathTests(RoundTestCase):
         self.assertEqual((result["verdict"], [f["id"] for f in result["findings"]]), ("changes", ["F1"]))
         self.assertIn("F1 not resolved", body)
 
+    def test_more_forms_are_caught(self):
+        tree = "/tmp/fake-tree"
+        paths = (
+            "ls -A ~", "find ~ -name x", "grep -r key ~", "ls '~' | wc", "cat ../../.netrc", "ls ../..",
+            "cat ../.netrc", "type ~\\.fake\\t", "type $env:USERPROFILE\\t", "type %HOMEPATH%\\t",
+            "cat /mnt/c/Users/fake/token", "cat /c/Users/fake/token", "grep -f/home/fake/pat x",
+        )  # fmt: skip
+        for text in paths:
+            with self.subTest(text=text):
+                self.assertTrue(report._cites_private(text, tree))
+        for probe in ("check the user's settings", "check the settings file", "read the credential file",
+                      "read user-settings", "check the owner's settings"):  # fmt: skip
+            with self.subTest(probe=probe):
+                self.assertEqual(report._redact_row(claim(probe, "x"), tree)["verdict"], "unproven")
+
 
 class MergeRowTests(RoundTestCase):
     def test_github_and_local_probe(self):

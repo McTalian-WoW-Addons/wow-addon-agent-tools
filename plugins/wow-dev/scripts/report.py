@@ -59,19 +59,25 @@ WITHHELD = "withheld: it cites a private source"
 # A probe of one of these, with or without a path to it.
 _PRIVATE_PROBE_RE = re.compile(
     r"transcript|\.jsonl\b|\bsettings(?:\.local)?\.json\b|\.claude\.json\b"
-    r"|\b(?:user|claude(?: code)?) settings\b|\brun records?\b|credentials",
+    r"|\b(?:user|owner|claude(?: code)?)(?:['’]s)?[ -]settings\b|\bsettings files?\b"
+    r"|\brun records?\b|credentials|\bcredential files?\b",
     re.I,
 )
 # A home directory, however it is written, with whatever path follows it.
 _PRIVATE_RE = re.compile(
-    r"""(?:(?<![\w.~-])~(?:[A-Za-z_][\w.-]*)?/
-        |(?<![\w.-])(?:/var)?/home/(?=[\w.-])
+    r"""(?:(?<![\w.~-])~(?:[A-Za-z_][\w.-]*)?[\\/]
+        # A tilde on its own; "~ 5 s" and Lua's "~=" are not one.
+        |(?<![^\s"'`=(])~(?![^\s"'`;|&)])(?!\s*\d)
+        # Two levels up, or one up into a hidden file.
+        |(?<![\w.-])\.\./(?=\.\.(?![\w.-])|\.\w)
+        |(?:(?<![\w.-])|(?<=\ -\w))(?:/var)?/home/(?=[\w.-])
+        |(?<![\w.-])(?:/mnt)?/[a-z]/Users/(?=[\w.-])
         |(?<![\w.-])/Users/(?=[\w.-])
         |(?<![\w.-])/root(?![\w.-])
         |\$\{?HOME\b\}?
-        |%(?:USERPROFILE|APPDATA|LOCALAPPDATA)%
-        |\b[A-Za-z]:[\\/]+Users[\\/]+
-        |(?<=\bcd\ )~)
+        |%(?:USERPROFILE|APPDATA|LOCALAPPDATA|HOMEPATH)%
+        |\$env:(?:USERPROFILE|APPDATA|LOCALAPPDATA|HOMEPATH)\b
+        |\b[A-Za-z]:[\\/]+Users[\\/]+)
         [^\s`"'|<>()\[\]{},;]*""",
     re.X,
 )
