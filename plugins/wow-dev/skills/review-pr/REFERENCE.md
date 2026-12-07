@@ -53,7 +53,7 @@ A round where something did not run is marked `complete=no`, whatever its verdic
 
 ## Private paths
 
-The report is public. `render` withholds the text of any row that cites a home-directory path, and of any claim whose probe names a transcript, run record, settings file or credentials. A `proven` claim becomes `unproven`; a `false` one stays `false`. For paths, the reviewed tree, the plugin and the wow-ui-source checkout are exempt. It also replaces such paths in the plan. The input in `WORK` keeps the original. It is a backstop to the read limit and does not catch every form.
+The report is public. `render` withholds the text of any row that cites a home-directory path, and of any claim whose probe names a transcript, run record, settings file or credentials. A `proven` claim becomes `unproven`; a `false` one stays `false`. For paths, the reviewed tree, the plugin and the wow-ui-source checkout are exempt. It also replaces such paths in the plan's prose, not in its tags or cases. The input in `WORK` keeps the original. It is a backstop to the read limit and does not catch every form.
 
 ## Recovery
 

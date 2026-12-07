@@ -4,9 +4,9 @@ The report is public, and a claim sweep read the user's settings and a transcrip
 
 Withholding the whole row, not just the path: the other cells hold what was read there. Refusing to render was rejected: the orchestrator writes `fanout-<n>.json` whole and may not edit it, so the round could only abort. The cost is a withheld row when reviewed code itself names such a path or file.
 
-A withheld `false` claim stays `false`, so it still gates. A withheld finding carries a short hash of its original text, so two never merge. A `resolved` reason that would be withheld resolves nothing.
+Only free-text cells are ever rewritten, never a verdict, severity, ID, name or the plan's tags and cases, so a matching bug can lose text but cannot change what a report decides. A withheld `false` claim stays `false`, so it still gates. A withheld finding carries a short hash of its original text, so two never merge. A `resolved` reason that would be withheld resolves nothing.
 
-Path and source matching is a backstop to the agents' read limit. It does not catch every form. Left uncaught:
+Path and source matching is a backstop to the agents' read limit. It does not catch every form, and no list of the gaps is complete. Examples of what it leaves uncaught:
 
 | Left | Why |
 | --- | --- |
