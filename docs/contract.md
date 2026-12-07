@@ -115,11 +115,12 @@ A suite that only records notes omits `successes` and `failures`. `deck.py resul
 
 ### Grading against a plan (`deck.py check`)
 
-`check --plan FILE [--flavors a,b] [--expect-sha S] [--since ISO]` grades saved results against a verification plan (schema 1). Flavors default to those the plan requires, the commit to the plan's `sha`. It prints `{"flavors":[{flavor,installed,installedVersion,fresh,suites,scenarios,bugs,ok,reasons}],"ok"}` and exits 0 when ok, 1 when not, 2 for an unreadable or invalid plan.
+`check --plan FILE [--flavors a,b] [--expect-sha S] [--since ISO]` grades saved results against a verification plan (schema 1). Flavors default to those the plan requires, the commit to the plan's `sha`. It prints `{"flavors":[{flavor,installed,installedVersion,fresh,suites,scenarios,bugs,ok,reasons}],"ok"}` and exits 0 when ok, 1 when not, 2 for an unreadable or invalid plan. A plan names flavors canonically (`retail`, not the folder `_retail_`); any other name makes it invalid.
 
 A flavor is ok when `reasons` is empty:
 
 - the installed version carries `-g<sha7>` of the expected commit;
+- when the plan requires it, at least one scenario lists it;
 - the plan's suite, its `alsoRead` suites and each scripted scenario's suite have status `pass`. Others: `missing`; `partial` (still `running`, or a verify or scripted suite with no counts); `stale` (saved by a version other than the installed one, or not of the commit); `fail` (`failures > 0`);
 - every `scripted` scenario is `pass`; `skipped` is also accepted on a flavor the plan does not require;
 - BugGrabber's saved variables are readable and hold no error naming a repo addon since `--since` (without it, every saved error counts).

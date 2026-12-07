@@ -902,6 +902,8 @@ def grade_flavor(
 
     scenarios = [s for s in plan["scenarios"] if name in s["flavors"]]
     required = any(f["name"] == name and f["required"] for f in plan["flavors"])
+    if required and not scenarios:
+        reasons.append("required, but the plan lists no scenario for it")
     main = [plan["suite"]] if plan["command"] else []
     graded = [s["suite"] for s in scenarios if s["kind"] == "scripted"]
     names = dict.fromkeys([*main, *graded, *(plan["alsoRead"] if plan["command"] else [])])
@@ -942,7 +944,8 @@ def load_plan(path: Path) -> dict:
         plan = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         C.die(f"cannot read the plan from {path}: {exc}", C.USAGE)
-    errors = verify.check_plan(plan)
+    # Rows are matched by canonical flavor name, so a folder name would grade nothing.
+    errors = verify.check_plan(plan, [f["name"] for f in C.FLAVORS])
     if errors:
         C.die(f"invalid verification plan in {path}: {'; '.join(errors)}", C.USAGE)
     return plan

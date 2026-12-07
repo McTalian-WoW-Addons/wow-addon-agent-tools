@@ -497,8 +497,8 @@ class TestCheck(DeckTestCase):
         path.write_text(json.dumps(plan() if the_plan is None else the_plan), encoding="utf-8")
         return self.run_deck("check", "--plan", str(path), *args)
 
-    def graded(self, *args: str, code: int = 1) -> dict:
-        cp = self.check(*args, "--json")
+    def graded(self, *args: str, code: int = 1, the_plan: dict | None = None) -> dict:
+        cp = self.check(*args, "--json", the_plan=the_plan)
         self.assertEqual(cp.returncode, code, cp.stdout + cp.stderr)
         return _helpers.json_out(cp)["flavors"][0]
 
@@ -604,6 +604,21 @@ class TestCheck(DeckTestCase):
     def test_scenarios_with_no_required_flavor_are_not_ok(self):
         optional = [dict(f, required=False) for f in plan()["flavors"]]
         self.assertEqual(self.check(the_plan=plan(flavors=optional)).returncode, 1)
+
+    def test_plan_naming_a_flavor_by_folder_is_a_usage_error(self):
+        self.device_run(saved_run(cases=[]))
+        rows = [{"name": "_retail_", "required": True, "why": "", "words": "items"}]
+        scenarios = [dict(s, flavors=["_retail_"]) for s in plan()["scenarios"]]
+        cp = self.check(the_plan=plan(flavors=rows, scenarios=scenarios))
+        self.assertEqual(cp.returncode, 2, cp.stdout + cp.stderr)
+        self.assertIn("_retail_", cp.stderr)
+
+    def test_required_flavor_with_no_scenario_is_not_ok(self):
+        self.device_run()
+        only_era = [dict(plan()["scenarios"][0], flavors=["classic_era"])]
+        row = self.graded(the_plan=plan(scenarios=only_era))
+        self.assertEqual(row["scenarios"], [])
+        self.assertIn("required, but the plan lists no scenario for it", row["reasons"])
 
     def test_invalid_plan_is_a_usage_error(self):
         cp = self.check(the_plan={"schema": 2})
