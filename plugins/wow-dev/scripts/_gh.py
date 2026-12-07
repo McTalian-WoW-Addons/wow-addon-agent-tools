@@ -187,6 +187,13 @@ def remove_label(n: int, name: str, repo: str | None = None) -> None:
     _call(["gh", "pr", "edit", str(n), "--remove-label", name, *_repo_flag(repo)])
 
 
+def set_body(n: int, body: str, repo: str | None = None) -> None:
+    with tempfile.TemporaryDirectory(prefix="wow-dev-gh-") as tmp:
+        body_file = Path(tmp) / "body.md"
+        body_file.write_bytes(body.encode("utf-8"))
+        _call(["gh", "pr", "edit", str(n), "--body-file", str(body_file), *_repo_flag(repo)])
+
+
 def set_status(
     sha: str,
     context: str,

@@ -984,7 +984,9 @@ def cmd_check(args: argparse.Namespace) -> int:
             print("no flavor to grade: the plan requires none")
         print("plan satisfied" if o["ok"] else "needs attention")
 
-    C.emit({"flavors": rows, "ok": ok}, args.json, _text)
+    # `verify.py record` ties the grade to a PR, a commit and a start time by these.
+    graded_for = {"pr": plan["pr"], "sha": sha.lower(), "since": args.since}
+    C.emit({**graded_for, "flavors": rows, "ok": ok}, args.json, _text)
     return C.OK if ok else C.FAIL
 
 

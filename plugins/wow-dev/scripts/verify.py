@@ -1,17 +1,25 @@
 # /// script
 # requires-python = ">=3.12"
 # ///
-"""In-game verification plans: assemble, check, render and read back.
+"""In-game verification: plans (assemble, check, render, read back) and their record.
 
 ``plan`` turns proposer output (``{"scenarios":[...],"flavors":[...],"reason"}``
 or a bare scenario array) plus the repo profile into plan JSON, schema 1.
 ``render-plan`` makes the report section with the plan embedded; ``extract``
 reads it from the own live review report.
-Exit codes: 0 ok, 1 fail (invalid plan, no plan found, gh error), 2 usage.
+
+``record`` writes to the PR: one sticky comment with a table per commit, the
+``wow-dev/in-game`` status on the graded commit, the ``verify:*`` label and a
+one-line link in the body. It takes the plan, ``deck.py check --json`` outputs
+and the person's answers for the scenarios no script grades.
+Exit codes: 0 ok (``record``: whatever state it recorded), 1 fail (invalid plan,
+no plan found, unreadable record comment, gh error), 2 usage (``record``: bad
+input file, or a commit that is not the PR head without ``--allow-old``).
 """
 
 import argparse
 import contextlib
+import hashlib
 import json
 import re
 import sys
@@ -448,6 +456,355 @@ def extract(number: int) -> tuple[dict | None, str]:
 
 
 # --------------------------------------------------------------------------
+# record: grade each flavor
+# --------------------------------------------------------------------------
+
+
+def _digest(plan: dict) -> str:
+    """Names the scenarios a stored flavor result was graded against."""
+    text = json.dumps(plan["scenarios"], sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
+def _grade_by_script(scenario: dict, row: dict) -> tuple[str, str]:
+    found = next((s for s in row["scenarios"] if s["id"] == scenario["id"]), None)
+    # A check graded from other cases says nothing about these.
+    if found is None or [c["name"] for c in found["cases"]] != scenario["cases"]:
+        return "unverified", "not graded by this check"
+    if found["status"] in ("pass", "fail"):
+        return found["status"], ""
+    return "unverified", found["status"]
+
+
+def _grade_scenario(scenario: dict, row: dict, built: bool, answer: dict | None) -> dict:
+    kind = scenario["kind"]
+    note = (answer or {}).get("note") or ""
+    if not built:
+        result, note = "unverified", "the build is not this commit"
+    elif kind == "scripted":
+        result, note = _grade_by_script(scenario, row)
+    elif answer is None or answer["answer"] == "not-checked":
+        result = "unverified"
+        note = note or ("not checked" if answer else "no answer")
+    else:
+        result = answer["answer"]
+    return {"id": scenario["id"], "title": scenario["title"], "kind": kind, "result": result, "note": note}
+
+
+def grade_row(plan: dict, row: dict, sha: str, since: str, answers: dict) -> dict:
+    """One flavor's record. It passes only on a build of *sha* where every scenario was
+    graded by the check or answered by a person; ``manual`` from the check is not a pass."""
+    # deck.py imports this module.
+    import deck
+
+    name, version = row["flavor"], row["installedVersion"]
+    built = version is not None and deck.built_from(version, sha)
+    scenarios = [
+        _grade_scenario(s, row, built, answers.get((s["id"], name)))
+        for s in plan["scenarios"]
+        if name in s["flavors"]
+    ]
+    failed = built and (
+        any(s["status"] == "fail" for s in row["suites"].values())
+        or any(s["status"] == "fail" for s in row["scenarios"])
+        or any(s["result"] == "fail" for s in scenarios)
+        or bool(row["bugs"])
+    )
+    passed = (
+        built and row["ok"] is True and bool(scenarios) and all(s["result"] == "pass" for s in scenarios)
+    )
+    cases = [c for s in row["scenarios"] for c in s["cases"]]
+    skipped = sum(s["status"] == "skipped" for s in row["scenarios"])
+    return {
+        "flavor": name,
+        "plan": _digest(plan),
+        "since": since,
+        "build": version,
+        "built": built,
+        "suites": [[n, s["successes"], s["failures"], s["status"]] for n, s in row["suites"].items()],
+        "cases": [sum(c["ok"] is True for c in cases), len(cases)] if built else [0, len(cases)],
+        "skipped": skipped,
+        "bugs": row["bugs"],
+        "scenarios": scenarios,
+        "reasons": row["reasons"],
+        "result": "fail" if failed else "pass" if passed else "unverified",
+    }
+
+
+def _state(required: list[str], flavors: list[dict]) -> str:
+    results = {f["flavor"]: f["result"] for f in flavors}
+    if "fail" in results.values():
+        return "failure"
+    if required and all(results.get(name) == "pass" for name in required):
+        return "success"
+    return "pending"
+
+
+def _merge(previous: dict | None, plan: dict, sha: str, graded: list[dict]) -> dict:
+    """The record for *sha*: flavors graded now replace theirs; others graded against
+    the same scenarios stay, so a retry of one flavor erases no other result."""
+    digest = _digest(plan)
+    flavors = {f["flavor"]: f for f in (previous or {}).get("flavors", []) if f["plan"] == digest}
+    flavors.update((f["flavor"], f) for f in graded)
+    required = [f["name"] for f in plan["flavors"] if f["required"]]
+    order = [f["name"] for f in plan["flavors"]]
+    rows = sorted(flavors.values(), key=lambda f: order.index(f["flavor"]) if f["flavor"] in order else len(order))
+    return {"sha": sha, "state": _state(required, rows), "required": required, "flavors": rows}
+
+
+def _description(record: dict) -> str:
+    """The status text. ``review.py act`` keeps any text that is not one of its own two."""
+    results = {f["flavor"]: f["result"] for f in record["flavors"]}
+    if record["state"] == "failure":
+        return review._clip("failed in game: " + ", ".join(n for n, r in results.items() if r == "fail"))
+    if record["state"] == "success":
+        return review._clip("verified in game: " + ", ".join(record["required"]))
+    missing = [n for n in record["required"] if results.get(n) != "pass"]
+    return review._clip("not verified yet: " + (", ".join(missing) or "no flavor is required"))
+
+
+# --------------------------------------------------------------------------
+# record: the sticky comment
+# --------------------------------------------------------------------------
+
+_RESULT_TEXT = {"pass": "pass", "fail": "**FAIL**", "unverified": "not verified"}
+_STATE_TEXT = {"success": "verified", "failure": "failed", "pending": "not verified"}
+_RECORD_HEADER = [
+    "Flavor", "Build", "Suites pass/fail", "Plan cases", "Skipped", "Errors naming addon",
+    "By hand", "Result",
+]  # fmt: skip
+# GitHub rejects a longer comment body.
+_COMMENT_CAP = 65536
+
+
+def _by_hand(flavor: dict) -> str:
+    mine = [s for s in flavor["scenarios"] if s["kind"] != "scripted"]
+    if not mine:
+        return "—"
+    return f"{sum(s['result'] == 'pass' for s in mine)}/{len(mine)} pass"
+
+
+def _record_row(flavor: dict) -> list[str]:
+    build = flavor["build"] or "none"
+    if not flavor["built"]:
+        build += " (not this commit)"
+    suites = "<br>".join(
+        _cell(f"{name} {'—' if ok is None else ok}/{'—' if bad is None else bad}")
+        + ("" if status in ("pass", "fail") else f" ({status})")
+        for name, ok, bad, status in flavor["suites"]
+    )
+    passed, total = flavor["cases"]
+    result = _RESULT_TEXT[flavor["result"]]
+    if flavor["result"] == "pass" and all(s["kind"] != "scripted" for s in flavor["scenarios"]):
+        result = "pass (by hand only)"
+    return [
+        _cell(flavor["flavor"]),
+        _cell(build),
+        suites or "—",
+        f"{passed}/{total}" if total else "—",
+        str(flavor["skipped"]) if total else "—",
+        "not checked" if flavor["bugs"] is None else str(flavor["bugs"]),
+        _by_hand(flavor),
+        result,
+    ]
+
+
+def _record_tables(record: dict) -> list[str]:
+    recorded = {f["flavor"] for f in record["flavors"]}
+    rows = [_record_row(f) for f in record["flavors"]]
+    rows += [
+        [_cell(name), *["—"] * (len(_RECORD_HEADER) - 2), "not verified"]
+        for name in record["required"]
+        if name not in recorded
+    ]
+    lines = _table(_RECORD_HEADER, rows)
+    scenarios = []
+    for flavor in record["flavors"]:
+        for s in flavor["scenarios"]:
+            how = "saved results" if s["kind"] == "scripted" else "owner's answer"
+            evidence = f" ({how})" if s["result"] != "unverified" else ""
+            scenarios.append(
+                [
+                    _cell(s["id"]), _cell(s["title"]), s["kind"], _cell(flavor["flavor"]),
+                    _RESULT_TEXT[s["result"]] + evidence, _cell(s["note"]) or "—",
+                ]  # fmt: skip
+            )
+    if scenarios:
+        lines += ["", *_table(["ID", "Scenario", "Kind", "Flavor", "Result", "Note"], scenarios)]
+    reasons = [f"- {f['flavor']}: {_cell(r)}" for f in record["flavors"] for r in f["reasons"]]
+    if reasons:
+        lines += ["", "What the check reported:", "", *reasons]
+    return lines
+
+
+def _safe(value: object) -> object:
+    """*value* without ``-->``, which would end the hidden block early."""
+    if isinstance(value, str):
+        while "-->" in value:
+            value = value.replace("-->", "->")
+        return value
+    if isinstance(value, list):
+        return [_safe(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _safe(v) for k, v in value.items()}
+    return value
+
+
+def render_record(records: list[dict], head: str) -> str:
+    """The comment body for *records*, the one shown open first."""
+    top, earlier = records[0], records[1:]
+    sha7 = top["sha"][:7]
+    lines = [_markers.render("verify"), f"## In-game verification — {sha7}: {_STATE_TEXT[top['state']]}", ""]
+    if top["sha"] == head:
+        lines.append(f"Applies to {sha7} only; a later push needs a new record.")
+    else:
+        lines.append(f"**Not the PR head** ({head[:7]}), which has no record.")
+    lines += ["", *_record_tables(top)]
+    for record in earlier:
+        summary = f"{record['sha'][:7]} — {_STATE_TEXT[record['state']]}"
+        lines += ["", f"<details><summary>{summary}</summary>", "", *_record_tables(record), "", "</details>"]
+    lines += ["", _markers.render_json("verify-result", {"schema": SCHEMA, "records": records})]
+    return "\n".join(lines) + "\n"
+
+
+def _stored_records(comment: dict) -> list[dict]:
+    data = _markers.parse_json(comment["body"], "verify-result")
+    if not isinstance(data, dict) or not isinstance(data.get("records"), list):
+        C.die(f"cannot read the record in {comment['url']}; delete that comment to start over", C.FAIL)
+    return data["records"]
+
+
+def _write_record(number: int, head: str, plan: dict, sha: str, graded: list[dict]) -> tuple[str, dict]:
+    me = _gh.whoami()
+    # Anyone can post the sentinel; only an own comment is read or written.
+    own = sorted(
+        (c for c in _gh.issue_comments(number) if c["login"] == me and _markers.first_line_is(c["body"], "verify")),
+        key=lambda c: (c["createdAt"], c["id"]),
+    )
+    old = _stored_records(own[0]) if own else []
+    record = _safe(_merge(next((r for r in old if r["sha"] == sha), None), plan, sha, graded))
+    records = [record, *(r for r in old if r["sha"] != sha)]
+    # The head's record stays on top when an older commit is recorded late.
+    records.sort(key=lambda r: r["sha"] != head)
+    body = render_record(records, head)
+    while len(body) > _COMMENT_CAP and len(records) > 1:
+        drop = next(i for i in range(len(records) - 1, -1, -1) if records[i]["sha"] != sha)
+        del records[drop]
+        body = render_record(records, head)
+    written = _gh.update_comment(own[0]["id"], body) if own else _gh.create_comment(number, body)
+    return written["url"], record
+
+
+def _link_body(number: int, url: str) -> bool:
+    """Append the link line once; the rest of the body is the author's."""
+    body = _gh.pr(number)["body"]
+    marker = _markers.render("verify-link")
+    if any(line.rstrip().endswith(marker) for line in review._unfenced_lines(body)):
+        return False
+    # The marker ends the line: GitHub does not link a URL on a line that starts with HTML.
+    line = f"In-game verification: {url} {marker}"
+    _gh.set_body(number, f"{body.rstrip()}\n\n{line}\n" if body.strip() else f"{line}\n")
+    return True
+
+
+def _label(number: int, sha: str, state: str) -> dict:
+    data = _gh.pr(number)
+    # Labels are PR-wide: past a head move they would speak for another commit.
+    if data["headSha"] != sha:
+        return {"add": [], "remove": []}
+    label = review._VERIFY_LABEL[state]
+    present = data["labels"]
+    add = [] if label in present else [label]
+    remove = [n for n in review.VERDICT_LABELS if n.startswith("verify:") and n != label and n in present]
+    for name in add:
+        _gh.ensure_label(name, *review.VERDICT_LABELS[name])
+    _gh.add_labels(number, add)
+    for name in remove:
+        _gh.remove_label(number, name)
+    return {"add": add, "remove": remove}
+
+
+def record(number: int, sha: str, plan: dict, checks: list[dict], answers: dict, allow_old: bool) -> dict:
+    """Record the graded flavors for *sha* on the PR. Safe to run again."""
+    head = _gh.pr(number)["headSha"]
+    if head != sha and not allow_old:
+        C.die(f"{sha[:7]} is not the head of PR #{number} ({head[:7]}); pass --allow-old to record it", C.USAGE)
+    # A later check file replaces a flavor, so a retry wins.
+    rows = {row["flavor"]: (row, check["since"]) for check in checks for row in check["flavors"]}
+    graded = [grade_row(plan, row, sha, since, answers) for row, since in rows.values()]
+    url, result = _write_record(number, head, plan, sha, graded)
+    state = result["state"]
+    _gh.set_status(sha, review.IN_GAME_CONTEXT, state, _description(result), url)
+    return {
+        "commentUrl": url,
+        "state": state,
+        "status": {"context": review.IN_GAME_CONTEXT, "state": state},
+        "labels": _label(number, sha, state),
+        "bodyLinkUpdated": _link_body(number, url),
+    }
+
+
+# --------------------------------------------------------------------------
+# record: inputs
+# --------------------------------------------------------------------------
+
+ANSWERS = ("pass", "fail", "not-checked")
+
+
+def _read_record_plan(path: Path, number: int, sha: str) -> dict:
+    plan = _load_json(path)
+    errors = check_plan(plan)
+    if errors:
+        C.die(f"--plan is not a valid verification plan: {'; '.join(errors)}", C.USAGE)
+    if (plan["pr"], plan["sha"]) != (number, sha):
+        C.die(f"--plan is for PR #{plan['pr']} at {plan['sha']}", C.USAGE)
+    if not plan["scenarios"]:
+        C.die("--plan has no scenario: there is nothing to record", C.USAGE)
+    return plan
+
+
+def _read_check(path: Path, number: int, sha: str) -> dict:
+    check = _load_json(path)
+    try:
+        graded_for, commit, since = check["pr"], check["sha"], check["since"]
+        for row in check["flavors"]:
+            _ = (row["flavor"], row["installedVersion"], row["bugs"], row["ok"], list(row["reasons"]))
+            _ = [(s["successes"], s["failures"], s["status"]) for s in row["suites"].values()]
+            _ = [(s["id"], s["status"], [(c["name"], c["ok"]) for c in s["cases"]]) for s in row["scenarios"]]
+    except (KeyError, TypeError, AttributeError):
+        C.die(f"{path} is not the output of `deck.py check --json`", C.USAGE)
+    if graded_for != number or not isinstance(commit, str) or not commit or not sha.startswith(commit):
+        C.die(f"{path} grades PR #{graded_for} at {commit}, not PR #{number} at {sha[:7]}", C.USAGE)
+    if not since:
+        C.die(f"{path} was graded without --since, so its errors are not those of this run", C.USAGE)
+    return check
+
+
+def _read_answers(path: Path, plan: dict, checked: set[str]) -> dict:
+    """``{(scenario, flavor): answer}``; a row that could not apply is an error, not ignored."""
+    data = _load_json(path)
+    if not isinstance(data, list):
+        C.die("--eyeball must hold a list", C.USAGE)
+    scenarios = {s["id"]: s for s in plan["scenarios"]}
+    answers: dict = {}
+    for i, row in enumerate(data):
+        where = f"--eyeball[{i}]"
+        if not isinstance(row, dict) or row.get("answer") not in ANSWERS:
+            C.die(f"{where}: answer must be one of: {', '.join(ANSWERS)}", C.USAGE)
+        scenario, flavor = scenarios.get(str(row.get("scenario"))), row.get("flavor")
+        if scenario is None or flavor not in scenario["flavors"]:
+            C.die(f"{where}: the plan has no scenario {row.get('scenario')} on {flavor}", C.USAGE)
+        if scenario["kind"] == "scripted":
+            C.die(f"{where}: {scenario['id']} is scripted; only its saved results grade it", C.USAGE)
+        if flavor not in checked:
+            C.die(f"{where}: no --check graded {flavor}, so its build is unknown", C.USAGE)
+        if row.get("note") is not None and not isinstance(row["note"], str):
+            C.die(f"{where}: note must be a string", C.USAGE)
+        answers[(scenario["id"], flavor)] = row
+    return answers
+
+
+# --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
 
@@ -522,6 +879,19 @@ def _cmd_extract(args: argparse.Namespace) -> int:
     return C.OK
 
 
+def _cmd_record(args: argparse.Namespace) -> int:
+    plan = _read_record_plan(args.plan, args.pr, args.sha)
+    checks = [_read_check(path, args.pr, args.sha) for path in args.check]
+    checked = {row["flavor"] for check in checks for row in check["flavors"]}
+    if not checked:
+        C.die("--check graded no flavor", C.USAGE)
+    answers = _read_answers(args.eyeball, plan, checked) if args.eyeball else {}
+    with contextlib.chdir(C.repo_root(args.root)):
+        result = record(args.pr, args.sha, plan, checks, answers, args.allow_old)
+    _print_json(result)
+    return C.OK
+
+
 def _sha(value: str) -> str:
     if not _SHA_RE.fullmatch(value):
         raise argparse.ArgumentTypeError(f"not a full 40-character commit sha: {value}")
@@ -552,6 +922,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_ex = sub.add_parser("extract", parents=[_common_parser()])
     p_ex.add_argument("--pr", type=int, required=True)
     p_ex.set_defaults(func=_cmd_extract)
+    p_rec = sub.add_parser("record", parents=[_common_parser()])
+    p_rec.add_argument("--pr", type=int, required=True)
+    p_rec.add_argument("--sha", type=_sha, required=True)
+    p_rec.add_argument("--plan", type=Path, required=True)
+    p_rec.add_argument("--check", type=Path, action="append", required=True)
+    p_rec.add_argument("--eyeball", type=Path)
+    p_rec.add_argument("--allow-old", action="store_true")
+    p_rec.set_defaults(func=_cmd_record)
     return parser
 
 
