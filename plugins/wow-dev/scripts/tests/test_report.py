@@ -649,6 +649,25 @@ class PrivatePathTests(RoundTestCase):
         row = report._redact_row(claim("cat transcript.json", "x"), "/tmp/fake-tree")
         self.assertEqual(row["verdict"], "unproven")
 
+    def test_an_unusable_source_setting_changes_no_text(self):
+        text = "must false agent returned nothing src/a.lua ~/.fake-rc"
+        for value in ("", "/", "//", "src", "~", "/home", "/home/fake/", "~nobody-here/x"):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {"HOME": "/home/fake", "WOW_UI_SOURCE": value}):
+                self.assertEqual(report._relative(text, "/tmp/fake-tree"), text)
+
+    def test_an_empty_source_setting_means_the_default(self):
+        with mock.patch.dict(os.environ, {"HOME": "/home/fake", "WOW_UI_SOURCE": ""}):
+            self.assertFalse(report._cites_private("~/code/wow-ui-source/a.lua", "/tmp/fake-tree"))
+
+    def test_a_source_setting_with_a_tilde_is_expanded(self):
+        with mock.patch.dict(os.environ, {"HOME": "/home/fake", "WOW_UI_SOURCE": "~/src/ui"}):
+            self.assertFalse(report._cites_private("/home/fake/src/ui/a.lua", "/tmp/fake-tree"))
+
+    def test_an_empty_source_setting_cannot_clear_a_report(self):
+        with mock.patch.dict(os.environ, {"WOW_UI_SOURCE": ""}):
+            result, _ = self.first_round(fanout(findings=[found("harmless")]))
+        self.assertEqual(result["verdict"], "changes")
+
 
 class MergeRowTests(RoundTestCase):
     def test_github_and_local_probe(self):

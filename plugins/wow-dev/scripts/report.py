@@ -103,15 +103,27 @@ def _sorted_union(a: list, b: list) -> list:
 # --------------------------------------------------------------------------
 
 
+def _source_root(home: str) -> str | None:
+    """The wow-ui-source checkout, or None for a setting that cannot be one: not
+    absolute, or "/", a home directory or above one, which would rewrite or
+    expose far more than a checkout."""
+    # An empty setting means wow_api.py's default.
+    raw = os.environ.get("WOW_UI_SOURCE") or f"{home}/code/wow-ui-source"
+    root = os.path.normpath(os.path.expanduser(raw))
+    if not os.path.isabs(root) or not root.strip("/") or f"{home}/".startswith(f"{root}/"):
+        return None
+    return root
+
+
 def _relative(text: str, tree: str) -> str:
     """*text* with the reviewed tree, the plugin and the API source checkout, which
     may all sit under a home directory, written without it. A path that climbs
     out keeps it."""
     home = str(Path.home())
-    # wow_api.py's own default.
-    source = os.environ.get("WOW_UI_SOURCE", f"{home}/code/wow-ui-source").rstrip("/")
-    roots = ((tree, ""), (str(PLUGIN_DIR), "${CLAUDE_PLUGIN_ROOT}"), (source, "wow-ui-source"))
+    roots = ((tree, ""), (str(PLUGIN_DIR), "${CLAUDE_PLUGIN_ROOT}"), (_source_root(home), "wow-ui-source"))
     for root, name in roots:
+        if root is None:
+            continue
         forms = [root]
         if root.startswith(f"{home}/"):
             forms += [short + root[len(home) :] for short in ("~", "$HOME", "${HOME}")]
