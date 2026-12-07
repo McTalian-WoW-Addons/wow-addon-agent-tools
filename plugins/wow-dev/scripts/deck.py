@@ -2,7 +2,8 @@
 # requires-python = ">=3.12"
 # ///
 """Deploy an addon build to a device that runs the game, read back what the in-game tests
-and the addon's own log saved, and copy config between flavors.
+and the addon's own log saved, grade the results against a verification plan, and copy
+config between flavors.
 
 The device is any SSH host that keeps the game under ``<home>/<DECK_WOW_DIR>/<flavor
 folder>/`` (a Steam Deck in the usual case). Settings come from ``<repo>/.env`` and the
@@ -22,13 +23,14 @@ read from the core (first) addon's SavedVariables.
 
 Saved results follow the in-game test contract: ``<DB>.global.testResults[suite]`` holds
 ``successes``, ``failures``, ``failed`` (list), ``notes`` (list), ``time``, ``addonVersion``
-and ``interface``. ``<DB>`` is the first ``## SavedVariables:`` name in the addon's TOC.
+and ``interface``, and may hold ``running``, ``cases`` and ``selection``. ``<DB>`` is the first ``## SavedVariables:`` name in the addon's TOC.
 """
 
 from __future__ import annotations
 
 import argparse
 import copy
+import json
 import os
 import re
 import shlex
@@ -42,12 +44,17 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _common as C
 import luatable
+import verify
 
 DEFAULT_WOW_DIR = "World of Warcraft"
 RESULTS_PATH = "global.testResults"
 COMPANIONS = ("!BugGrabber", "BugSack")
 BUGGRABBER_FILE = "!BugGrabber.lua"
 MIN_EPOCH = 1_000_000_000  # smaller numbers are uptimes or counters, not dates
+CASE_KEYS = ("section", "name", "ok", "detail", "skip")
+SELECTION_KEYS = ("words", "tags", "ran", "notRun", "skipped", "errored", "timedOut")
+# A scenario takes the first of these that any of its cases has.
+CASE_RANK = ("fail", "not-run", "missing", "skipped", "pass")
 
 
 # --------------------------------------------------------------------------
@@ -490,8 +497,22 @@ def collect_results(dev: Device, flavor: dict, path: str) -> dict | None:
             "failures": entry.get("failures"),
             "failed": _listify(entry.get("failed")),
             "notes": _listify(entry.get("notes")),
+            "running": entry.get("running") is True,
+            "cases": [
+                {key: case.get(key) for key in CASE_KEYS}
+                for case in _listify(entry.get("cases"))
+                if isinstance(case, dict)
+            ],
+            "selection": _selection(entry.get("selection")),
         }
     return out
+
+
+def _selection(saved: Any) -> dict | None:
+    """What a verify run was asked for and what happened to its steps; None for other suites."""
+    if not isinstance(saved, dict):
+        return None
+    return {key: _listify(saved.get(key)) for key in SELECTION_KEYS}
 
 
 def parse_since(text: str | None) -> float | None:
@@ -793,6 +814,180 @@ def cmd_matrix(args: argparse.Namespace) -> int:
     return C.OK if ok else C.FAIL
 
 
+# --------------------------------------------------------------------------
+# check: saved results graded against a verification plan (verify.py, schema 1)
+# --------------------------------------------------------------------------
+
+
+def built_from(version: str, sha: str) -> bool:
+    """Whether a build version carries the build tool's ``-g<sha7>`` suffix for *sha*."""
+    return f"-g{sha[:7].lower()}" in version.lower()
+
+
+def grade_suite(saved: dict | None, installed: str | None, sha: str, finishes: bool) -> dict:
+    """One saved suite; *finishes* means it must end with counts, as a verify run does."""
+    if saved is None:
+        return {
+            "status": "missing", "successes": None, "failures": None,
+            "running": False, "stale": False, "selection": None,
+        }  # fmt: skip
+    version = saved["addonVersion"]
+    stale = not isinstance(version, str) or version != installed or not built_from(version, sha)
+    if saved["running"] or (finishes and saved["successes"] is None):
+        status = "partial"
+    elif stale:
+        status = "stale"
+    elif (saved["failures"] or 0) > 0:
+        status = "fail"
+    else:
+        status = "pass"
+    return {
+        "status": status,
+        "successes": saved["successes"],
+        "failures": saved["failures"],
+        "running": saved["running"],
+        "stale": stale,
+        "selection": saved["selection"],
+    }
+
+
+def _picked(selection: dict | None, tags: list[str]) -> bool:
+    """False only when the saved run left steps out and its tags match none of *tags*."""
+    if not selection or not selection["notRun"] or not selection["tags"] or not tags:
+        return True
+    return bool({str(t).lower() for t in selection["tags"]} & {t.lower() for t in tags})
+
+
+def grade_scenario(scenario: dict, saved: dict | None, suite: dict | None) -> dict:
+    """The status of one scenario; only a scripted one is graded."""
+    if scenario["kind"] != "scripted":
+        return {"id": scenario["id"], "status": "manual", "cases": []}
+    # Another build's cases say nothing about this one.
+    current = saved if saved is not None and not suite["stale"] else None
+    found = {c["name"]: c for c in current["cases"]} if current else {}
+    cases, statuses = [], []
+    for name in scenario["cases"]:
+        case = found.get(name)
+        if case is None:
+            status = "missing" if _picked(current and current["selection"], scenario.get("tags") or []) else "not-run"
+            case = {}
+        elif case["skip"]:
+            status = "skipped"
+        else:
+            status = "pass" if case["ok"] is True else "fail"
+        statuses.append(status)
+        cases.append({"name": name, "ok": case.get("ok"), "detail": case.get("skip") or case.get("detail")})
+    return {"id": scenario["id"], "status": min(statuses, key=CASE_RANK.index), "cases": cases}
+
+
+def grade_flavor(
+    dev: Device, flavor: dict, plan: dict, sha: str, since: float | None, path: str
+) -> dict:
+    name = flavor["name"]
+    row = {
+        "flavor": name, "installed": dev.installed(flavor), "installedVersion": None, "fresh": False,
+        "suites": {}, "scenarios": [], "bugs": None, "ok": False, "reasons": [],
+    }  # fmt: skip
+    if not row["installed"]:
+        row["reasons"].append("flavor not installed on the device")
+        return row
+    reasons = row["reasons"]
+    version = dev.installed_version(flavor)
+    row["installedVersion"] = version
+    row["fresh"] = version is not None and built_from(version, sha)
+    if version is None:
+        reasons.append("addon not installed")
+    elif not row["fresh"]:
+        reasons.append(f"installed {version} is not a build of {sha[:7]}")
+
+    scenarios = [s for s in plan["scenarios"] if name in s["flavors"]]
+    required = any(f["name"] == name and f["required"] for f in plan["flavors"])
+    if required and not scenarios:
+        reasons.append("required, but the plan lists no scenario for it")
+    main = [plan["suite"]] if plan["command"] else []
+    graded = [s["suite"] for s in scenarios if s["kind"] == "scripted"]
+    names = dict.fromkeys([*main, *graded, *(plan["alsoRead"] if plan["command"] else [])])
+    saved = collect_results(dev, flavor, path)
+    if saved is None and names:
+        reasons.append("no saved variables (reload the game first)")
+    for suite_name in names:
+        entry = (saved or {}).get(suite_name)
+        suite = grade_suite(entry, version, sha, suite_name in main or suite_name in graded)
+        row["suites"][suite_name] = suite
+        if suite["status"] != "pass":
+            reasons.append(f"suite {suite_name}: {suite['status']}")
+        if suite["stale"]:
+            row["fresh"] = False
+
+    for scenario in scenarios:
+        suite_name = scenario.get("suite")
+        result = grade_scenario(scenario, (saved or {}).get(suite_name), row["suites"].get(suite_name))
+        row["scenarios"].append(result)
+        # A flavor the plan does not require may lack what a case needs.
+        accepted = ("pass", "manual") if required else ("pass", "manual", "skipped")
+        if result["status"] not in accepted:
+            reasons.append(f"scenario {result['id']}: {result['status']}")
+
+    bugs = collect_bugs(dev, flavor, dev.addons, since)
+    if bugs is None:
+        reasons.append("no BugGrabber saved variables, so addon errors were not checked")
+    else:
+        row["bugs"] = len(bugs["matching"])
+        if row["bugs"]:
+            reasons.append(f"{row['bugs']} error(s) naming the addon")
+    row["ok"] = not reasons
+    return row
+
+
+def load_plan(path: Path) -> dict:
+    try:
+        plan = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        C.die(f"cannot read the plan from {path}: {exc}", C.USAGE)
+    # Rows are matched by canonical flavor name, so a folder name would grade nothing.
+    errors = verify.check_plan(plan, [f["name"] for f in C.FLAVORS])
+    if errors:
+        C.die(f"invalid verification plan in {path}: {'; '.join(errors)}", C.USAGE)
+    return plan
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    plan = load_plan(args.plan)
+    sha = args.expect_sha or plan["sha"]
+    if not re.fullmatch(r"[0-9a-fA-F]{7,40}", sha):
+        C.die(f"--expect-sha needs 7 to 40 hex characters (got {sha!r})", C.USAGE)
+    since = parse_since(args.since)
+    if args.flavors:
+        flavors = resolve_flavors(args.flavors)
+    else:
+        flavors = [flavor_entry(f["name"]) for f in plan["flavors"] if f["required"]]
+    dev = device_for(args)
+    rows = [grade_flavor(dev, flavor, plan, sha, since, args.path) for flavor in flavors]
+    # Nothing graded is a pass only when the plan has nothing to check.
+    ok = all(r["ok"] for r in rows) and bool(rows or not plan["scenarios"])
+
+    def _text(o: dict) -> None:
+        for r in o["flavors"]:
+            bugs = "n/a" if r["bugs"] is None else str(r["bugs"])
+            print(
+                f"{r['flavor']:16} {'ok' if r['ok'] else 'NOT OK':6} "
+                f"{_version_label(r['installedVersion'])} | errors naming the addon: {bugs}"
+            )
+            for s in r["scenarios"]:
+                print(f"  {s['id']}: {s['status']}")
+                for c in s["cases"]:
+                    if s["status"] != "pass" and c["ok"] is not True:
+                        print(f"     {c['name']}: {c['detail'] or 'no result'}")
+            for reason in r["reasons"]:
+                print(f"  - {reason}")
+        if not o["flavors"]:
+            print("no flavor to grade: the plan requires none")
+        print("plan satisfied" if o["ok"] else "needs attention")
+
+    C.emit({"flavors": rows, "ok": ok}, args.json, _text)
+    return C.OK if ok else C.FAIL
+
+
 def cmd_companions(args: argparse.Namespace) -> int:
     dev = device_for(args)
     source = flavor_entry(args.source)
@@ -979,6 +1174,12 @@ def main() -> int:
     p.add_argument("--limit", type=int, default=80, help="newest entries shown (default: 80, 0 for all)")
     p = add("matrix", cmd_matrix, "one line per installed flavor: suites and errors")
     p.add_argument("--flavors")
+    p.add_argument("--since", help="only count errors at or after this ISO time (UTC when no zone)")
+    p.add_argument("--path", default=RESULTS_PATH)
+    p = add("check", cmd_check, "grade each flavor's saved results against a verification plan")
+    p.add_argument("--plan", type=Path, required=True, help="plan JSON, as verify.py extract prints it")
+    p.add_argument("--flavors", help="default: the flavors the plan requires")
+    p.add_argument("--expect-sha", help="commit the build must come from (default: the plan's sha)")
     p.add_argument("--since", help="only count errors at or after this ISO time (UTC when no zone)")
     p.add_argument("--path", default=RESULTS_PATH)
     p = add("companions", cmd_companions, "copy BugGrabber/BugSack from one flavor into others")
