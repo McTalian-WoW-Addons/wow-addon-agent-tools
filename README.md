@@ -77,6 +77,12 @@ Releases are automatic. On every merge to `main` that touches `plugins/wow-dev/`
 
 If the result is not none, the workflow bumps `version` in `plugins/wow-dev/.claude-plugin/plugin.json`, commits `chore(release): wow-dev X.Y.Z [skip ci]`, tags `wow-dev--vX.Y.Z` (the tag `claude plugin tag` makes), pushes both and creates a GitHub release whose notes are the commit subjects.
 
+The run builds from the latest `main`. If one fails, the next run releases what is pending; to run it by hand:
+
+```bash
+gh workflow run release.yml --repo McTalian-WoW-Addons/wow-addon-agent-tools
+```
+
 Rules for contributors:
 
 - Squash-merge only; the PR title is the commit subject and the release note, so it must be a conventional commit.
