@@ -480,7 +480,9 @@ def _grade_scenario(scenario: dict, row: dict, built: bool, answer: dict | None)
     if kind == "scripted":
         found = next((s for s in row["scenarios"] if s["id"] == scenario["id"]), None)
         # A check graded from other cases says nothing about these.
-        if found is not None and [c["name"] for c in found["cases"]] != scenario["cases"]:
+        if found is not None and (
+            found.get("suite") != scenario["suite"] or [c["name"] for c in found["cases"]] != scenario["cases"]
+        ):
             found = None
         passed = sum(c["ok"] is True for c in found["cases"]) if found and built else 0
         cases = [passed, len(scenario["cases"])]

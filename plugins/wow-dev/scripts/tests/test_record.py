@@ -121,7 +121,7 @@ def row(the_plan: dict, flavor: str = "retail", status: str = "pass", build: str
             graded.append({"id": s["id"], "status": "manual", "cases": []})
             continue
         ok = {"pass": True, "fail": False}.get(status)
-        graded.append({"id": s["id"], "status": status, "cases": [{"name": n, "ok": ok} for n in s["cases"]]})
+        graded.append({"id": s["id"], "suite": s["suite"], "status": status, "cases": [{"name": n, "ok": ok} for n in s["cases"]]})
     suite = {"successes": 1, "failures": 0, "status": "pass"}
     ok = status == "pass"
     out = {
@@ -428,6 +428,12 @@ class StateTests(RecordCase):
         p = plan()
         other = row(p)
         other["scenarios"][0]["cases"] = [{"name": "Items: other", "ok": True}]
+        self.assertEqual(self.state(p, other), "pending")
+
+    def test_a_check_of_another_suite_does_not_pass(self):
+        p = plan()
+        other = row(p)
+        other["scenarios"][0]["suite"] = "Other"
         self.assertEqual(self.state(p, other), "pending")
 
     def test_an_optional_flavor_does_not_block_but_can_fail(self):

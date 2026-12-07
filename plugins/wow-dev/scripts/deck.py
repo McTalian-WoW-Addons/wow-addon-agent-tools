@@ -877,7 +877,8 @@ def grade_scenario(scenario: dict, saved: dict | None, suite: dict | None) -> di
             status = "pass" if case["ok"] is True else "fail"
         statuses.append(status)
         cases.append({"name": name, "ok": case.get("ok"), "detail": case.get("skip") or case.get("detail")})
-    return {"id": scenario["id"], "status": min(statuses, key=CASE_RANK.index), "cases": cases}
+    status = min(statuses, key=CASE_RANK.index)
+    return {"id": scenario["id"], "suite": scenario["suite"], "status": status, "cases": cases}
 
 
 def grade_flavor(
