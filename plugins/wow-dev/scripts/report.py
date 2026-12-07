@@ -54,7 +54,13 @@ MECHANICAL = "mechanical"
 ORCHESTRATOR = "orchestrator"
 PLUGIN_DIR = SCRIPTS.parent
 PRIVATE = "[private path]"
-WITHHELD = "withheld: it cites a private path"
+WITHHELD = "withheld: it cites a private source"
+# A probe of one of these, with or without a path to it.
+_PRIVATE_PROBE_RE = re.compile(
+    r"transcript|\.jsonl\b|\bsettings(?:\.local)?\.json\b|\.claude\.json\b"
+    r"|\b(?:user|claude(?: code)?) settings\b|\brun records?\b|credentials",
+    re.I,
+)
 # A home directory, however it is written, with whatever path follows it.
 _PRIVATE_RE = re.compile(
     r"""(?:(?<![\w.~-])~(?:[A-Za-z_][\w.-]*)?/
@@ -127,9 +133,13 @@ def _cites_private(value: object, tree: str) -> bool:
 
 
 def _redact_row(row: object, tree: str) -> object:
-    """A report row that cites a private path says nothing it learned there: its
-    free text is withheld, and a claim is unproven."""
-    if not isinstance(row, dict) or not _cites_private(row, tree):
+    """A report row that cites a private path, or a claim probed in a private
+    source, says nothing it learned there: its free text is withheld, and a claim
+    is unproven. Only the probe is searched, so a row may still name what the
+    owner has to check."""
+    if not isinstance(row, dict) or not (
+        _cites_private(row, tree) or _PRIVATE_PROBE_RE.search(row.get("probe", ""))
+    ):
         return _clean(row, tree)
     out = _clean(row, tree)
     out.update({k: WITHHELD for k in _FREE_TEXT if k in out})

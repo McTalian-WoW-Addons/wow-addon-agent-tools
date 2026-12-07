@@ -53,7 +53,7 @@ A round where something did not run is marked `complete=no`, whatever its verdic
 
 ## Private paths
 
-The report is public. `render` withholds the text of any row that cites a home-directory path, and makes such a claim `unproven`; the reviewed tree and the plugin are exempt. It also replaces such paths in the plan. The input in `WORK` keeps the original. This catches paths, not contents quoted without one.
+The report is public. `render` withholds the text of any row that cites a home-directory path, and of any claim whose probe names a transcript, run record, settings file or credentials; such a claim becomes `unproven`. For paths, the reviewed tree and the plugin are exempt. It also replaces such paths in the plan. The input in `WORK` keeps the original. This catches named sources, not contents quoted without one.
 
 ## Recovery
 

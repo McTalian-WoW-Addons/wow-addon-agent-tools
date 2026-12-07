@@ -483,6 +483,24 @@ class PrivatePathTests(RoundTestCase):
         self.assertEqual(body.count("| unproven |"), len(probes))
         self.assertEqual(result["findings"], [])
 
+    def test_a_claim_probed_in_a_private_source_with_no_path_is_withheld(self):
+        probes = (
+            "parse that session's transcript",
+            "check settings.json for additionalDirectories",
+            "read the run record promptPreview",
+            "grep abc.jsonl",
+            "look at the user settings",
+        )
+        result, body = self.first_round(fanout(claims=[claim(p, "SECRET-VALUE") for p in probes]))
+        self.assertNotIn("SECRET-VALUE", body)
+        self.assertEqual(body.count("| unproven |"), len(probes))
+        self.assertEqual(result["findings"], [])
+
+    def test_what_the_owner_must_check_is_kept(self):
+        row = claim("none", "owner must check: settings.json has no Read rule", "unproven")
+        _, body = self.first_round(fanout(claims=[row]))
+        self.assertIn("owner must check: settings.json has no Read rule", body)
+
     def test_the_tree_and_the_plugin_are_not_private(self):
         probe = f"git -C {self.root} diff {self.root}/one.lua; uv run {report.PLUGIN_DIR}/scripts/i18n.py check"
         result, body = self.first_round(fanout(claims=[claim(probe, f"clean in {self.root}.")]))
