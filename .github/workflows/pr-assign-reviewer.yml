@@ -4,11 +4,12 @@ name: pr assign reviewer
 # assignment is made by the Actions bot, so the maintainer gets a notification
 # even for PRs opened and marked ready under their own account.
 #
-# pull_request_target runs this file from the base branch and gives it a write
-# token. Keep it free of a checkout step: nothing from the PR head may run here.
+# Uses pull_request, not pull_request_target: GitHub blocks the latter in public
+# repositories by default. A fork's token is read-only, so fork PRs are skipped;
+# GitHub already notifies the maintainer about those.
 
 on:
-  pull_request_target:
+  pull_request:
     types: [ready_for_review]
 
 permissions: {}
@@ -19,6 +20,7 @@ concurrency:
 
 jobs:
   assign:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:
