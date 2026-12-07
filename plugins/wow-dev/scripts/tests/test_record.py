@@ -36,6 +36,7 @@ class FakeGitHub:
         self.statuses: dict[str, dict] = {}
         self.writes: list[str] = []
         self.fail_status = False
+        self.me = "me"
 
     def add_comment(self, login: str, body: str) -> dict:
         cid = len(self.comments) + 1
@@ -48,7 +49,7 @@ class FakeGitHub:
     def __call__(self, argv: list[str], cwd: Path) -> subprocess.CompletedProcess:
         out = "{}"
         if argv[:3] == ["gh", "api", "user"]:
-            out = "me\n"
+            out = f"{self.me}\n"
         elif argv[:3] == ["gh", "api", "--paginate"] and argv[3].endswith("/comments"):
             out = json.dumps(list(self.comments.values()))
         elif argv[:3] == ["gh", "api", "--paginate"] and argv[3].endswith("/status"):
@@ -63,7 +64,7 @@ class FakeGitHub:
         elif argv[:3] == ["gh", "api", "-X"]:
             body = Path(argv[6].removeprefix("body=@")).read_text(encoding="utf-8")
             if argv[3] == "POST":
-                made = self.add_comment("me", body)
+                made = self.add_comment(self.me, body)
             else:
                 made = self.comments[int(argv[4].rsplit("/", 1)[1])]
                 made["body"] = body
@@ -274,6 +275,18 @@ class WriteTests(RecordCase):
         self.recorded(p, row(p), answers=[answer("S1", note="a --> b | <x>")])
         self.assertEqual(self.records()[0]["flavors"][0]["scenarios"][0]["note"], "a -> b | <x>")
         self.assertIn("a -> b \\| &lt;x>", self.comment())
+
+
+class AccountTests(RecordCase):
+    def test_a_commit_another_account_recorded_is_refused(self):
+        p = plan(scenario(flavors=("retail", "classic_era")))
+        self.recorded(p, row(p, status="fail"))
+        self.gh.me = "other"
+        writes = list(self.gh.writes)
+        code, _, err = self.run_record(p, row(p, "classic_era"))
+        self.assertEqual(code, 1, err)
+        self.assertIn("recorded by me", err)
+        self.assertEqual(self.gh.writes, writes)
 
 
 class PartialWriteTests(RecordCase):

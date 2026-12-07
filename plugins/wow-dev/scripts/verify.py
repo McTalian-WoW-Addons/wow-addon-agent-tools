@@ -726,6 +726,18 @@ def _stored_records(comment: dict) -> list[dict]:
     return data["records"]
 
 
+def _refuse_split_record(number: int, sha: str) -> None:
+    """Stop when another account's comment holds the record of *sha*. Its status names
+    it, and only someone with write access can set one."""
+    url = next(
+        (s["targetUrl"] for s in _gh.statuses(sha) if s["context"] == review.IN_GAME_CONTEXT), None
+    )
+    me = _gh.whoami()
+    for c in _gh.issue_comments(number):
+        if c["url"] == url and c["login"] != me and _markers.first_line_is(c["body"], "verify"):
+            C.die(f"{sha[:7]} was recorded by {c['login']} in {url}; run as that account or delete it", C.FAIL)
+
+
 def _write_record(number: int, head: str, plan: dict, sha: str, graded: list[dict]) -> tuple[str, dict]:
     me = _gh.whoami()
     # Anyone can post the sentinel; only an own comment is read or written.
@@ -799,6 +811,7 @@ def record(number: int, sha: str, plan: dict, checks: list[dict], answers: dict,
     head = _gh.pr(number)["headSha"]
     if head != sha and not allow_old:
         C.die(f"{sha[:7]} is not the head of PR #{number} ({head[:7]}); pass --allow-old to record it", C.USAGE)
+    _refuse_split_record(number, sha)
     graded = [
         grade_row(plan, row, sha, check["since"], answers) for check in checks for row in check["flavors"]
     ]

@@ -213,7 +213,12 @@ def set_status(
 def statuses(sha: str, repo: str | None = None) -> list[dict]:
     pages = _documents(["gh", "api", "--paginate", _path(f"commits/{sha}/status", repo)])
     return [
-        {"context": s["context"], "state": s["state"], "description": s.get("description")}
+        {
+            "context": s["context"],
+            "state": s["state"],
+            "description": s.get("description"),
+            "targetUrl": s.get("target_url"),
+        }
         for page in pages
         for s in page.get("statuses") or []
     ]

@@ -149,7 +149,8 @@ class ReadTests(GhTestCase):
             {"statuses": [{"context": "c", "state": "success", "description": "d", "id": 1}]}
         )
         self.assertEqual(
-            _gh.statuses("abc"), [{"context": "c", "state": "success", "description": "d"}]
+            _gh.statuses("abc"),
+            [{"context": "c", "state": "success", "description": "d", "targetUrl": None}]
         )
         self.assertEqual(
             runner.calls, [["gh", "api", "--paginate", f"{REPO_PATH}/commits/abc/status"]]
