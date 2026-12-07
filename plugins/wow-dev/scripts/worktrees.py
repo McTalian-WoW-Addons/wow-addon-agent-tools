@@ -34,6 +34,9 @@ STATE_REL = ".claude/worktrees/.state"
 PROC = Path("/proc")
 PRUNABLE_REASON = "prunable: run git worktree prune"
 _PROTECTED = ("main", "master")
+# Ignored files that may exist nowhere else, and the tool-made directories not searched.
+_ENV_PREFIX = ".env"
+_REBUILT_DIRS = {"node_modules", ".venv", "venv", ".trunk", ".release"}
 _NO_DEFAULT = "no-default: origin/HEAD unreadable"
 _ACTIONS = ("removable", "keep", "report")
 # Files in a git dir that mean an operation is half done, even with a clean status.
@@ -225,6 +228,48 @@ def _disposable_only(path: Path) -> tuple[bool, bool]:
     return True, record in entries
 
 
+def _env_named(path: Path, name: str) -> bool:
+    """True when *name*, or a directory above it, is named ``.env*``.
+
+    A virtualenv of that name is tool output and does not count for what is in it.
+    """
+    parts = Path(name).parts
+    for depth, part in enumerate(parts[:-1], start=1):
+        venv = path.joinpath(*parts[:depth]) / "pyvenv.cfg"
+        if part.startswith(_ENV_PREFIX) and not venv.is_file():
+            return True
+    return parts[-1].startswith(_ENV_PREFIX)
+
+
+def _local_only(path: Path, main: Path) -> list[str]:
+    """Ignored files in *path* that may be lost with it.
+
+    Those are ``.env*`` files, by their own name or a directory's, that the main
+    checkout has no identical copy of outside *path*, and nested repositories
+    (listed as ``dir/``). ``git status`` hides them and ``git worktree remove``
+    deletes them. Contents are compared, never returned.
+    """
+    # Names are filtered here: GIT_LITERAL_PATHSPECS would turn a pathspec off.
+    listed = _git(path, "ls-files", "-z", "--others", "--ignored", "--exclude-standard")
+    found = []
+    for name in sorted(filter(None, listed.split("\0"))):
+        if _REBUILT_DIRS.intersection(Path(name).parts[:-1]):
+            continue
+        nested_repo = name.endswith("/")
+        if not nested_repo and not _env_named(path, name):
+            continue
+        here, there = path / name, main / name
+        copied = (
+            here.is_file()
+            and there.is_file()
+            and not _inside(there, path)
+            and here.read_bytes() == there.read_bytes()
+        )
+        if not copied:
+            found.append(name)
+    return found
+
+
 def _upstream(main: Path, branch: str) -> str | None:
     """The remote-tracking upstream of *branch*, or None.
 
@@ -342,7 +387,14 @@ def _classify_worktree(wt: dict, main: Path, others: list[str], ctx: dict) -> di
         return _set(row, "report", "dirty")
     if wt["branch"] in ctx["protected"]:
         return _set(row, "report", "protected-branch")
-    return _gate(row, main, ctx)
+    _gate(row, main, ctx)
+    if row["action"] != "removable":
+        return row
+    try:
+        found = _local_only(Path(path), main)
+    except (GitError, OSError, ValueError):
+        return _set(row, "keep", "unreadable")
+    return _set(row, "report", f"local-only: {', '.join(found)}") if found else row
 
 
 def plan(cwd: Path, idle_days: int = DEFAULT_IDLE_DAYS, now: float | None = None) -> dict:
@@ -434,6 +486,12 @@ def _remove_worktree(row: dict, main: Path) -> str | None:
     head = _run_git(path, "rev-parse", "HEAD").stdout.strip()
     if head != row["sha"]:
         return "HEAD moved"
+    try:
+        found = _local_only(path, main)
+    except (GitError, OSError, ValueError) as exc:
+        return str(exc)
+    if found:
+        return f"became local-only: {', '.join(found)}"
     record = path / C.RECORD_REL
     saved = None
     try:
