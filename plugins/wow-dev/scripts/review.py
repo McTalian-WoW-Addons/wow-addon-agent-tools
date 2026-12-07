@@ -11,8 +11,9 @@ labels and commit statuses, and ``ready-check --apply`` marks a draft ready; not
 here approves, requests changes or merges. Everything else (``verdict`` and plain
 ``ready-check`` included) is read-only, and nothing changes the checkout.
 Exit codes: 0 ok, 1 fail (``head``: the PR head moved; ``finish``: not exactly one
-live report; ``act``: no own report at the sha; ``ready-check --apply``: not marked),
-2 usage (unreadable or invalid input file).
+live report; ``verdict``: a clean result with a reviewer that did not run; ``act``:
+no own report at the sha, or one stating another verdict; ``ready-check --apply``: not
+marked), 2 usage (unreadable or invalid input file).
 """
 
 import argparse
@@ -72,6 +73,18 @@ VERDICT_LABELS = {
 }
 _STATUS_STATES = {REVIEW_CONTEXT: ("success", "failure"), IN_GAME_CONTEXT: ("pending", "success")}
 _NO_INGAME = "no in-game check needed"
+_INGAME_NEEDED = "in-game check needed: "
+_VERIFY_LABEL = {
+    "pending": "verify:needed",
+    "success": "verify:passed",
+    "failure": "verify:failed",
+    "error": "verify:failed",
+}
+# `reviewersSkipped` reasons of fanout.workflow.js for an agent that gave no result;
+# any other reason is a reviewer saying it had nothing to review.
+_DID_NOT_RUN = ("agent returned nothing", "not registered in fanout.workflow.js")
+# The job name in wow-build-tools' reusable release-checks.yml.
+_RELEASE_CHECK = "Validate Commits & Label Release Impact"
 # GitHub rejects a longer status description.
 _STATUS_CAP = 140
 _OK_CONCLUSIONS = ("success", "neutral", "skipped")
@@ -406,15 +419,22 @@ def _read_json(path: Path, flag: str) -> object:
         C.die(f"cannot read {flag} {path}: {exc}", C.USAGE)
 
 
-def read_findings(path: Path) -> list[dict]:
-    """The standing findings: a bare array, or the ``findings`` of a fan-out result."""
+def read_findings(path: Path) -> tuple[list[dict], list[str]]:
+    """``(standing findings, reviewers that did not run)`` from a bare array or a
+    fan-out result."""
     data = _read_json(path, "--findings")
-    rows = data.get("findings") if isinstance(data, dict) else data
+    rows, skipped = data, []
+    if isinstance(data, dict):
+        rows, skipped = data.get("findings"), data.get("reviewersSkipped", [])
+    if not isinstance(skipped, list) or not all(
+        isinstance(r, dict) and isinstance(r.get("name"), str) for r in skipped
+    ):
+        C.die("--findings: reviewersSkipped needs a list of objects with a name", C.USAGE)
     if not isinstance(rows, list) or not all(
         isinstance(r, dict) and r.get("severity") in ("must", "should", "info") for r in rows
     ):
         C.die("--findings needs a list of objects with severity must, should or info", C.USAGE)
-    return rows
+    return rows, [r["name"] for r in skipped if r.get("why") in _DID_NOT_RUN]
 
 
 def read_plan(path: Path) -> dict:
@@ -432,23 +452,31 @@ def _clip(text: str) -> str:
     return text if len(text) <= _STATUS_CAP else text[: _STATUS_CAP - 1] + "…"
 
 
-def verdict(findings: list[dict], plan: dict) -> dict:
+def _labels_for(changes: bool, needs_ingame: bool) -> dict:
+    add = ["review:changes" if changes else "review:clean"]
+    remove = ["review:clean" if changes else "review:changes"]
+    # A verify:passed or verify:failed label speaks for an earlier commit.
+    remove += ["verify:passed", "verify:failed"]
+    (add if needs_ingame else remove).append("verify:needed")
+    return {"add": add, "remove": remove}
+
+
+def verdict(findings: list[dict], plan: dict, did_not_run: list[str] | None = None) -> dict:
     must = sum(f["severity"] == "must" for f in findings)
     should = sum(f["severity"] == "should" for f in findings)
     flavors = [f["name"] for f in plan["flavors"] if f["required"]]
     changes = bool(must or should)
     if changes:
         code = "changes"
+    elif did_not_run:
+        C.die(f"no clean verdict: did not run: {', '.join(did_not_run)}", C.FAIL)
     else:
         code = "clean-needs-ingame" if flavors else "clean"
-    add = ["review:changes" if changes else "review:clean"]
-    remove = ["review:clean" if changes else "review:changes"]
-    # A verify:passed or verify:failed label speaks for an earlier commit.
-    remove += ["verify:passed", "verify:failed"]
-    (add if flavors else remove).append("verify:needed")
     return {
         "verdict": code,
-        "labels": {"add": add, "remove": remove},
+        "pr": plan["pr"],
+        "sha": plan["sha"],
+        "labels": _labels_for(changes, bool(flavors)),
         "statuses": [
             {
                 "context": REVIEW_CONTEXT,
@@ -460,7 +488,7 @@ def verdict(findings: list[dict], plan: dict) -> dict:
             {
                 "context": IN_GAME_CONTEXT,
                 "state": "pending" if flavors else "success",
-                "description": _clip(f"in-game check needed: {', '.join(flavors)}")
+                "description": _clip(_INGAME_NEEDED + ", ".join(flavors))
                 if flavors
                 else _NO_INGAME,
             },
@@ -468,23 +496,35 @@ def verdict(findings: list[dict], plan: dict) -> dict:
     }
 
 
-def read_verdict(path: Path) -> dict:
-    """A ``verdict`` result; ``act`` writes nothing it could not have produced."""
+def read_verdict(path: Path, number: int, sha: str) -> dict:
+    """A ``verdict`` result for this PR and commit, with labels, statuses and
+    verdict that agree with each other."""
     data = _read_json(path, "--verdict")
     try:
-        labels = [*data["labels"]["add"], *data["labels"]["remove"]]
+        code = data["verdict"]
         rows = {s["context"]: s for s in data["statuses"]}
         valid = (
-            set(labels) <= set(VERDICT_LABELS)
+            code in _VERDICT_TEXT
             and len(data["statuses"]) == len(rows)
             and set(rows) == set(_STATUS_STATES)
             and all(rows[c]["state"] in states for c, states in _STATUS_STATES.items())
             and all(isinstance(s["description"], str) for s in rows.values())
         )
+        if valid:
+            changes = code == "changes"
+            needs = rows[IN_GAME_CONTEXT]["state"] == "pending"
+            valid = (
+                data["labels"] == _labels_for(changes, needs)
+                and (rows[REVIEW_CONTEXT]["state"] == "failure") == changes
+                and (changes or needs == (code == "clean-needs-ingame"))
+            )
+        subject = (data["pr"], data["sha"])
     except (KeyError, TypeError):
         valid = False
     if not valid:
         C.die("--verdict is not the output of `review.py verdict`", C.USAGE)
+    if subject != (number, sha):
+        C.die(f"--verdict is for PR #{subject[0]} at {subject[1]}", C.USAGE)
     return data
 
 
@@ -494,13 +534,17 @@ def _report_at(number: int, sha: str) -> dict | None:
     return next((r for _, r in reversed(reports) if r["reviewedSha"] == sha), None)
 
 
-def _in_game_recorded(sha: str) -> bool:
-    """True when *sha* carries a result that a review did not write."""
-    return any(
-        s["context"] == IN_GAME_CONTEXT
-        and s["state"] != "pending"
-        and s["description"] != _NO_INGAME
-        for s in _gh.statuses(sha)
+def _recorded_in_game(sha: str) -> str | None:
+    """The state of an in-game status on *sha* that a review did not write."""
+    return next(
+        (
+            s["state"]
+            for s in _gh.statuses(sha)
+            if s["context"] == IN_GAME_CONTEXT
+            and s["description"] != _NO_INGAME
+            and not (s["description"] or "").startswith(_INGAME_NEEDED)
+        ),
+        None,
     )
 
 
@@ -509,22 +553,30 @@ def act(number: int, sha: str, result: dict) -> dict:
     report = _report_at(number, sha)
     if report is None:
         C.die(f"no live review report of yours for {sha} on PR #{number}", C.FAIL)
+    if report["verdict"] != result["verdict"]:
+        stated = _VERDICT_TEXT.get(report["verdict"], "no verdict")
+        C.die(f"the report states {stated}, not {_VERDICT_TEXT[result['verdict']]}", C.FAIL)
     statuses = result["statuses"]
     add, remove = result["labels"]["add"], result["labels"]["remove"]
     # Reviewing a commit again must not erase its in-game result.
-    kept = _in_game_recorded(sha)
-    if kept:
+    recorded = _recorded_in_game(sha)
+    if recorded is not None:
         statuses = [s for s in statuses if s["context"] != IN_GAME_CONTEXT]
-        add = [n for n in add if not n.startswith("verify:")]
+        label = _VERIFY_LABEL[recorded]
+        add = [n for n in add if not n.startswith("verify:")] + [label]
         remove = [n for n in remove if not n.startswith("verify:")]
+        remove += [n for n in VERDICT_LABELS if n.startswith("verify:") and n != label]
     for s in statuses:
         _gh.set_status(sha, s["context"], s["state"], _clip(s["description"]), report["url"])
-    present = _gh.pr(number)["labels"]
-    added = [n for n in add if n not in present]
+    data = _gh.pr(number)
+    # Labels are PR-wide: past a head move they would speak for another commit.
+    moved = data["headSha"] != sha
+    present = data["labels"]
+    added = [] if moved else [n for n in add if n not in present]
     for name in added:
         _gh.ensure_label(name, *VERDICT_LABELS[name])
     _gh.add_labels(number, added)
-    removed = [n for n in remove if n in present]
+    removed = [] if moved else [n for n in remove if n in present]
     for name in removed:
         _gh.remove_label(number, name)
     return {
@@ -532,66 +584,87 @@ def act(number: int, sha: str, result: dict) -> dict:
         "reportUrl": report["url"],
         "labels": {"added": added, "removed": removed},
         "statuses": [{"context": s["context"], "state": s["state"]} for s in statuses],
-        "inGameKept": kept,
+        "inGameKept": recorded is not None,
+        "headMoved": moved,
     }
 
 
-def _check_blockers(sha: str) -> list[str]:
-    """CI on *sha*. The wow-dev statuses are left out: in-game is the owner's
+def _newest_runs(sha: str) -> list[dict]:
+    """The newest check run per app and name; a re-run replaces what came before."""
+    newest = {(r["app"], r["name"]): r for r in sorted(_gh.check_runs(sha), key=lambda r: r["id"])}
+    return list(newest.values())
+
+
+def _check_blockers(runs: list[dict], statuses: list[dict]) -> list[str]:
+    """CI on the head. The wow-dev statuses are left out: in-game is the owner's
     merge check, and the review has its own blocker."""
-    runs = _gh.check_runs(sha)
     states = [
-        s["state"]
-        for s in _gh.statuses(sha)
-        if s["context"] not in (REVIEW_CONTEXT, IN_GAME_CONTEXT)
+        s["state"] for s in statuses if s["context"] not in (REVIEW_CONTEXT, IN_GAME_CONTEXT)
     ]
-    red = any(
-        r["status"] == "completed" and r["conclusion"] not in _OK_CONCLUSIONS for r in runs
-    ) or any(s in ("failure", "error") for s in states)
-    # No check at all is not green: CI may not have started yet.
-    pending = (
-        not (runs or states)
-        or any(r["status"] != "completed" for r in runs)
-        or "pending" in states
+    done = [r["conclusion"] for r in runs if r["status"] == "completed"]
+    red = any(c not in _OK_CONCLUSIONS for c in done) or any(
+        s in ("failure", "error") for s in states
     )
+    # Nothing but skips is not green: CI may not have started yet.
+    passed = any(c in ("success", "neutral") for c in done) or "success" in states
+    unfinished = len(done) < len(runs) or "pending" in states
+    pending = unfinished or not (passed or red)
     return ["checks-red"] * red + ["checks-pending"] * pending
 
 
-def _merge_label_mismatch(labels: list[str]) -> bool:
-    """A ``release:*`` label that names no single release, or that no merge
-    button backs (``pr.py labels`` squashValid and rebaseValid both false)."""
+def _merge_label_mismatch(labels: list[str], runs: list[dict]) -> bool:
+    """Several ``release:*`` labels, or no legal merge button (``pr.py labels``
+    squashValid and rebaseValid both false) where release checks should give one."""
     releases = [n for n in labels if n.startswith("release:")]
-    backed = "squash-valid" in labels or "rebase-valid" in labels
-    return bool(releases) and (len(releases) > 1 or not backed)
+    if len(releases) > 1:
+        return True
+    if "squash-valid" in labels or "rebase-valid" in labels:
+        return False
+    # Release checks pass and label nothing when title and commits disagree.
+    ran = any(r["name"].endswith(_RELEASE_CHECK) and r["conclusion"] == "success" for r in runs)
+    return bool(releases) or ran
 
 
 def ready_check(number: int, expect: str | None = None, apply: bool = False) -> dict:
     data = _gh.pr(number)
     sha = data["headSha"]
     blockers = []
+    if data["state"] != "OPEN":
+        blockers.append("not-open")
     if not data["isDraft"]:
         blockers.append("not-draft")
     if expect is not None and sha != expect:
         blockers.append("head-moved")
+    # UNKNOWN blocks too: GitHub has not said the branch merges.
+    if data["mergeable"] != "MERGEABLE":
+        blockers.append("not-mergeable")
+    if REVIEWING_LABEL in data["labels"] or _placeholders(_own_comments(number, _gh.whoami())):
+        blockers.append("review-in-progress")
+    statuses = _gh.statuses(sha)
     report = _report_at(number, sha)
     if report is None:
         blockers.append("no-report-at-head")
     elif (
         report["verdict"] not in ("clean", "clean-needs-ingame")
         or "review:changes" in data["labels"]
-        or any(
-            s["context"] == REVIEW_CONTEXT and s["state"] != "success" for s in _gh.statuses(sha)
-        )
+        # `act` never ran, or refused: only its success says the verdict was clean.
+        or not any(s["context"] == REVIEW_CONTEXT and s["state"] == "success" for s in statuses)
     ):
         blockers.append("review-not-clean")
-    blockers += _check_blockers(sha)
-    if _merge_label_mismatch(data["labels"]):
+    runs = _newest_runs(sha)
+    blockers += _check_blockers(runs, statuses)
+    if _merge_label_mismatch(data["labels"], runs):
         blockers.append("merge-label-mismatch")
     result = {"ready": not blockers, "blockers": blockers, "headSha": sha}
     if apply:
-        # The reads above take a while; look at the head once more before writing.
-        if not blockers and _gh.pr(number)["headSha"] != expect:
-            result.update(ready=False, blockers=["head-moved"])
+        if not blockers:
+            # The reads above take a while; look once more before writing.
+            late = _gh.pr(number)
+            if late["headSha"] != expect:
+                blockers.append("head-moved")
+            if REVIEWING_LABEL in late["labels"]:
+                blockers.append("review-in-progress")
+            result.update(ready=not blockers, headSha=late["headSha"])
         result["marked"] = result["ready"]
         if result["marked"]:
             _gh.mark_ready(number)
@@ -934,9 +1007,10 @@ def main(argv: list[str] | None = None) -> int:
     # Read before chdir: FILE is relative to the caller's directory.
     report = read_report(args.body) if args.command == "finish" else ""
     if args.command == "verdict":
-        inputs = read_findings(args.findings), read_plan(args.plan)
+        findings, did_not_run = read_findings(args.findings)
+        plan = read_plan(args.plan)
     elif args.command == "act":
-        applied = read_verdict(args.verdict)
+        applied = read_verdict(args.verdict, args.pr, args.sha)
     try:
         with contextlib.chdir(root):
             if args.command == "intake":
@@ -954,7 +1028,7 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "abort":
                 result = abort(args.pr)
             elif args.command == "verdict":
-                result = verdict(*inputs)
+                result = verdict(findings, plan, did_not_run)
             elif args.command == "act":
                 result = act(args.pr, args.sha, applied)
             elif args.command == "ready-check":

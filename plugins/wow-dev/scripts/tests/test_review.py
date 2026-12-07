@@ -886,16 +886,26 @@ class AbortTests(PostingTestCase):
         self.assertEqual(fake.writes, [])
 
 
+def check(name: str, conclusion: str | None = "success", run_id: int = 1, app: str = "ci") -> dict:
+    status = "completed" if conclusion else "in_progress"
+    row = {"name": name, "status": status, "conclusion": conclusion}
+    return row | {"id": run_id, "app": {"slug": app}}
+
+
 class VerdictGitHub(FakeGitHub):
     """Adds commit statuses, check runs, draft state and a movable head."""
 
     def __init__(self, *comments: dict):
         super().__init__(*comments)
         self.draft = True
+        self.state = "OPEN"
+        self.mergeable = "MERGEABLE"
+        # Labels that appear after the first `gh pr view`.
+        self.late_labels: list[str] = []
         # One entry per `gh pr view`; the last repeats.
         self.heads = [SHA_A]
         self.status_rows: dict[str, dict] = {}
-        self.check_rows = [{"name": "test", "status": "completed", "conclusion": "success"}]
+        self.check_rows = [check("test")]
         self.targets: set[str] = set()
         self.ready: list[list[str]] = []
         self.labels_made: dict[str, str] = {}
@@ -930,16 +940,21 @@ class VerdictGitHub(FakeGitHub):
                 self.pr_labels = sorted(set(self.pr_labels) - names)
         elif argv[:3] == ["gh", "pr", "view"]:
             head = self.heads.pop(0) if len(self.heads) > 1 else self.heads[0]
+            labels = list(self.pr_labels)
+            self.pr_labels += self.late_labels
+            self.late_labels = []
             out = json.dumps(
                 {
                     "number": 7,
                     "title": "t",
+                    "state": self.state,
+                    "mergeable": self.mergeable,
                     "isDraft": self.draft,
                     "headRefOid": head,
                     "headRefName": "f",
                     "baseRefName": "main",
                     "url": "u",
-                    "labels": [{"name": n} for n in self.pr_labels],
+                    "labels": [{"name": n} for n in labels],
                 }
             )
         else:
@@ -1044,8 +1059,27 @@ class VerdictTests(VerdictTestCase):
             ("pending", "in-game check needed: retail, classic_era"),
         )
 
+    def test_carries_the_plans_commit_and_pr(self):
+        result = self.verdict([], plan())
+        self.assertEqual((result["sha"], result["pr"]), (SHA_A, 7))
+
+    def test_a_reviewer_that_did_not_run_is_never_clean(self):
+        for why in ("agent returned nothing", "not registered in fanout.workflow.js"):
+            skipped = [{"name": "lua-convention-reviewer", "why": why}]
+            self.verdict({"findings": [], "reviewersSkipped": skipped}, plan(), expect=1)
+            result = self.verdict(
+                {"findings": [finding("must")], "reviewersSkipped": skipped}, plan()
+            )
+            self.assertEqual(result["verdict"], "changes")
+
+    def test_a_reviewer_with_nothing_to_review_did_run(self):
+        skipped = [{"name": "localization-reviewer", "why": "no strings changed"}]
+        result = self.verdict({"findings": [], "reviewersSkipped": skipped}, plan())
+        self.assertEqual(result["verdict"], "clean")
+
     def test_unreadable_input_is_a_usage_error(self):
         for findings, plan_ in (
+            ({"findings": [], "reviewersSkipped": ["x"]}, plan()),
             ({}, plan()),
             ([{"severity": "blocker"}], plan()),
             ([], {"flavors": []}),
@@ -1075,7 +1109,7 @@ class ActTests(VerdictTestCase):
         return out
 
     def test_applies_statuses_and_labels_and_can_run_again(self):
-        fake = self.github(comment(1, "me", report(SHA_A)))
+        fake = self.github(comment(1, "me", report(SHA_A, "Clean — needs in-game check")))
         fake.pr_labels = ["review:changes", "verify:passed", "x"]
         out = self.act(review.verdict([], plan("retail")))
         self.assertEqual(fake.pr_labels, ["review:clean", "verify:needed", "x"])
@@ -1094,19 +1128,71 @@ class ActTests(VerdictTestCase):
     def test_a_recorded_in_game_result_is_kept(self):
         for state in ("success", "failure"):
             with self.subTest(state=state):
-                fake = self.github(comment(1, "me", report(SHA_A)))
+                fake = self.github(comment(1, "me", report(SHA_A, "Clean — needs in-game check")))
                 fake.status("wow-dev/in-game", state, "retail checked")
                 fake.pr_labels = ["verify:passed"]
                 out = self.act(review.verdict([], plan("retail")))
                 self.assertTrue(out["inGameKept"])
                 self.assertEqual(fake.status_rows["wow-dev/in-game"]["state"], state)
-                self.assertEqual(fake.pr_labels, ["review:clean", "verify:passed"])
+                label = "verify:passed" if state == "success" else "verify:failed"
+                self.assertEqual(fake.pr_labels, ["review:clean", label])
 
     def test_an_earlier_reviews_no_check_status_is_replaced(self):
-        fake = self.github(comment(1, "me", report(SHA_A)))
+        fake = self.github(comment(1, "me", report(SHA_A, "Clean — needs in-game check")))
         fake.status("wow-dev/in-game", "success", "no in-game check needed")
         self.act(review.verdict([], plan("retail")))
         self.assertEqual(fake.status_rows["wow-dev/in-game"]["state"], "pending")
+
+    def needs(self) -> VerdictGitHub:
+        return self.github(comment(1, "me", report(SHA_A, "Clean — needs in-game check")))
+
+    def test_a_kept_result_sets_the_matching_label(self):
+        for state, label in (("failure", "verify:failed"), ("success", "verify:passed")):
+            with self.subTest(state=state):
+                fake = self.needs()
+                fake.status("wow-dev/in-game", state, "retail checked")
+                fake.pr_labels = ["verify:needed", "verify:passed" if state == "failure" else "verify:failed"]
+                self.act(review.verdict([], plan("retail")))
+                self.assertEqual(fake.pr_labels, ["review:clean", label])
+
+    def test_a_pending_status_a_review_did_not_write_is_kept(self):
+        fake = self.github(comment(1, "me", report(SHA_A)))
+        fake.status("wow-dev/in-game", "pending", "retail 1 of 2 checked")
+        self.assertTrue(self.act(review.verdict([], plan()))["inGameKept"])
+        self.assertEqual(fake.status_rows["wow-dev/in-game"]["state"], "pending")
+        self.assertEqual(fake.pr_labels, ["review:clean", "verify:needed"])
+
+    def test_refuses_a_verdict_for_another_commit_or_pr(self):
+        for change in ({"sha": SHA_B}, {"pr": 8}):
+            fake = self.github(comment(1, "me", report(SHA_A)))
+            self.act(review.verdict([], plan()) | change, expect=2)
+            self.assertEqual((fake.status_rows, fake.pr_labels), ({}, []))
+
+    def test_refuses_a_verdict_the_report_does_not_state(self):
+        for stated, findings in (("Changes needed", []), ("Clean", [finding("must")])):
+            fake = self.github(comment(1, "me", report(SHA_A, stated)))
+            self.act(review.verdict(findings, plan()), expect=1)
+            self.assertEqual((fake.status_rows, fake.pr_labels), ({}, []))
+
+    def test_refuses_labels_that_contradict_the_statuses(self):
+        fake = self.github(comment(1, "me", report(SHA_A)))
+        good = review.verdict([], plan())
+        for labels in (
+            {"add": ["review:changes", "review:clean", "verify:passed"], "remove": []},
+            {"add": ["review:changes"], "remove": good["labels"]["remove"]},
+        ):
+            self.act(good | {"labels": labels}, expect=2)
+        self.act(good | {"verdict": "changes"}, expect=2)
+        self.assertEqual((fake.status_rows, fake.pr_labels), ({}, []))
+
+    def test_a_moved_head_keeps_the_prs_labels(self):
+        fake = self.github(comment(1, "me", report(SHA_A)))
+        fake.heads = [SHA_B]
+        fake.pr_labels = ["verify:passed"]
+        out = self.act(review.verdict([], plan()))
+        self.assertTrue(out["headMoved"])
+        self.assertEqual(fake.pr_labels, ["verify:passed"])
+        self.assertEqual(fake.status_rows["wow-dev/review"]["state"], "success")
 
     def test_needs_an_own_report_at_the_sha(self):
         for comments in ([], [comment(1, "me", report(SHA_B))], [comment(1, "other", report(SHA_A))]):
@@ -1135,7 +1221,9 @@ class ReadyCheckTests(VerdictTestCase):
         return out
 
     def clean(self, verdict: str = "Clean") -> VerdictGitHub:
-        return self.github(comment(1, "me", report(SHA_A, verdict)))
+        fake = self.github(comment(1, "me", report(SHA_A, verdict)))
+        fake.status("wow-dev/review", "success")
+        return fake
 
     def assert_blocked(self, fake: VerdictGitHub, *blockers: str):
         result = self.ready(fake)
@@ -1171,7 +1259,7 @@ class ReadyCheckTests(VerdictTestCase):
 
     def test_checks_red(self):
         fake = self.clean()
-        fake.check_rows = [{"name": "t", "status": "completed", "conclusion": "failure"}]
+        fake.check_rows = [check("t", "failure")]
         self.assert_blocked(fake, "checks-red")
         fake = self.clean()
         fake.status("ci/other", "error")
@@ -1179,7 +1267,7 @@ class ReadyCheckTests(VerdictTestCase):
 
     def test_checks_pending(self):
         fake = self.clean()
-        fake.check_rows = [{"name": "t", "status": "in_progress", "conclusion": None}]
+        fake.check_rows = [check("t", None)]
         self.assert_blocked(fake, "checks-pending")
         fake = self.clean()
         fake.status("ci/other", "pending")
@@ -1221,7 +1309,68 @@ class ReadyCheckTests(VerdictTestCase):
             (result["ready"], result["marked"], result["blockers"]),
             (False, False, ["head-moved"]),
         )
+        self.assertEqual(result["headSha"], SHA_B)
         self.assertEqual(fake.ready, [])
+
+    def test_a_review_in_progress_blocks(self):
+        fake = self.clean()
+        fake.pr_labels = ["wow-dev:reviewing"]
+        self.assert_blocked(fake, "review-in-progress")
+        marker = f"<!-- wow-dev:review-pr:in-progress sha={SHA_A} -->"
+        fake = self.clean()
+        fake.comments[2] = comment(2, "me", marker)
+        self.assert_blocked(fake, "review-in-progress")
+        fake = self.clean()
+        fake.comments[2] = comment(2, "other", marker)
+        self.assertTrue(self.ready(fake)["ready"])
+
+    def test_a_review_that_starts_during_the_check_blocks_apply(self):
+        fake = self.clean()
+        fake.late_labels = ["wow-dev:reviewing"]
+        result = self.ready(fake, "--apply", "--expect", SHA_A, expect=1)
+        self.assertEqual(result["blockers"], ["review-in-progress"])
+        self.assertEqual(fake.ready, [])
+
+    def test_a_missing_review_status_is_not_clean(self):
+        fake = self.clean()
+        del fake.status_rows["wow-dev/review"]
+        self.assert_blocked(fake, "review-not-clean")
+
+    def test_release_checks_that_applied_no_labels_block(self):
+        name = "release-checks / Validate Commits & Label Release Impact"
+        fake = self.clean()
+        fake.check_rows = [check(name)]
+        self.assert_blocked(fake, "merge-label-mismatch")
+        fake = self.clean()
+        fake.check_rows = [check(name)]
+        fake.pr_labels = ["squash-valid"]
+        self.assertTrue(self.ready(fake)["ready"])
+
+    def test_closed_pr(self):
+        for state in ("CLOSED", "MERGED"):
+            fake = self.clean()
+            fake.state = state
+            self.assert_blocked(fake, "not-open")
+
+    def test_not_mergeable(self):
+        for mergeable in ("CONFLICTING", "UNKNOWN"):
+            fake = self.clean()
+            fake.mergeable = mergeable
+            self.assert_blocked(fake, "not-mergeable")
+
+    def test_only_the_newest_run_per_app_and_name_counts(self):
+        fake = self.clean()
+        fake.check_rows = [check("guard", run_id=2), check("guard", "failure", run_id=1)]
+        self.assertTrue(self.ready(fake)["ready"])
+        fake.check_rows = [check("guard", run_id=1), check("guard", "failure", run_id=2)]
+        self.assert_blocked(fake, "checks-red")
+        fake.check_rows = [check("guard", "failure", 1, "other"), check("guard", run_id=2)]
+        self.assert_blocked(fake, "checks-red")
+
+    def test_only_skipped_checks_are_not_green(self):
+        fake = self.clean()
+        fake.check_rows = [check("a", "skipped"), check("b", "skipped")]
+        self.assert_blocked(fake, "checks-pending")
 
     def test_apply_refuses_any_blocker(self):
         fake = self.clean("Changes needed")
