@@ -750,14 +750,30 @@ def _write_record(number: int, head: str, plan: dict, sha: str, graded: list[dic
 
 
 def _link_body(number: int, url: str) -> bool:
-    """Append the link line once; the rest of the body is the author's."""
+    """Keep one link line, pointing at *url*; the rest of the body is the author's."""
     body = _gh.pr(number)["body"]
     marker = _markers.render("verify-link")
-    if any(line.rstrip().endswith(marker) for line in review._unfenced_lines(body)):
-        return False
+    lines = body.splitlines(keepends=True)
+    seen = 0
+    for i, line in enumerate(lines):
+        # The line counts when it adds to the unfenced text.
+        count = len(review._unfenced_lines("".join(lines[: i + 1])))
+        unfenced, seen = count > seen, count
+        if not (unfenced and line.rstrip().endswith(marker)):
+            continue
+        updated = re.sub(rf"https?://\S+(?=[ \t]*{re.escape(marker)})", lambda _: url, line)
+        if updated == line:
+            return False
+        lines[i] = updated
+        _gh.set_body(number, "".join(lines))
+        return True
     # The marker ends the line: GitHub does not link a URL on a line that starts with HTML.
-    line = f"In-game verification: {url} {marker}"
-    _gh.set_body(number, f"{body.rstrip()}\n\n{line}\n" if body.strip() else f"{line}\n")
+    link = f"In-game verification: {url} {marker}"
+    new = f"{body.rstrip()}\n\n{link}\n" if body.strip() else f"{link}\n"
+    # Inside a fence left open it would be code, and never found again.
+    if link not in review._unfenced_lines(new):
+        new = f"{link}\n\n{body}"
+    _gh.set_body(number, new)
     return True
 
 

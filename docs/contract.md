@@ -139,7 +139,7 @@ A scripted scenario takes the worst of its cases, matched by exact name: `fail`,
 
 A later run on the same commit, or a later file, replaces only what it observed: a stored pass, fail or answer stays where the run has none, and a failed suite or addon error is cleared only by an ok check. A failed scenario stays after a newer plan drops it; deleting the record comment starts over.
 
-It writes one own comment (`<!-- wow-dev:verify -->`, a table per commit), the `wow-dev/in-game` status on S, the `verify:*` label while S is the head, and once a link line in the PR body. A commit that is not the head needs `--allow-old`.
+It writes one own comment (`<!-- wow-dev:verify -->`, a table per commit), the `wow-dev/in-game` status on S, the `verify:*` label while S is the head, and one link line in the PR body (appended, or put first when a code fence is left open; its URL is rewritten when it changes). A commit that is not the head needs `--allow-old`.
 
 ### Saved addon log (`deck.py log`)
 

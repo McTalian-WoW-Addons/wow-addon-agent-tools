@@ -221,6 +221,25 @@ class WriteTests(RecordCase):
         p = plan()
         self.assertTrue(self.recorded(p, row(p))["bodyLinkUpdated"])
 
+    def test_a_link_to_a_deleted_comment_is_rewritten_in_place(self):
+        quoted = "```\r\nIn-game verification: https://example.test/q <!-- wow-dev:verify-link -->\r\n```"
+        stale = "In-game verification: https://example.test/c/9 <!-- wow-dev:verify-link -->"
+        self.gh.body = f"{quoted}\r\n{stale}\r\n\r\nAfter."
+        p = plan()
+        self.assertTrue(self.recorded(p, row(p))["bodyLinkUpdated"])
+        self.assertEqual(self.gh.body, f"{quoted}\r\n{stale}\r\n\r\nAfter.".replace("c/9", "c/1"))
+
+    def test_an_unclosed_fence_gets_one_visible_link(self):
+        self.gh.body = "Text\n\n```\nnever closed"
+        p = plan()
+        self.assertTrue(self.recorded(p, row(p))["bodyLinkUpdated"])
+        self.assertFalse(self.recorded(p, row(p))["bodyLinkUpdated"])
+        self.assertEqual(
+            self.gh.body,
+            "In-game verification: https://example.test/c/1 <!-- wow-dev:verify-link -->\n\n"
+            "Text\n\n```\nnever closed",
+        )
+
     def test_an_earlier_commit_folds_into_details(self):
         p = plan()
         self.recorded(p, row(p))
