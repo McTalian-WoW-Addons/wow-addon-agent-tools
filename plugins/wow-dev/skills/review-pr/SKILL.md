@@ -78,9 +78,9 @@ A failing check or a conflict is not a gate: the report turns it into a finding.
 
 `zeroAgent` true: nothing changed. Skip stages 4 and 5.
 
-Call the `Workflow` tool with `scriptPath`
-`${CLAUDE_PLUGIN_ROOT}/skills/review-pr/fanout.workflow.js` and `args` set to
-`workflowArgs`, unchanged. It runs the reviewers and verifiers of
+`Read` `${CLAUDE_PLUGIN_ROOT}/skills/review-pr/fanout.workflow.js`, then call the
+`Workflow` tool with `script` set to that file's whole text, every line, and `args` set to
+`workflowArgs`, unchanged. Never `scriptPath`. It runs the reviewers and verifiers of
 `${CLAUDE_PLUGIN_ROOT}/ROSTER.md` and refutes the findings. It returns at once: wait for
 its completion notification. Write the whole returned object, every key, to the
 `fanoutResult` path. No `Workflow` tool, or the run fails: abort.
