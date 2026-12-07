@@ -877,7 +877,8 @@ def grade_scenario(scenario: dict, saved: dict | None, suite: dict | None) -> di
             status = "pass" if case["ok"] is True else "fail"
         statuses.append(status)
         cases.append({"name": name, "ok": case.get("ok"), "detail": case.get("skip") or case.get("detail")})
-    return {"id": scenario["id"], "status": min(statuses, key=CASE_RANK.index), "cases": cases}
+    status = min(statuses, key=CASE_RANK.index)
+    return {"id": scenario["id"], "suite": scenario["suite"], "status": status, "cases": cases}
 
 
 def grade_flavor(
@@ -984,7 +985,9 @@ def cmd_check(args: argparse.Namespace) -> int:
             print("no flavor to grade: the plan requires none")
         print("plan satisfied" if o["ok"] else "needs attention")
 
-    C.emit({"flavors": rows, "ok": ok}, args.json, _text)
+    # `verify.py record` ties the grade to a PR, a commit and a start time by these.
+    graded_for = {"pr": plan["pr"], "sha": sha.lower(), "since": args.since}
+    C.emit({**graded_for, "flavors": rows, "ok": ok}, args.json, _text)
     return C.OK if ok else C.FAIL
 
 

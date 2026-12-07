@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 
 import _helpers
+import verify
 import luatable
 
 ACCOUNT = "ACC"
@@ -504,6 +505,20 @@ class TestCheck(DeckTestCase):
 
     def statuses(self, row: dict) -> dict:
         return {s["id"]: s["status"] for s in row["scenarios"]}
+
+    def test_record_reads_what_check_prints(self):
+        self.device_run()
+        cp = self.check("--since", "2026-01-01T00:00:00Z", "--json")
+        out = self.device / "check.json"
+        out.write_text(json.dumps(_helpers.json_out(cp)), encoding="utf-8")
+        the_plan = plan()
+        checked = verify._read_check(out, the_plan["pr"], the_plan["sha"])
+        row = checked["flavors"][0]
+        # The check calls the flavor ok with the eyeball scenario unanswered; the record does not.
+        self.assertTrue(row["ok"])
+        for answers, result in (({}, "unverified"), ({("S2", "retail"): {"answer": "pass"}}, "pass")):
+            graded = verify.grade_row(the_plan, row, the_plan["sha"], checked["since"], answers)
+            self.assertEqual(graded["result"], result, graded)
 
     def test_passing_run_grades_the_required_flavors_only(self):
         self.device_run()

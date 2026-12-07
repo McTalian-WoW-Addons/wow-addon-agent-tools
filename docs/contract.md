@@ -115,7 +115,7 @@ A suite that only records notes omits `successes` and `failures`. `deck.py resul
 
 ### Grading against a plan (`deck.py check`)
 
-`check --plan FILE [--flavors a,b] [--expect-sha S] [--since ISO]` grades saved results against a verification plan (schema 1). Flavors default to those the plan requires, the commit to the plan's `sha`. It prints `{"flavors":[{flavor,installed,installedVersion,fresh,suites,scenarios,bugs,ok,reasons}],"ok"}` and exits 0 when ok, 1 when not, 2 for an unreadable or invalid plan. A plan names flavors canonically (`retail`, not the folder `_retail_`); any other name makes it invalid.
+`check --plan FILE [--flavors a,b] [--expect-sha S] [--since ISO]` grades saved results against a verification plan (schema 1). Flavors default to those the plan requires, the commit to the plan's `sha`. It prints `{"pr","sha","since","flavors":[{flavor,installed,installedVersion,fresh,suites,scenarios,bugs,ok,reasons}],"ok"}` and exits 0 when ok, 1 when not, 2 for an unreadable or invalid plan. A plan names flavors canonically (`retail`, not the folder `_retail_`); any other name makes it invalid.
 
 A flavor is ok when `reasons` is empty:
 
@@ -126,6 +126,20 @@ A flavor is ok when `reasons` is empty:
 - BugGrabber's saved variables are readable and hold no error naming a repo addon since `--since` (without it, every saved error counts).
 
 A scripted scenario takes the worst of its cases, matched by exact name: `fail`, `not-run`, `missing`, `skipped`, `pass`. A case that is not saved is `not-run` when the run left steps out and its `selection.tags` share none of the scenario's tags, otherwise `missing`; a `stale` suite's cases are all `missing`. `proposed`, `eyeball` and `manual` scenarios are `manual` and not graded. With no flavor to grade, the plan is ok only when it has no scenarios.
+
+### Recording on the PR (`verify.py record`)
+
+`record --pr N --sha S --plan FILE --check FILE [--check FILE…] [--eyeball FILE] [--allow-old]`. Each `--check` is `check --json` output for that PR and commit, graded with `--since`; files apply in order. `--eyeball` is `{"pr","sha","answers":[{"scenario","flavor","answer":"pass|fail|not-checked","note"}]}` with the full commit sha, and answers any scenario that is not `scripted`, each once per flavor. It prints `{"commentUrl","state","status":{"context","state"},"labels":{"add","remove"},"bodyLinkUpdated"}`.
+
+| State | When, on a build of the commit |
+|---|---|
+| `failure` | a suite or case failed, an error names the addon, or an answer is `fail` |
+| `success` | every required flavor's check is ok and each of its scenarios passed: `scripted` in the check, any other by a `pass` answer |
+| `pending` | otherwise |
+
+A later run on the same commit, or a later file, replaces only what it observed: a stored pass, fail or answer stays where the run has none, and a failed suite or addon error is cleared only by an ok check. A failed scenario stays after a newer plan drops it; deleting the record comment starts over.
+
+It writes one own comment (`<!-- wow-dev:verify -->`, a table per commit), the `wow-dev/in-game` status on S, the `verify:*` label while S is the head, and one link line in the PR body (appended, or put first when a code fence is left open; its URL is rewritten when it changes). A commit that is not the head needs `--allow-old`; one whose status points to another account's record is refused.
 
 ### Saved addon log (`deck.py log`)
 
