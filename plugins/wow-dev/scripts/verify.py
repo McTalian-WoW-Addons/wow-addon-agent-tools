@@ -561,6 +561,9 @@ def _combine(old: dict | None, new: dict) -> dict:
         if s["result"] == "unverified" and s["key"] in seen:
             kept = seen[s["key"]]
             s = {**s, **{k: kept[k] for k in ("result", "note", "cases", "skipped")}}
+        elif not new["built"]:
+            # The row keeps the stored build, so this note cannot blame the build.
+            s = {**s, "note": "not observed"}
         scenarios.append(s)
     planned = {s["key"] for s in scenarios}
     # A newer plan that dropped a failed scenario observed nothing about it.
@@ -597,7 +600,8 @@ def _merge(previous: dict | None, plan: dict, sha: str, graded: list[dict]) -> d
             "flavor": name, "installedVersion": None, "suites": {}, "scenarios": [],
             "bugs": None, "ok": False, "reasons": [],
         }  # fmt: skip
-        flavors[name] = _combine(stored, grade_row(plan, unrun, sha, None, {}))
+        # One that never saw this commit holds nothing to read again.
+        flavors[name] = _combine(stored, grade_row(plan, unrun, sha, None, {})) if stored["built"] else stored
     for new in graded:
         flavors[new["flavor"]] = _combine(flavors.get(new["flavor"]), new)
     required = [f["name"] for f in plan["flavors"] if f["required"]]

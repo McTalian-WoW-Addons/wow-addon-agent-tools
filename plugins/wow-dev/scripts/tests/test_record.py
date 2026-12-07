@@ -503,6 +503,22 @@ class KeptTests(RecordCase):
         self.assertEqual(self.recorded(changed, row(changed))["state"], "failure")
 
 
+    def test_notes_after_a_new_plan_do_not_blame_the_build(self):
+        p = plan(scenario(flavors=("retail", "classic_era")))
+        self.recorded(p, row(p), row(p, "classic_era", build="v1-g9999999"))
+        both = ("retail", "classic_era")
+        changed = plan(scenario(flavors=both), scenario("S2", "manual", flavors=both))
+        self.recorded(changed, row(changed))
+        self.recorded(changed, row(changed))
+        retail, classic = self.records()[0]["flavors"]
+        self.assertEqual(retail["scenarios"][1]["note"], "no answer")
+        self.assertEqual(classic["build"], "v1-g9999999")
+        self.recorded(p, row(p, "classic_era", build="v1-g9999999"))
+        changed_again = plan(scenario(flavors=both), scenario("S3", "eyeball", flavors=both))
+        self.recorded(changed_again, row(changed_again, "classic_era", build="v1-g9999999"))
+        self.assertEqual(self.records()[0]["flavors"][0]["scenarios"][1]["note"], "not observed")
+
+
 class InputTests(RecordCase):
     def refused(self, message: str, the_plan: dict, *rows: dict, **kwargs):
         code, _, err = self.run_record(the_plan, *rows, **kwargs)
