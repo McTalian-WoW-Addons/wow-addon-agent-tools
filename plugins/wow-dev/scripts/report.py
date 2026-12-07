@@ -17,6 +17,7 @@ import argparse
 import contextlib
 import hashlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -58,9 +59,10 @@ PRIVATE = "[private path]"
 WITHHELD = "withheld: it cites a private source"
 # A probe of one of these, with or without a path to it.
 _PRIVATE_PROBE_RE = re.compile(
-    r"transcript|\.jsonl\b|\bsettings(?:\.local)?\.json\b|\.claude\.json\b"
+    # Not a source file named after one, such as Transcript.lua.
+    r"transcripts?(?!\.\w)|\.jsonl\b|\bsettings(?:\.local)?\.json\b|\.claude\.json\b"
     r"|\b(?:user|owner|claude(?: code)?)(?:['’]s)?[ -]settings\b|\bsettings files?\b"
-    r"|\brun records?\b|credentials|\bcredential files?\b",
+    r"|\brun records?\b|(?<![\w-])credentials|\bcredential files?\b",
     re.I,
 )
 # A home directory, however it is written, with whatever path follows it.
@@ -102,20 +104,23 @@ def _sorted_union(a: list, b: list) -> list:
 
 
 def _relative(text: str, tree: str) -> str:
-    """*text* with the reviewed tree and the plugin, which may both sit under a
-    home directory, written without it. A path that climbs out keeps it."""
+    """*text* with the reviewed tree, the plugin and the API source checkout, which
+    may all sit under a home directory, written without it. A path that climbs
+    out keeps it."""
     home = str(Path.home())
-    for root, name in ((tree, ""), (str(PLUGIN_DIR), "${CLAUDE_PLUGIN_ROOT}")):
+    # wow_api.py's own default.
+    source = os.environ.get("WOW_UI_SOURCE", f"{home}/code/wow-ui-source").rstrip("/")
+    roots = ((tree, ""), (str(PLUGIN_DIR), "${CLAUDE_PLUGIN_ROOT}"), (source, "wow-ui-source"))
+    for root, name in roots:
         forms = [root]
         if root.startswith(f"{home}/"):
-            forms.append("~" + root[len(home) :])
+            forms += [short + root[len(home) :] for short in ("~", "$HOME", "${HOME}")]
         for form in forms:
-            inside = re.escape(form) + r"""(?![^\s"'`]*/\.\.)"""
-            if name:
-                text = re.sub(inside + r"(?=/)", lambda _: name, text)
-            else:
+            # Not followed by a ".." segment anywhere in the same path.
+            inside = re.escape(form) + r"""(?![^\s"'`]*/\.\.(?![\w.-]))"""
+            if not name:
                 text = re.sub(inside + "/", "", text)
-                text = re.sub(inside + r"(?!\.?[\w-])", ".", text)
+            text = re.sub(inside + r"(?!\.?[\w-])", lambda _: name or ".", text)
     return text
 
 
@@ -159,6 +164,11 @@ def _redact_row(row: object, tree: str) -> object:
     source, says nothing it learned there: its free text is withheld, and a
     proven claim is unproven. Only the probe is searched, so a row may still name what the
     owner has to check."""
+    # A finding's reasoning is never shown, so it withholds nothing.
+    if isinstance(row, dict) and "severity" in row:
+        row = {k: v for k, v in row.items() if k not in ("why", "premise")}
+        if "refuter" in row:
+            row["refuter"] = {"why": row["refuter"]["why"]}
     if not isinstance(row, dict) or not (
         _cites_private(row, tree) or _PRIVATE_PROBE_RE.search(row.get("probe", ""))
     ):
@@ -169,8 +179,6 @@ def _redact_row(row: object, tree: str) -> object:
     for key in ("problem", "note"):
         if key in row:
             out[key] = _withheld(row[key], tree)
-    if "premise" in out:
-        out["premise"] = ""
     # A withheld proof proves nothing; a false claim must keep gating.
     if out.get("verdict") == "proven":
         out["verdict"] = "unproven"

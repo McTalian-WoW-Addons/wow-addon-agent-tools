@@ -620,6 +620,31 @@ class PrivatePathTests(RoundTestCase):
             with self.subTest(probe=probe):
                 self.assertEqual(report._redact_row(claim(probe, "x"), tree)["verdict"], "unproven")
 
+    def test_unshown_fields_withhold_nothing(self):
+        row = found("nil deref") | {"why": "see ~/.fake-rc", "premise": "grep ~/code/x for it"}
+        refuted = found("gone") | {"why": "~/.fake-rc", "refuter": {"why": "not there"}}
+        result, body = self.first_round(fanout(findings=[row], refuted=[refuted]))
+        self.assertEqual(result["findings"][0]["problem"], "nil deref")
+        self.assertIn("not there", body)
+        self.assertNotIn("withheld", body)
+
+    def test_known_checkouts_do_not_over_withhold(self):
+        tree = "/home/fake/repo"
+        with (
+            mock.patch.object(Path, "home", return_value=Path("/home/fake")),
+            mock.patch.dict(os.environ, {"WOW_UI_SOURCE": "/home/fake/src/wow-ui-source"}),
+        ):
+            for text in (
+                "git -C ~/src/wow-ui-source grep x", "$HOME/src/wow-ui-source/a.lua", "$HOME/repo/a.lua",
+                "${HOME}/repo/a.lua", f"{tree}/Addon/...", f"ls {report.PLUGIN_DIR}",
+            ):  # fmt: skip
+                with self.subTest(text=text):
+                    self.assertFalse(report._cites_private(text, tree))
+            self.assertTrue(report._cites_private("~/src/wow-ui-source/../x", tree))
+        for probe in ("git diff -- Transcript.lua", "grep configure-aws-credentials .github"):
+            with self.subTest(probe=probe):
+                self.assertEqual(report._redact_row(claim(probe, "x"), tree)["verdict"], "proven")
+
 
 class MergeRowTests(RoundTestCase):
     def test_github_and_local_probe(self):
