@@ -342,7 +342,7 @@ class StateTests(RecordCase):
     def test_results_for_other_scenarios_are_dropped(self):
         p = plan(scenario(flavors=("retail", "classic_era")))
         self.state(p, row(p))
-        changed = plan(scenario("S9", flavors=("retail", "classic_era")))
+        changed = plan({**scenario("S9", flavors=("retail", "classic_era")), "cases": ["Items: other"]})
         self.assertEqual(self.state(changed, row(changed, "classic_era")), "pending")
 
     def test_a_check_of_other_cases_does_not_pass(self):
@@ -360,6 +360,62 @@ class StateTests(RecordCase):
     def test_nothing_required_is_never_success(self):
         p = plan(optional=("retail",))
         self.assertEqual(self.state(p, row(p)), "pending")
+
+
+class KeptTests(RecordCase):
+    """A failure or hand answer is not lost to a run that did not observe it."""
+
+    def after(self, first: dict, second: dict, **kwargs) -> str:
+        p = self.plan
+        self.recorded(p, first, answers=kwargs.pop("answers", None))
+        return self.recorded(p, second, **kwargs)["state"]
+
+    def setUp(self):
+        super().setUp()
+        self.plan = plan()
+
+    def test_a_check_of_another_build_keeps_the_failure(self):
+        p = self.plan
+        other = row(p, build="v1-g9999999")
+        self.assertEqual(self.after(row(p, status="fail"), other), "failure")
+        self.assertEqual(self.gh.labels, ["verify:failed"])
+
+    def test_a_rerun_that_skips_the_case_keeps_the_failure(self):
+        p = self.plan
+        self.assertEqual(self.after(row(p, status="fail"), row(p, status="not-run")), "failure")
+
+    def test_an_errorless_but_incomplete_rerun_keeps_the_errors(self):
+        p = self.plan
+        first = row(p, bugs=2, ok=False)
+        self.assertEqual(self.after(first, row(p, status="not-run")), "failure")
+        self.assertEqual(self.after(first, row(p, bugs=None, ok=False)), "failure")
+
+    def test_a_good_retry_clears_the_failure(self):
+        p = self.plan
+        bad = {"successes": 0, "failures": 1, "status": "fail"}
+        first = row(p, status="fail", suites={"Verify": bad}, bugs=2)
+        self.assertEqual(self.after(first, row(p)), "success")
+
+    def test_a_rerun_without_answers_keeps_them(self):
+        self.plan = p = plan(scenario(), scenario("S2", "manual"))
+        for value, state in (("fail", "failure"), ("pass", "success")):
+            self.gh.comments.clear()
+            self.assertEqual(self.after(row(p), row(p), answers=[answer("S2", value)]), state)
+
+    def test_a_later_check_file_of_another_build_keeps_the_failure(self):
+        p = self.plan
+        checks = [{"pr": 7, "sha": SHA, "since": SINCE, "flavors": [r]}
+                  for r in (row(p, status="fail"), row(p, build="v1-g9999999"))]  # fmt: skip
+        result = self.recorded(p, check=checks[0], flags=["--check", self.file(checks[1])])
+        self.assertEqual(result["state"], "failure")
+
+    def test_a_new_plan_keeps_a_failure_it_did_not_observe(self):
+        p = plan(scenario(flavors=("retail", "classic_era")))
+        self.recorded(p, row(p, status="fail"))
+        changed = plan({**scenario("S9", flavors=("retail", "classic_era")), "cases": ["Items: other"]})
+        self.assertEqual(self.recorded(changed, row(changed, "classic_era"))["state"], "failure")
+        # The same flavor, run for the new scenarios only.
+        self.assertEqual(self.recorded(changed, row(changed))["state"], "failure")
 
 
 class InputTests(RecordCase):

@@ -129,13 +129,15 @@ A scripted scenario takes the worst of its cases, matched by exact name: `fail`,
 
 ### Recording on the PR (`verify.py record`)
 
-`record --pr N --sha S --plan FILE --check FILE [--check FILE…] [--eyeball FILE] [--allow-old]`. Each `--check` is `check --json` output for that PR and commit, graded with `--since`; a later file replaces a flavor. `--eyeball` is `[{"scenario","flavor","answer":"pass|fail|not-checked","note"}]` and answers any scenario that is not `scripted`. It prints `{"commentUrl","state","status":{"context","state"},"labels":{"add","remove"},"bodyLinkUpdated"}`.
+`record --pr N --sha S --plan FILE --check FILE [--check FILE…] [--eyeball FILE] [--allow-old]`. Each `--check` is `check --json` output for that PR and commit, graded with `--since`; files apply in order. `--eyeball` is `[{"scenario","flavor","answer":"pass|fail|not-checked","note"}]` and answers any scenario that is not `scripted`. It prints `{"commentUrl","state","status":{"context","state"},"labels":{"add","remove"},"bodyLinkUpdated"}`.
 
 | State | When, on a build of the commit |
 |---|---|
 | `failure` | a suite or case failed, an error names the addon, or an answer is `fail` |
 | `success` | every required flavor's check is ok and each of its scenarios passed: `scripted` in the check, any other by a `pass` answer |
 | `pending` | otherwise |
+
+A later run on the same commit, or a later file, replaces only what it observed: a stored pass, fail or answer stays where the run has none, and a failed suite or addon error is cleared only by an ok check. A failed scenario stays after a newer plan drops it; deleting the record comment starts over.
 
 It writes one own comment (`<!-- wow-dev:verify -->`, a table per commit), the `wow-dev/in-game` status on S, the `verify:*` label while S is the head, and once a link line in the PR body. A commit that is not the head needs `--allow-old`.
 

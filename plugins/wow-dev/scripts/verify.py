@@ -460,75 +460,120 @@ def extract(number: int) -> tuple[dict | None, str]:
 # --------------------------------------------------------------------------
 
 
-def _digest(plan: dict) -> str:
-    """Names the scenarios a stored flavor result was graded against."""
-    text = json.dumps(plan["scenarios"], sort_keys=True, ensure_ascii=False)
+def _key(scenario: dict) -> str:
+    """Names what a scenario checks, whatever its id or title in a plan."""
+    kind = scenario["kind"]
+    if kind == "scripted":
+        what = [scenario["suite"], scenario["cases"]]
+    elif kind == "proposed":
+        what = scenario["suggestedStep"]["assertions"]
+    else:
+        what = scenario["steps"]
+    text = json.dumps([kind, what], ensure_ascii=False)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
-
-
-def _grade_by_script(scenario: dict, row: dict) -> tuple[str, str]:
-    found = next((s for s in row["scenarios"] if s["id"] == scenario["id"]), None)
-    # A check graded from other cases says nothing about these.
-    if found is None or [c["name"] for c in found["cases"]] != scenario["cases"]:
-        return "unverified", "not graded by this check"
-    if found["status"] in ("pass", "fail"):
-        return found["status"], ""
-    return "unverified", found["status"]
 
 
 def _grade_scenario(scenario: dict, row: dict, built: bool, answer: dict | None) -> dict:
     kind = scenario["kind"]
     note = (answer or {}).get("note") or ""
+    found, cases, skipped = None, [0, 0], False
+    if kind == "scripted":
+        found = next((s for s in row["scenarios"] if s["id"] == scenario["id"]), None)
+        # A check graded from other cases says nothing about these.
+        if found is not None and [c["name"] for c in found["cases"]] != scenario["cases"]:
+            found = None
+        passed = sum(c["ok"] is True for c in found["cases"]) if found and built else 0
+        cases = [passed, len(scenario["cases"])]
+        skipped = bool(found) and found["status"] == "skipped"
     if not built:
         result, note = "unverified", "the build is not this commit"
     elif kind == "scripted":
-        result, note = _grade_by_script(scenario, row)
+        if found is None:
+            result, note = "unverified", "not graded by this check"
+        elif found["status"] in ("pass", "fail"):
+            result, note = found["status"], ""
+        else:
+            result, note = "unverified", found["status"]
     elif answer is None or answer["answer"] == "not-checked":
         result = "unverified"
         note = note or ("not checked" if answer else "no answer")
     else:
         result = answer["answer"]
-    return {"id": scenario["id"], "title": scenario["title"], "kind": kind, "result": result, "note": note}
+    return {
+        "id": scenario["id"], "title": scenario["title"], "kind": kind, "key": _key(scenario),
+        "result": result, "note": note, "cases": cases, "skipped": skipped,
+    }  # fmt: skip
 
 
-def grade_row(plan: dict, row: dict, sha: str, since: str, answers: dict) -> dict:
-    """One flavor's record. It passes only on a build of *sha* where every scenario was
-    graded by the check or answered by a person; ``manual`` from the check is not a pass."""
+def _result(flavor: dict) -> str:
+    """It passes only on a build of the commit where every suite passed, no error named
+    the addon and every scenario was graded by a check or answered by a person."""
+    suites = [s[3] for s in flavor["suites"]]
+    scenarios = [s["result"] for s in flavor["scenarios"]]
+    if flavor["built"] and ("fail" in suites or "fail" in scenarios or flavor["bugs"]):
+        return "fail"
+    clean = flavor["built"] and flavor["bugs"] == 0 and all(s == "pass" for s in suites)
+    return "pass" if clean and scenarios and all(s == "pass" for s in scenarios) else "unverified"
+
+
+def grade_row(plan: dict, row: dict, sha: str, since: str | None, answers: dict) -> dict:
+    """What one ``check`` flavor row observed; ``manual`` from the check is not a pass."""
     # deck.py imports this module.
     import deck
 
     name, version = row["flavor"], row["installedVersion"]
     built = version is not None and deck.built_from(version, sha)
-    scenarios = [
-        _grade_scenario(s, row, built, answers.get((s["id"], name)))
-        for s in plan["scenarios"]
-        if name in s["flavors"]
-    ]
-    failed = built and (
-        any(s["status"] == "fail" for s in row["suites"].values())
-        or any(s["status"] == "fail" for s in row["scenarios"])
-        or any(s["result"] == "fail" for s in scenarios)
-        or bool(row["bugs"])
-    )
-    passed = (
-        built and row["ok"] is True and bool(scenarios) and all(s["result"] == "pass" for s in scenarios)
-    )
-    cases = [c for s in row["scenarios"] for c in s["cases"]]
-    skipped = sum(s["status"] == "skipped" for s in row["scenarios"])
-    return {
+    flavor = {
         "flavor": name,
-        "plan": _digest(plan),
         "since": since,
         "build": version,
         "built": built,
-        "suites": [[n, s["successes"], s["failures"], s["status"]] for n, s in row["suites"].items()],
-        "cases": [sum(c["ok"] is True for c in cases), len(cases)] if built else [0, len(cases)],
-        "skipped": skipped,
-        "bugs": row["bugs"],
-        "scenarios": scenarios,
+        "ok": row["ok"] is True,
+        # Facts from another build count neither way.
+        "suites": [
+            [n, s["successes"], s["failures"], s["status"]] for n, s in row["suites"].items()
+        ] if built else [],
+        "bugs": row["bugs"] if built else None,
+        "scenarios": [
+            _grade_scenario(s, row, built, answers.get((s["id"], name)))
+            for s in plan["scenarios"]
+            if name in s["flavors"]
+        ],
         "reasons": row["reasons"],
-        "result": "fail" if failed else "pass" if passed else "unverified",
-    }
+    }  # fmt: skip
+    flavor["result"] = _result(flavor)
+    return flavor
+
+
+def _combine(old: dict | None, new: dict) -> dict:
+    """*new* plus whatever *old* observed on this commit that *new* did not. A failed
+    suite or an addon error is cleared only by a check that is ok."""
+    if old is None or not old["built"]:
+        return new
+    out = dict(new)
+    if not out["built"]:
+        out.update({k: old[k] for k in ("build", "built", "since", "reasons")}, ok=False)
+    seen = {s["key"]: s for s in old["scenarios"] if s["result"] != "unverified"}
+    scenarios = []
+    for s in new["scenarios"]:
+        if s["result"] == "unverified" and s["key"] in seen:
+            kept = seen[s["key"]]
+            s = {**s, **{k: kept[k] for k in ("result", "note", "cases", "skipped")}}
+        scenarios.append(s)
+    planned = {s["key"] for s in scenarios}
+    # A newer plan that dropped a failed scenario observed nothing about it.
+    scenarios += [s for k, s in seen.items() if k not in planned and s["result"] == "fail"]
+    suites = {s[0]: s for s in out["suites"]}
+    for stored in old["suites"]:
+        now = suites.get(stored[0])
+        unseen = now is None or now[3] not in ("pass", "fail")
+        if unseen or (stored[3] == "fail" and now[3] == "pass" and not out["ok"]):
+            suites[stored[0]] = stored
+    if out["bugs"] is None or (old["bugs"] and not out["bugs"] and not out["ok"]):
+        out["bugs"] = old["bugs"]
+    out.update(scenarios=scenarios, suites=list(suites.values()))
+    out["result"] = _result(out)
+    return out
 
 
 def _state(required: list[str], flavors: list[dict]) -> str:
@@ -541,11 +586,18 @@ def _state(required: list[str], flavors: list[dict]) -> str:
 
 
 def _merge(previous: dict | None, plan: dict, sha: str, graded: list[dict]) -> dict:
-    """The record for *sha*: flavors graded now replace theirs; others graded against
-    the same scenarios stay, so a retry of one flavor erases no other result."""
-    digest = _digest(plan)
-    flavors = {f["flavor"]: f for f in (previous or {}).get("flavors", []) if f["plan"] == digest}
-    flavors.update((f["flavor"], f) for f in graded)
+    """The record for *sha*: what was stored, read against this plan, then each of
+    *graded* in order, so a retry wins only for what it observed."""
+    flavors: dict[str, dict] = {}
+    for stored in (previous or {}).get("flavors", []):
+        name = stored["flavor"]
+        unrun = {
+            "flavor": name, "installedVersion": None, "suites": {}, "scenarios": [],
+            "bugs": None, "ok": False, "reasons": [],
+        }  # fmt: skip
+        flavors[name] = _combine(stored, grade_row(plan, unrun, sha, None, {}))
+    for new in graded:
+        flavors[new["flavor"]] = _combine(flavors.get(new["flavor"]), new)
     required = [f["name"] for f in plan["flavors"] if f["required"]]
     order = [f["name"] for f in plan["flavors"]]
     rows = sorted(flavors.values(), key=lambda f: order.index(f["flavor"]) if f["flavor"] in order else len(order))
@@ -593,7 +645,7 @@ def _record_row(flavor: dict) -> list[str]:
         + ("" if status in ("pass", "fail") else f" ({status})")
         for name, ok, bad, status in flavor["suites"]
     )
-    passed, total = flavor["cases"]
+    passed, total = (sum(s["cases"][i] for s in flavor["scenarios"]) for i in (0, 1))
     result = _RESULT_TEXT[flavor["result"]]
     if flavor["result"] == "pass" and all(s["kind"] != "scripted" for s in flavor["scenarios"]):
         result = "pass (by hand only)"
@@ -602,7 +654,7 @@ def _record_row(flavor: dict) -> list[str]:
         _cell(build),
         suites or "—",
         f"{passed}/{total}" if total else "—",
-        str(flavor["skipped"]) if total else "—",
+        str(sum(s["skipped"] for s in flavor["scenarios"])) if total else "—",
         "not checked" if flavor["bugs"] is None else str(flavor["bugs"]),
         _by_hand(flavor),
         result,
@@ -729,9 +781,9 @@ def record(number: int, sha: str, plan: dict, checks: list[dict], answers: dict,
     head = _gh.pr(number)["headSha"]
     if head != sha and not allow_old:
         C.die(f"{sha[:7]} is not the head of PR #{number} ({head[:7]}); pass --allow-old to record it", C.USAGE)
-    # A later check file replaces a flavor, so a retry wins.
-    rows = {row["flavor"]: (row, check["since"]) for check in checks for row in check["flavors"]}
-    graded = [grade_row(plan, row, sha, since, answers) for row, since in rows.values()]
+    graded = [
+        grade_row(plan, row, sha, check["since"], answers) for check in checks for row in check["flavors"]
+    ]
     url, result = _write_record(number, head, plan, sha, graded)
     state = result["state"]
     _gh.set_status(sha, review.IN_GAME_CONTEXT, state, _description(result), url)
