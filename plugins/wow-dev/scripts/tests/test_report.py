@@ -594,6 +594,17 @@ class PrivatePathTests(RoundTestCase):
         self.assertNotIn("FAKE-VALUE", body + json.dumps(result))
         self.assertIn(f"flavor-compat-reviewer — {report.WITHHELD}", body)
 
+    def test_a_withheld_reason_resolves_nothing(self):
+        _, body = self.first_round(fanout(findings=[found("harmless")]))
+        self.post(body)
+        self.new_round()
+        self.mechanical()
+        self.plan()
+        self.write("orchestrator.json", {"resolved": {"F1": "~/.fake-rc shows it is fixed"}})
+        result, body = self.render()
+        self.assertEqual((result["verdict"], [f["id"] for f in result["findings"]]), ("changes", ["F1"]))
+        self.assertIn("F1 not resolved", body)
+
 
 class MergeRowTests(RoundTestCase):
     def test_github_and_local_probe(self):

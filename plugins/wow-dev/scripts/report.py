@@ -462,10 +462,17 @@ def read_orchestrator(work: Path, tree: str) -> dict:
         C.die(f"{path}: findings need severity must, should or info, a problem and a fix", C.USAGE)
     if not isinstance(notes, list) or not all(isinstance(n, str) for n in notes):
         C.die(f"{path}: notes is a list of strings", C.USAGE)
+    notes = [WITHHELD if _cites_private(n, tree) else _clean(n, tree) for n in notes]
+    # A reason the report cannot show clears nothing.
+    notes += [
+        f"{k} not resolved, its reason cites a private path: give another and render again"
+        for k, v in resolved.items()
+        if _cites_private(v, tree)
+    ]
     return {
-        "resolved": {k: WITHHELD if _cites_private(v, tree) else v for k, v in resolved.items()},
+        "resolved": {k: _clean(v, tree) for k, v in resolved.items() if not _cites_private(v, tree)},
         "findings": [_redact_row(f, tree) for f in findings],
-        "notes": [WITHHELD if _cites_private(n, tree) else _clean(n, tree) for n in notes],
+        "notes": notes,
     }
 
 
