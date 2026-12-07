@@ -46,7 +46,7 @@ plugins/wow-dev/scripts/                   Python scripts (contract: docs/contra
 plugins/wow-dev/skills/                    SKILL.md per skill
 plugins/wow-dev/agents/                    agent .md per role
 docs/contract.md                           per-repo context contract
-docs/decisions.md                          rationale for each decision in this repo
+docs/decisions/                            one file per decision (naming: its README.md)
 .github/scripts/release.py                 release plan / bump / PR guard (tests alongside)
 .github/workflows/release.yml              bump, tag, GitHub release on merge
 .github/workflows/release-guard.yml        PR check for version and release path

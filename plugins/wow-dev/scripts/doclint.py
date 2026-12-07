@@ -86,7 +86,7 @@ RATIONALE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     )
 )
 
-RATIONALE_EXEMPT_RE: re.Pattern[str] = re.compile(r"decisions\.md|REFERENCE\.md")
+RATIONALE_EXEMPT_RE: re.Pattern[str] = re.compile(r"decisions\.md|decisions/|REFERENCE\.md")
 
 HEADING_RE: re.Pattern[str] = re.compile(r"^##\s+(.*\S)\s*$")
 FENCE_RE: re.Pattern[str] = re.compile(r"^\s*```")
