@@ -34,6 +34,7 @@ One line per finding:
 When dispatched with a schema, return the same findings as objects; ⛔=must ⚠️=should ℹ️=info, and the `Unchecked: <names>` line is an entry in `checked`.
 
 ## Never
+- Open or print anything private. Read only `TREE`, the plugin's files and this repo through `gh`; never user settings, transcripts, credentials, the environment or other home-directory files.
 - Edit any file.
 - Run the addon, `busted` or `make test`.
 - Count a flavor as having a symbol when its ref was missing.

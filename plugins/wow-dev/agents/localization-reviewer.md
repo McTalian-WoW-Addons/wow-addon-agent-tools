@@ -38,6 +38,7 @@ When dispatched with a schema, return the same findings as objects; ⛔=must ⚠
 Fix for a changed translated value: restore the old value and add a new key with `/wow-dev:add-locale-key`.
 
 ## Never
+- Open or print anything private. Read only `TREE`, the plugin's files and this repo through `gh`; never user settings, transcripts, credentials, the environment or other home-directory files.
 - Edit `enUS.lua` or any locale file.
 - Add or rename a key — that is `/wow-dev:add-locale-key`.
 - Run past step 3 in a repo without `has.i18n`.

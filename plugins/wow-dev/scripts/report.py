@@ -52,6 +52,24 @@ _RANK = ("info", "should", "must")
 _SPAN_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@", re.M)
 MECHANICAL = "mechanical"
 ORCHESTRATOR = "orchestrator"
+PLUGIN_DIR = SCRIPTS.parent
+PRIVATE = "[private path]"
+WITHHELD = "withheld: it cites a private path"
+# A home directory, however it is written, with whatever path follows it.
+_PRIVATE_RE = re.compile(
+    r"""(?:(?<![\w.~-])~(?:[A-Za-z_][\w.-]*)?/
+        |(?<![\w.-])(?:/var)?/home/(?=[\w.-])
+        |(?<![\w.-])/Users/(?=[\w.-])
+        |(?<![\w.-])/root(?![\w.-])
+        |\$\{?HOME\b\}?
+        |%(?:USERPROFILE|APPDATA|LOCALAPPDATA)%
+        |\b[A-Za-z]:[\\/]+Users[\\/]+
+        |(?<=\bcd\ )~)
+        [^\s`"'|<>()\[\]{},;]*""",
+    re.X,
+)
+# The free text of a row: all of it goes when any of it cites a private path.
+_FREE_TEXT = ("probe", "result", "problem", "why", "fix", "note")
 
 
 def _load(path: Path) -> object:
@@ -63,6 +81,65 @@ def _load(path: Path) -> object:
 
 def _sorted_union(a: list, b: list) -> list:
     return list(dict.fromkeys([*a, *b]))
+
+
+# --------------------------------------------------------------------------
+# private paths
+# --------------------------------------------------------------------------
+
+
+def _relative(text: str, tree: str) -> str:
+    """*text* with the reviewed tree and the plugin, which may both sit under a
+    home directory, written without it. A path that climbs out keeps it."""
+    home = str(Path.home())
+    for root, name in ((tree, ""), (str(PLUGIN_DIR), "${CLAUDE_PLUGIN_ROOT}")):
+        forms = [root]
+        if root.startswith(f"{home}/"):
+            forms.append("~" + root[len(home) :])
+        for form in forms:
+            inside = re.escape(form) + r"""(?![^\s"'`]*/\.\.)"""
+            if name:
+                text = re.sub(inside + r"(?=/)", lambda _: name, text)
+            else:
+                text = re.sub(inside + "/", "", text)
+                text = re.sub(inside + r"(?!\.?[\w-])", ".", text)
+    return text
+
+
+def _map_text(value: object, fn) -> object:
+    """*value* with *fn* applied to every string in it."""
+    if isinstance(value, str):
+        return fn(value)
+    if isinstance(value, list):
+        return [_map_text(v, fn) for v in value]
+    if isinstance(value, dict):
+        return {k: _map_text(v, fn) for k, v in value.items()}
+    return value
+
+
+def _clean(value: object, tree: str) -> object:
+    """*value* with every private path in it replaced."""
+    return _map_text(value, lambda s: _PRIVATE_RE.sub(PRIVATE, _relative(s, tree)))
+
+
+def _cites_private(value: object, tree: str) -> bool:
+    return _clean(value, tree) != _map_text(value, lambda s: _relative(s, tree))
+
+
+def _redact_row(row: object, tree: str) -> object:
+    """A report row that cites a private path says nothing it learned there: its
+    free text is withheld, and a claim is unproven."""
+    if not isinstance(row, dict) or not _cites_private(row, tree):
+        return _clean(row, tree)
+    out = _clean(row, tree)
+    out.update({k: WITHHELD for k in _FREE_TEXT if k in out})
+    if "premise" in out:
+        out["premise"] = ""
+    if "claim" in out:
+        out["verdict"] = "unproven"
+    if "refuter" in out:
+        out["refuter"] = {"why": WITHHELD}
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -318,8 +395,8 @@ def _check_row(path: Path, key: str, row: object) -> None:
         C.die(f"{path}: a claim verdict is one of {', '.join(CLAIM_VERDICTS)}", C.USAGE)
 
 
-def read_fanouts(work: Path, passes: int) -> tuple[dict, list[dict]]:
-    """Every pass's result joined, and each on its own."""
+def read_fanouts(work: Path, passes: int, tree: str) -> tuple[dict, list[dict]]:
+    """Every pass's result joined, and each on its own, private paths redacted."""
     joined: dict = {key: [] for key in FANOUT_KEYS}
     results = []
     for n in range(1, passes + 1):
@@ -331,12 +408,13 @@ def read_fanouts(work: Path, passes: int) -> tuple[dict, list[dict]]:
             for row in data[key]:
                 _check_row(path, key, row)
         for key in FANOUT_KEYS:
+            data[key] = [_redact_row(row, tree) for row in data[key]]
             joined[key] += data[key]
         results.append(data)
     return joined, results
 
 
-def read_orchestrator(work: Path) -> dict:
+def read_orchestrator(work: Path, tree: str) -> dict:
     path = work / "orchestrator.json"
     data = _load(path) if path.exists() else {}
     if not isinstance(data, dict) or set(data) - set(ORCHESTRATOR_KEYS):
@@ -353,7 +431,11 @@ def read_orchestrator(work: Path) -> dict:
         C.die(f"{path}: findings need severity must, should or info, a problem and a fix", C.USAGE)
     if not isinstance(notes, list) or not all(isinstance(n, str) for n in notes):
         C.die(f"{path}: notes is a list of strings", C.USAGE)
-    return {"resolved": resolved, "findings": findings, "notes": notes}
+    return {
+        "resolved": {k: WITHHELD if _cites_private(v, tree) else v for k, v in resolved.items()},
+        "findings": [_redact_row(f, tree) for f in findings],
+        "notes": [WITHHELD if _cites_private(n, tree) else _clean(n, tree) for n in notes],
+    }
 
 
 def _number(finding_id: str) -> int:
@@ -412,7 +494,8 @@ def standing_findings(
     raise its severity."""
     tree, sha, prior = scope_["proposer"]["tree"], scope_["sha"], scope_["prior"] or {}
     rows = prior.get("findings", [])
-    carried = _carried(prior)
+    # An earlier report may predate the redaction.
+    carried = [_redact_row(f, tree) for f in _carried(prior)]
     for f in carried:
         f["where"] = moved_where(tree, prior["reviewedSha"], sha, f["where"])
     # Mechanical rows are measured again; resolving one means nothing.
@@ -535,8 +618,9 @@ def render(work: Path) -> dict:
         C.die(f"plan.json is not this round's plan: {'; '.join(errors)}", C.USAGE)
     if mech["sha"] != scope_["sha"]:
         C.die(f"mechanical.json is for {mech['sha']}, not {scope_['sha']}: run mechanical again", C.USAGE)
-    fanout, results = read_fanouts(work, scope_["passes"])
-    own = read_orchestrator(work)
+    tree = scope_["proposer"]["tree"]
+    fanout, results = read_fanouts(work, scope_["passes"], tree)
+    own = read_orchestrator(work, tree)
     findings, notes, last_id = standing_findings(scope_, mech, results, own)
 
     skipped = fanout["reviewersSkipped"]
@@ -558,6 +642,7 @@ def render(work: Path) -> dict:
     unchecked = _sorted_union(
         carried, [f"{cell(u['reviewer'])} — {cell(u['note'])}" for u in fanout["unchecked"]]
     )
+    unchecked = _clean(unchecked, tree)
 
     box = [
         f"> **{review._VERDICT_TEXT[result['verdict']]}**",
@@ -638,7 +723,8 @@ def render(work: Path) -> dict:
         "",
         _markers.render("reviewed", **digest),
     ]
-    plan_markdown = verify.render_plan(plan).rstrip("\n")
+    # The proposer writes the plan, so it is cleaned like a row.
+    plan_markdown = verify.render_plan(_clean(plan, tree)).rstrip("\n")
 
     def assemble() -> str:
         lines = list(head)

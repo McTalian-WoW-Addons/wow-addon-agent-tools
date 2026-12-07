@@ -464,6 +464,80 @@ class ReviewFindingTests(RoundTestCase):
                     self.render(expect=2)
 
 
+def claim(probe: str, result: str, verdict: str = "false") -> dict:
+    return {"claim": "the setting is on", "probe": probe, "result": result, "verdict": verdict, "probeKind": "other"}
+
+
+class PrivatePathTests(RoundTestCase):
+    def test_a_claim_proved_from_a_private_file_is_unproven_and_says_nothing(self):
+        probes = (
+            "cat ~/.claude/settings.json",
+            "grep key /home/someone/.netrc",
+            "jq . $HOME/.claude.json",
+            "type C:\\Users\\someone\\token",
+            "cd ~ && cat .netrc",
+        )
+        result, body = self.first_round(fanout(claims=[claim(p, "SECRET-VALUE") for p in probes]))
+        for leak in ("SECRET-VALUE", "someone", ".netrc", "settings.json", ".claude.json"):
+            self.assertNotIn(leak, body)
+        self.assertEqual(body.count("| unproven |"), len(probes))
+        self.assertEqual(result["findings"], [])
+
+    def test_the_tree_and_the_plugin_are_not_private(self):
+        probe = f"git -C {self.root} diff {self.root}/one.lua; uv run {report.PLUGIN_DIR}/scripts/i18n.py check"
+        result, body = self.first_round(fanout(claims=[claim(probe, f"clean in {self.root}.")]))
+        self.assertIn("git -C . diff one.lua; uv run ${CLAUDE_PLUGIN_ROOT}/scripts/i18n.py check", body)
+        self.assertIn("clean in ..", body)
+        self.assertEqual(len(result["findings"]), 1)
+        self.assertNotIn("withheld", body)
+
+    def test_no_row_or_note_carries_a_private_path(self):
+        leak = "~/.claude/projects/x/session.jsonl says SECRET-VALUE"
+        row = found(leak)
+        self.new_round()
+        self.mechanical()
+        self.write(
+            "fanout-1.json",
+            fanout(
+                findings=[row],
+                refuted=[found("p") | {"refuter": {"why": leak}}],
+                outOfRange=[found(leak)],
+                reviewersSkipped=[{"name": "x", "why": leak}],
+                unadjudicated=[{"reviewer": "x", "problem": leak}],
+                unchecked=[{"reviewer": "x", "note": leak}],
+            ),
+        )
+        self.write(
+            "orchestrator.json",
+            {"findings": [{"severity": "info", "problem": leak, "fix": "f"}], "notes": [leak]},
+        )
+        self.plan()
+        result, body = self.render()
+        self.assertNotIn("SECRET-VALUE", body + json.dumps(result))
+        self.assertNotIn("session.jsonl", body + json.dumps(result))
+        self.assertIn(report.WITHHELD, body)
+        self.assertIn("one.lua:1", body)
+
+    def test_an_earlier_report_is_not_repeated(self):
+        _, body = self.first_round(fanout(findings=[found("harmless")]))
+        self.post(body.replace("harmless", "/home/someone/x holds SECRET-VALUE"))
+        _, body = self.first_round(fanout())
+        self.assertNotIn("SECRET-VALUE", body)
+        self.assertIn("| F1 |", body)
+
+    def test_a_tree_under_a_home_directory_hides_nothing_outside_it(self):
+        tree = "/home/someone/repo"
+        self.assertEqual(report._clean(f"{tree}/a.lua in {tree}", tree), "a.lua in .")
+        for text in (f"{tree}/../secrets", f"{tree}-private/key", "/home/someone/.netrc"):
+            with self.subTest(text=text):
+                self.assertTrue(report._cites_private(text, tree))
+
+    def test_ordinary_text_is_left_alone(self):
+        for text in ("a ~= b", "takes ~5 s", "type /home in chat", "docs/home/index.md", "https://x.io/Users/a"):
+            with self.subTest(text=text):
+                self.assertFalse(report._cites_private(text, str(self.root)))
+
+
 class MergeRowTests(RoundTestCase):
     def test_github_and_local_probe(self):
         self.assertEqual(report.merge_row(self.root, "MERGEABLE", "main")["status"], "PASS")

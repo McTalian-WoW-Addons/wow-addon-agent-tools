@@ -17,7 +17,8 @@ effort: medium
 3. For each claim, pick the narrowest read-only probe: `uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/checks.py" --json --only <name>` for a test/lint claim; `uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/wow_api.py" find <Symbol> --repo-flavors` for an API/flavor claim; `git diff "$BASE" -- <path>` for a scope claim ("no new strings", "no behavior change"); `uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/i18n.py" check` for an i18n claim.
 4. Before recording a `false` or `unproven` verdict, run the same probe against a case known to trip it — a file holding a deliberate literal, a check known to fail, a symbol known absent on one flavor — to confirm the probe can detect the failure it is being trusted to rule out.
 5. A claim needing a live client gets verdict `unproven` and result `needs in-game check on <flavor[, flavor]>`.
-6. Emit the table, one row per claim.
+6. A claim that only something under `## Never` could settle gets verdict `unproven`, probe `none` and result `owner must check: <what>`. Do not probe it, and skip step 4.
+7. Emit the table, one row per claim.
 
 ## Output
 ```
@@ -29,6 +30,7 @@ effort: medium
 When dispatched with a schema, return the same rows as objects.
 
 ## Never
+- Open or print anything private. Read only `TREE`, the plugin's files and this repo through `gh`; never user settings, transcripts, credentials, the environment or other home-directory files.
 - Edit any file.
 - Mark a claim `proven` from the absence of a contradicting search alone.
 - Record `false` or `unproven` without running the positive control in step 4.

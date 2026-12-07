@@ -109,7 +109,24 @@ def check_workflow_models(plugin_dir: Path) -> list[str]:
     ]
 
 
+PRIVATE_LIMIT = "- Open or print anything private."
+
+
+def check_private_limit(plugin_dir: Path) -> list[str]:
+    """Everyone whose text reaches a review report states what it may not read."""
+    rows = review.parse_reviewers((plugin_dir / "ROSTER.md").read_text(encoding="utf-8"))
+    names = {r["name"] for r in rows} | {"claim-evidence-reviewer", "verify-scenario-proposer"}
+    return [
+        f"agents/{name}.md does not state the private-file limit"
+        for name in sorted(names)
+        if PRIVATE_LIMIT not in (plugin_dir / "agents" / f"{name}.md").read_text(encoding="utf-8")
+    ]
+
+
 class RealPluginTests(unittest.TestCase):
+    def test_review_agents_state_the_private_file_limit(self) -> None:
+        self.assertEqual(check_private_limit(PLUGIN_DIR), [])
+
     def require_workflows(self) -> None:
         if not workflow_files(PLUGIN_DIR):
             self.skipTest("no *.workflow.js files in the plugin")

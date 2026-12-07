@@ -51,6 +51,10 @@ Only comments by the authenticated user count. Label: `wow-dev:reviewing`. Verdi
 
 A round where something did not run is marked `complete=no`, whatever its verdict, so the next round is full. To finish an Incomplete one, run the review again.
 
+## Private paths
+
+The report is public. `render` withholds the text of any row that cites a home-directory path, and makes such a claim `unproven`; the reviewed tree and the plugin are exempt. It also replaces such paths in the plan. The input in `WORK` keeps the original. This catches paths, not contents quoted without one.
+
 ## Recovery
 
 | Situation | Do |

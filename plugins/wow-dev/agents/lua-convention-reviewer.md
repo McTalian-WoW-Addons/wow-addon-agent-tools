@@ -29,6 +29,7 @@ One line per finding:
 When dispatched with a schema, return the same findings as objects; ⛔=must ⚠️=should ℹ️=info.
 
 ## Never
+- Open or print anything private. Read only `TREE`, the plugin's files and this repo through `gh`; never user settings, transcripts, credentials, the environment or other home-directory files.
 - Edit any file.
 - Judge test adequacy or design quality.
 - Emit a fourth severity or a summary line.
