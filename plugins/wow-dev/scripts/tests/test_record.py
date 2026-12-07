@@ -35,6 +35,7 @@ class FakeGitHub:
         self.comments: dict[int, dict] = {}
         self.statuses: dict[str, dict] = {}
         self.writes: list[str] = []
+        self.fail_status = False
 
     def add_comment(self, login: str, body: str) -> dict:
         cid = len(self.comments) + 1
@@ -53,6 +54,8 @@ class FakeGitHub:
         elif argv[:3] == ["gh", "api", "--paginate"] and argv[3].endswith("/status"):
             sha = argv[3].split("/")[-2]
             out = json.dumps({"statuses": [self.statuses[sha]] if sha in self.statuses else []})
+        elif argv[:3] == ["gh", "api", "-X"] and "/statuses/" in argv[4] and self.fail_status:
+            return subprocess.CompletedProcess(argv, 1, "", "gh: Bad Gateway (HTTP 502)")
         elif argv[:3] == ["gh", "api", "-X"] and "/statuses/" in argv[4]:
             fields = dict(a.split("=", 1) for a in argv[5:] if "=" in a)
             self.statuses[argv[4].rsplit("/", 1)[1]] = fields
@@ -252,6 +255,50 @@ class WriteTests(RecordCase):
         self.recorded(p, row(p), answers=[answer("S1", note="a --> b | <x>")])
         self.assertEqual(self.records()[0]["flavors"][0]["scenarios"][0]["note"], "a -> b | <x>")
         self.assertIn("a -> b \\| &lt;x>", self.comment())
+
+
+class PartialWriteTests(RecordCase):
+    def test_a_failed_status_says_what_was_written(self):
+        p = plan()
+        self.recorded(p, row(p))
+        self.gh.fail_status = True
+        code, _, err = self.run_record(p, row(p, status="fail"))
+        self.assertEqual(code, 1)
+        self.assertIn("HTTP 502", err)
+        self.assertIn("written: comment; not written: status, labels, body link", err)
+        self.assertIn("run the same command again", err)
+
+
+class SizeCapTests(RecordCase):
+    OLD = "a" * 40
+    MID = "b" * 40
+
+    def big(self, sha: str, size: int, **kwargs) -> None:
+        """Record *sha* with a note of *size* characters, which the comment holds twice."""
+        p = plan(scenario("S1", "eyeball"), sha=sha)
+        checks = row(p, build=f"v1-g{sha[:7]}")
+        note = [answer("S1", note="x" * size)]
+        self.recorded(p, checks, sha=sha, answers=note, **kwargs)
+
+    def test_older_records_are_dropped_oldest_first(self):
+        for sha in (self.OLD, self.MID, NEW):
+            self.gh.head = sha
+            self.big(sha, 12000)
+        self.assertEqual([r["sha"] for r in self.records()], [NEW, self.MID])
+        self.assertLessEqual(len(self.comment()), 65536)
+
+    def test_the_head_record_is_never_dropped(self):
+        self.gh.head = NEW
+        self.big(NEW, 20000)
+        p = plan(scenario("S1", "eyeball"))
+        writes = list(self.gh.writes)
+        code, _, err = self.run_record(
+            p, row(p), answers=[answer("S1", note="x" * 20000)], flags=["--allow-old"]
+        )
+        self.assertEqual(code, 1, err)
+        self.assertIn("too long", err)
+        self.assertEqual(self.gh.writes, writes)
+        self.assertEqual([r["sha"] for r in self.records()], [NEW])
 
 
 class HeadTests(RecordCase):

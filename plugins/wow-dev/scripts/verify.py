@@ -784,15 +784,29 @@ def record(number: int, sha: str, plan: dict, checks: list[dict], answers: dict,
     graded = [
         grade_row(plan, row, sha, check["since"], answers) for check in checks for row in check["flavors"]
     ]
-    url, result = _write_record(number, head, plan, sha, graded)
-    state = result["state"]
-    _gh.set_status(sha, review.IN_GAME_CONTEXT, state, _description(result), url)
+    pending = ["comment", "status", "labels", "body link"]
+    try:
+        url, result = _write_record(number, head, plan, sha, graded)
+        pending.remove("comment")
+        state = result["state"]
+        _gh.set_status(sha, review.IN_GAME_CONTEXT, state, _description(result), url)
+        pending.remove("status")
+        labels = _label(number, sha, state)
+        pending.remove("labels")
+        linked = _link_body(number, url)
+    except _gh.GhError as exc:
+        done = ["comment", "status", "labels"][: 4 - len(pending)]
+        C.die(
+            f"{exc}\nwritten: {', '.join(done) or 'nothing'}; not written: {', '.join(pending)}. "
+            "What is on the PR may disagree: run the same command again.",
+            C.FAIL,
+        )
     return {
         "commentUrl": url,
         "state": state,
         "status": {"context": review.IN_GAME_CONTEXT, "state": state},
-        "labels": _label(number, sha, state),
-        "bodyLinkUpdated": _link_body(number, url),
+        "labels": labels,
+        "bodyLinkUpdated": linked,
     }
 
 
