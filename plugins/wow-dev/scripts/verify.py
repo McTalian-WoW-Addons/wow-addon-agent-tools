@@ -832,27 +832,33 @@ def _read_check(path: Path, number: int, sha: str) -> dict:
     return check
 
 
-def _read_answers(path: Path, plan: dict, checked: set[str]) -> dict:
+def _read_answers(paths: list[Path], plan: dict, checked: set[str]) -> dict:
     """``{(scenario, flavor): answer}``; a row that could not apply is an error, not ignored."""
-    data = _load_json(path)
-    if not isinstance(data, list):
-        C.die("--eyeball must hold a list", C.USAGE)
     scenarios = {s["id"]: s for s in plan["scenarios"]}
     answers: dict = {}
-    for i, row in enumerate(data):
-        where = f"--eyeball[{i}]"
-        if not isinstance(row, dict) or row.get("answer") not in ANSWERS:
-            C.die(f"{where}: answer must be one of: {', '.join(ANSWERS)}", C.USAGE)
-        scenario, flavor = scenarios.get(str(row.get("scenario"))), row.get("flavor")
-        if scenario is None or flavor not in scenario["flavors"]:
-            C.die(f"{where}: the plan has no scenario {row.get('scenario')} on {flavor}", C.USAGE)
-        if scenario["kind"] == "scripted":
-            C.die(f"{where}: {scenario['id']} is scripted; only its saved results grade it", C.USAGE)
-        if flavor not in checked:
-            C.die(f"{where}: no --check graded {flavor}, so its build is unknown", C.USAGE)
-        if row.get("note") is not None and not isinstance(row["note"], str):
-            C.die(f"{where}: note must be a string", C.USAGE)
-        answers[(scenario["id"], flavor)] = row
+    for path in paths:
+        data = _load_json(path)
+        if not isinstance(data, dict) or not isinstance(data.get("answers"), list):
+            C.die('--eyeball must hold {"pr", "sha", "answers": [...]}', C.USAGE)
+        # Nobody looked at this build unless the answers say they are for it.
+        if (data.get("pr"), data.get("sha")) != (plan["pr"], plan["sha"]):
+            C.die(f"{path} answers PR #{data.get('pr')} at {str(data.get('sha'))[:7]}, not this commit", C.USAGE)
+        for i, row in enumerate(data["answers"]):
+            where = f"{path} answers[{i}]"
+            if not isinstance(row, dict) or row.get("answer") not in ANSWERS:
+                C.die(f"{where}: answer must be one of: {', '.join(ANSWERS)}", C.USAGE)
+            scenario, flavor = scenarios.get(str(row.get("scenario"))), row.get("flavor")
+            if scenario is None or flavor not in scenario["flavors"]:
+                C.die(f"{where}: the plan has no scenario {row.get('scenario')} on {flavor}", C.USAGE)
+            if scenario["kind"] == "scripted":
+                C.die(f"{where}: {scenario['id']} is scripted; only its saved results grade it", C.USAGE)
+            if flavor not in checked:
+                C.die(f"{where}: no --check graded {flavor}, so its build is unknown", C.USAGE)
+            if row.get("note") is not None and not isinstance(row["note"], str):
+                C.die(f"{where}: note must be a string", C.USAGE)
+            if (scenario["id"], flavor) in answers:
+                C.die(f"{where}: {scenario['id']} on {flavor} is answered twice", C.USAGE)
+            answers[(scenario["id"], flavor)] = row
     return answers
 
 
@@ -937,7 +943,7 @@ def _cmd_record(args: argparse.Namespace) -> int:
     checked = {row["flavor"] for check in checks for row in check["flavors"]}
     if not checked:
         C.die("--check graded no flavor", C.USAGE)
-    answers = _read_answers(args.eyeball, plan, checked) if args.eyeball else {}
+    answers = _read_answers(args.eyeball, plan, checked)
     with contextlib.chdir(C.repo_root(args.root)):
         result = record(args.pr, args.sha, plan, checks, answers, args.allow_old)
     _print_json(result)
@@ -979,7 +985,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rec.add_argument("--sha", type=_sha, required=True)
     p_rec.add_argument("--plan", type=Path, required=True)
     p_rec.add_argument("--check", type=Path, action="append", required=True)
-    p_rec.add_argument("--eyeball", type=Path)
+    p_rec.add_argument("--eyeball", type=Path, action="append", default=[])
     p_rec.add_argument("--allow-old", action="store_true")
     p_rec.set_defaults(func=_cmd_record)
     return parser

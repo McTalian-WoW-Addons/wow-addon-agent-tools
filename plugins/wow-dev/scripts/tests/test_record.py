@@ -157,7 +157,7 @@ class RecordCase(unittest.TestCase):
         check = check or {"pr": 7, "sha": sha, "since": SINCE, "flavors": list(rows)}
         argv = ["record", "--pr", "7", "--sha", sha, "--plan", self.file(the_plan), "--check", self.file(check)]
         if answers is not None:
-            argv += ["--eyeball", self.file(answers)]
+            argv += ["--eyeball", self.file({"pr": 7, "sha": sha, "answers": answers})]
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
@@ -452,6 +452,22 @@ class InputTests(RecordCase):
             (answer("S2", flavor="classic_era"), "no --check graded classic_era"),
         ):
             self.refused(message, p, row(p), answers=[given])
+
+    def test_a_repeated_answer_is_refused(self):
+        p = plan(scenario("S2", "eyeball"))
+        self.refused("answered twice", p, row(p), answers=[answer("S2", "fail"), answer("S2")])
+        second = self.file({"pr": 7, "sha": SHA, "answers": [answer("S2")]})
+        self.refused("answered twice", p, row(p), answers=[answer("S2", "fail")], flags=["--eyeball", second])
+
+    def test_answers_name_their_pr_and_commit(self):
+        p = plan(scenario("S2", "eyeball"))
+        good = {"pr": 7, "sha": SHA, "answers": [answer("S2")]}
+        for data, message in (
+            ({**good, "sha": NEW}, "answers PR #7 at fffffff"),
+            ({**good, "pr": 8}, "answers PR #8"),
+            (good["answers"], "must hold"),
+        ):
+            self.refused(message, p, row(p), flags=["--eyeball", self.file(data)])
 
 
 if __name__ == "__main__":

@@ -129,7 +129,7 @@ A scripted scenario takes the worst of its cases, matched by exact name: `fail`,
 
 ### Recording on the PR (`verify.py record`)
 
-`record --pr N --sha S --plan FILE --check FILE [--check FILE…] [--eyeball FILE] [--allow-old]`. Each `--check` is `check --json` output for that PR and commit, graded with `--since`; files apply in order. `--eyeball` is `[{"scenario","flavor","answer":"pass|fail|not-checked","note"}]` and answers any scenario that is not `scripted`. It prints `{"commentUrl","state","status":{"context","state"},"labels":{"add","remove"},"bodyLinkUpdated"}`.
+`record --pr N --sha S --plan FILE --check FILE [--check FILE…] [--eyeball FILE] [--allow-old]`. Each `--check` is `check --json` output for that PR and commit, graded with `--since`; files apply in order. `--eyeball` is `{"pr","sha","answers":[{"scenario","flavor","answer":"pass|fail|not-checked","note"}]}` with the full commit sha, and answers any scenario that is not `scripted`, each once per flavor. It prints `{"commentUrl","state","status":{"context","state"},"labels":{"add","remove"},"bodyLinkUpdated"}`.
 
 | State | When, on a build of the commit |
 |---|---|
