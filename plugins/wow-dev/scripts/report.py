@@ -15,6 +15,7 @@ Exit codes: 0 ok, 1 fail (head not checked out, a failed probe, gh error),
 
 import argparse
 import contextlib
+import copy
 import hashlib
 import json
 import os
@@ -85,6 +86,9 @@ _PRIVATE_RE = re.compile(
 )
 # The free text of a row: all of it goes when any of it cites a private path.
 _FREE_TEXT = ("probe", "result", "problem", "why", "fix", "note")
+# The only fields ever rewritten. The others (verdict, severity, IDs, names)
+# decide something and stay as written.
+_CELLS = (*_FREE_TEXT, "claim", "file", "where")
 
 
 def _load(path: Path) -> object:
@@ -165,37 +169,60 @@ def _withheld(text: str, tree: str) -> str:
 
 def _redact_line(line: str, tree: str) -> str:
     """A ``reviewer — note`` line of the Unchecked list."""
-    if not _cites_private(line, tree):
-        return _clean(line, tree)
     reviewer, sep, note = line.partition(" — ")
-    return f"{_clean(reviewer, tree)}{sep}{_withheld(note, tree)}" if sep else _withheld(line, tree)
+    if not sep:
+        reviewer, note = "", line
+    note = _withheld(note, tree) if _cites_private(note, tree) else _clean(note, tree)
+    return f"{reviewer}{sep}{note}"
 
 
-def _redact_row(row: object, tree: str) -> object:
+def _redact_row(row: dict, tree: str) -> dict:
     """A report row that cites a private path, or a claim probed in a private
     source, says nothing it learned there: its free text is withheld, and a
-    proven claim is unproven. Only the probe is searched, so a row may still name what the
-    owner has to check."""
+    proven claim is unproven. Only the probe is searched for a source, so a row
+    may still name what the owner has to check."""
+    cells = {k: row[k] for k in _CELLS if k in row}
     # A finding's reasoning is never shown, so it withholds nothing.
-    if isinstance(row, dict) and "severity" in row:
-        row = {k: v for k, v in row.items() if k not in ("why", "premise")}
-        if "refuter" in row:
-            row["refuter"] = {"why": row["refuter"]["why"]}
-    if not isinstance(row, dict) or not (
-        _cites_private(row, tree) or _PRIVATE_PROBE_RE.search(row.get("probe", ""))
-    ):
-        return _clean(row, tree)
-    out = _clean(row, tree)
-    out.update({k: WITHHELD for k in _FREE_TEXT if k in out})
+    if "severity" in row:
+        cells.pop("why", None)
+    # These fixed reasons make a round incomplete.
+    if cells.get("why") in review._DID_NOT_RUN:
+        del cells["why"]
+    if "refuter" in row:
+        cells["refuter"] = {"why": row["refuter"]["why"]}
+    out = row | _clean(cells, tree)
+    if not (_cites_private(cells, tree) or _PRIVATE_PROBE_RE.search(row.get("probe", ""))):
+        return out
+    out.update({k: WITHHELD for k in _FREE_TEXT if k in cells})
     # What tells two rows apart.
     for key in ("problem", "note"):
-        if key in row:
+        if key in cells:
             out[key] = _withheld(row[key], tree)
     # A withheld proof proves nothing; a false claim must keep gating.
     if out.get("verdict") == "proven":
         out["verdict"] = "unproven"
     if "refuter" in out:
         out["refuter"] = {"why": WITHHELD}
+    return out
+
+
+def _clean_plan(plan: dict, tree: str) -> dict:
+    """*plan* with private paths replaced in its prose. Names, kinds, tags and
+    cases are read back and compared, so they stay as written."""
+    out = copy.deepcopy(plan)
+
+    def clean(obj: dict, *keys: str) -> None:
+        for key in keys:
+            if obj.get(key):
+                obj[key] = _clean(obj[key], tree)
+
+    clean(out, "reason")
+    for scenario in out.get("scenarios", []):
+        clean(scenario, "title", "reason", "steps")
+        if scenario.get("suggestedStep"):
+            clean(scenario["suggestedStep"], "name", "assertions")
+    for flavor in out.get("flavors", []):
+        clean(flavor, "why")
     return out
 
 
@@ -789,7 +816,7 @@ def render(work: Path) -> dict:
         _markers.render("reviewed", **digest),
     ]
     # The proposer writes the plan, so it is cleaned like a row.
-    plan_markdown = verify.render_plan(_clean(plan, tree)).rstrip("\n")
+    plan_markdown = verify.render_plan(_clean_plan(plan, tree)).rstrip("\n")
 
     def assemble() -> str:
         lines = list(head)

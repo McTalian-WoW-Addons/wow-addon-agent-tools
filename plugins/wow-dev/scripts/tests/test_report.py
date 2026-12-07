@@ -668,6 +668,49 @@ class PrivatePathTests(RoundTestCase):
             result, _ = self.first_round(fanout(findings=[found("harmless")]))
         self.assertEqual(result["verdict"], "changes")
 
+    def test_a_pathological_rule_cannot_change_the_verdict(self):
+        scripted = {
+            "id": "S1", "title": "t", "kind": "eyeball", "flavors": ["retail"], "tags": [], "suite": None,
+            "cases": [], "suggestedStep": None, "steps": ["look"], "reason": "appearance", "source": "diff",
+        }  # fmt: skip
+        profile = {"verify": None, "flavors": [{"name": "retail"}]}
+        proposal = {"scenarios": [scripted], "flavors": [{"name": "retail", "required": True, "why": "w", "words": ""}]}
+        cases = {
+            "incomplete": fanout(reviewersSkipped=[{"name": "commit-type-reviewer", "why": "agent returned nothing"}]),
+            "changes-claim": fanout(claims=[claim("git diff", "x", "false")]),
+            "changes-finding": fanout(findings=[found("harmless")]),
+            "clean-needs-ingame": fanout(refuted=[found("p") | {"refuter": {"why": "no"}}]),
+        }
+        # Every string it is given gets rewritten, and reads as private.
+        broken = (
+            mock.patch.object(report, "_relative", lambda text, tree: f"{text}X"),
+            mock.patch.object(report, "_PRIVATE_RE", re.compile(r".+")),
+        )
+        for name, result in cases.items():
+            with self.subTest(name=name):
+                self.new_round()
+                self.mechanical()
+                self.write("fanout-1.json", result)
+                self.write("plan.json", verify.build_plan(profile, "o/r", 7, self.head, proposal))
+                want, before = self.render()
+                with broken[0], broken[1]:
+                    got, after = self.render()
+                self.assertTrue(name.startswith(want["verdict"]), want["verdict"])
+                for key in ("verdict", "sha", "didNotRun"):
+                    self.assertEqual(got[key], want[key])
+                for key in ("id", "severity", "reviewer"):
+                    self.assertEqual([f[key] for f in got["findings"]], [f[key] for f in want["findings"]])
+                marker = r"<!-- wow-dev:reviewed [^>]*>"
+                self.assertEqual(re.findall(marker, after), re.findall(marker, before))
+                plans = [json.loads(re.search(r"wow-dev:verify-plan\n(.*?)\n-->", b, re.S)[1]) for b in (before, after)]
+                for plan in plans:
+                    for s in plan["scenarios"]:
+                        del s["title"], s["steps"], s["reason"]
+                    for f in plan["flavors"]:
+                        del f["why"]
+                    plan.pop("reason", None)
+                self.assertEqual(plans[1], plans[0])
+
 
 class MergeRowTests(RoundTestCase):
     def test_github_and_local_probe(self):
