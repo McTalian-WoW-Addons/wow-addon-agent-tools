@@ -566,6 +566,26 @@ class PrivatePathTests(RoundTestCase):
         self.assertEqual(body.count("| false |"), 2)
         self.assertNotIn("SECRET-VALUE", body)
 
+    def test_distinct_withheld_findings_do_not_merge(self):
+        one, two = found("~/.fake-rc sets one"), found("~/.fake-rc sets two")
+        self.new_round()
+        self.mechanical()
+        self.write("fanout-1.json", fanout(findings=[one, two, one]))
+        own = [{"severity": s, "problem": f"~/.fake-rc {s}", "fix": "f"} for s in ("must", "should")]
+        self.write("orchestrator.json", {"findings": own})
+        self.plan()
+        result, body = self.render()
+        self.assertEqual(len(result["findings"]), 4)
+        self.post(body)
+        self.head = commit(self.root, "two.lua", "two\n")
+        self.new_round()
+        self.mechanical()
+        self.plan()
+        self.write("fanout-1.json", fanout(findings=[found("~/.fake-rc sets three")]))
+        self.write("orchestrator.json", {"resolved": {"F1": "gone"}})
+        result, _ = self.render()
+        self.assertEqual(len(result["findings"]), 4)
+
 
 class MergeRowTests(RoundTestCase):
     def test_github_and_local_probe(self):

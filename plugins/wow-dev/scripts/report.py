@@ -15,6 +15,7 @@ Exit codes: 0 ok, 1 fail (head not checked out, a failed probe, gh error),
 
 import argparse
 import contextlib
+import hashlib
 import json
 import re
 import sys
@@ -132,6 +133,13 @@ def _cites_private(value: object, tree: str) -> bool:
     return _clean(value, tree) != _map_text(value, lambda s: _relative(s, tree))
 
 
+def _withheld(text: str, tree: str) -> str:
+    """The placeholder for *text*, tagged so that two different ones never read as
+    the same finding, in this round or a later one."""
+    flat = " ".join(_relative(text, tree).lower().split()).rstrip(".!?;:,")
+    return f"{WITHHELD} (#{hashlib.sha256(flat.encode()).hexdigest()[:6]})"
+
+
 def _redact_row(row: object, tree: str) -> object:
     """A report row that cites a private path, or a claim probed in a private
     source, says nothing it learned there: its free text is withheld, and a
@@ -143,6 +151,10 @@ def _redact_row(row: object, tree: str) -> object:
         return _clean(row, tree)
     out = _clean(row, tree)
     out.update({k: WITHHELD for k in _FREE_TEXT if k in out})
+    # What tells two rows apart.
+    for key in ("problem", "note"):
+        if key in row:
+            out[key] = _withheld(row[key], tree)
     if "premise" in out:
         out["premise"] = ""
     # A withheld proof proves nothing; a false claim must keep gating.
