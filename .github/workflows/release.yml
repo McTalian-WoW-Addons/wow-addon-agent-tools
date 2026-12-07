@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - plugins/wow-dev/**
+  # Releases whatever is pending when a run failed and no new merge is coming.
+  workflow_dispatch:
 
 permissions: {}
 
@@ -33,6 +35,9 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
+          # The latest main, not the triggering commit: when merges land close
+          # together, an older commit cannot push its bump.
+          ref: main
           fetch-depth: 0
           token: ${{ steps.app-token.outputs.token }}
 
@@ -68,5 +73,5 @@ jobs:
             git commit -m "chore(release): wow-dev $VERSION [skip ci]"
           fi
           git tag -a "$TAG" -m "wow-dev $VERSION"
-          git push origin HEAD:main "$TAG"
+          git push --atomic origin HEAD:main "$TAG"
           gh release create "$TAG" --title "wow-dev $VERSION" --notes-file notes.md --verify-tag
