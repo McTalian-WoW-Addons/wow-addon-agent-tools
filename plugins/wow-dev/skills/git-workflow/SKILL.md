@@ -85,6 +85,8 @@ uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" create --title "<title
 
 - PRs open as drafts (`create` adds `--draft`; `--ready` opts out).
 - Body follows `.github/pull_request_template.md` headings.
+- No test counts or pass/fail results that CI enforces, even under a template heading: say
+  what the tests cover. State in-game and local-only runs only as observed.
 - `Closes #N` goes in the body only, never the title.
 - Write bodies with `--body-file`; never inline `--body`.
 - Never `gh pr comment --edit-last`.

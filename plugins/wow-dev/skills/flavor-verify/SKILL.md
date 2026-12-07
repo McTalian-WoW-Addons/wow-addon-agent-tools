@@ -70,7 +70,15 @@ Exit 0 prints `all clean`. Report as a table: flavor, each suite's pass/fail cou
 
 ## Recording it
 
-When the work is a PR, write each flavor's counts, build version and errors into the PR body's verification table with `gh pr edit --body-file`, only from results read on the matching build, and say in its notes what did not run (an addon that is not installed, an API the client lacks).
+When the work is a PR, never write counts or results into the PR body. Run `verify.py <args>` as `uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/verify.py" <args>`:
+
+```bash
+verify.py extract --pr <n> > <plan-file>
+deck.py check --plan <plan-file> --since "$START" --json > <check-file>
+verify.py record --pr <n> --sha <plan sha> --plan <plan-file> --check <check-file>
+```
+
+`record` writes the PR's record comment; run it when `check` reports failures too. When `extract` finds no plan, or `record` refuses the commit, post each flavor's counts, build version and errors as a PR comment with `gh pr comment --body-file`, only from results read on the matching build. Tell the user what did not run (an addon that is not installed, an API the client lacks).
 
 ## Never
 

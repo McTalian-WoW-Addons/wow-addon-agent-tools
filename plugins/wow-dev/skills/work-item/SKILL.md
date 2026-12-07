@@ -125,7 +125,8 @@ git push -u origin HEAD
 uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" create --title "<title>" --body-file <file>
 ```
 
-The PR body includes `Closes #N`.
+The PR body includes `Closes #N` and no test results CI enforces
+(`${CLAUDE_PLUGIN_ROOT}/skills/git-workflow/SKILL.md` §Open PR).
 
 ```bash
 uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" labels <pr-number>
