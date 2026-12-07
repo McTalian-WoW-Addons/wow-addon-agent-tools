@@ -1,0 +1,608 @@
+# /// script
+# requires-python = ">=3.12"
+# ///
+"""One review round: scope it, run its mechanical checks, render its report.
+
+State is JSON files in ``--work`` (a temp dir outside the tree):
+``scope`` writes ``scope.json`` (and ``plan.json`` when nothing changed),
+``mechanical`` writes ``mechanical.json``, and ``render`` reads those plus
+``fanout-<n>.json``, ``plan.json`` and an optional ``orchestrator.json`` and
+writes ``report.md`` and ``verdict.json``. Nothing here writes to the PR or
+changes the checkout (``scope`` fetches the base branch).
+Exit codes: 0 ok, 1 fail (head not checked out, a failed probe, gh error),
+2 usage (a missing or invalid input file).
+"""
+
+import argparse
+import contextlib
+import json
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _common as C
+import _gh
+import _markers
+import review
+import verify
+
+SCRIPTS = Path(__file__).resolve().parent
+CHECK_NAMES = ("test", "i18n", "toc", "untracked", "trunk")
+SYMBOLS = {"must": "⛔", "should": "⚠️", "info": "ℹ️"}
+_SEVERITIES = {symbol: name for name, symbol in SYMBOLS.items()}
+FANOUT_KEYS = (
+    "findings", "refuted", "outOfRange", "claims", "reviewersSkipped", "unadjudicated", "unchecked",
+)  # fmt: skip
+CLAIM_VERDICTS = ("proven", "unproven", "false")
+MECHANICAL = "mechanical"
+ORCHESTRATOR = "orchestrator"
+
+
+def _load(path: Path) -> object:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        C.die(f"cannot read {path}: {exc}", C.USAGE)
+
+
+def _sorted_union(a: list, b: list) -> list:
+    return list(dict.fromkeys([*a, *b]))
+
+
+# --------------------------------------------------------------------------
+# scope
+# --------------------------------------------------------------------------
+
+
+def _commits(root: Path, merge_base: str) -> list[str]:
+    log = review._git(root, "log", "-z", "--format=%h %s%n%b", f"{merge_base}..HEAD")
+    return [entry.strip() for entry in log.split("\0") if entry.strip()]
+
+
+def _workflow_args(root: Path, info: dict, ranges: dict, selected: list[dict]) -> dict:
+    incremental = ranges["incrementalRange"]
+    args = {
+        "tree": str(root),
+        "base": info["baseRef"],
+        "pr": info["number"],
+        "reviewedSha": info["headSha"],
+        "mergeBaseRange": ranges["mergeBaseRange"],
+        "incrementalRange": incremental,
+        "files": ranges["files"],
+        "hunks": review.hunks(root, incremental or ranges["mergeBaseRange"]),
+        "reviewers": [{"name": r["name"], "surface": r["surface"]} for r in selected],
+        "prBody": info["body"],
+        "commits": _commits(root, ranges["mergeBaseSha"]),
+    }
+    if incremental:
+        args["mergeBaseHunks"] = review.hunks(root, ranges["mergeBaseRange"])
+    return args
+
+
+def scope(root: Path, number: int, work: Path, rescope: bool) -> dict:
+    """What this round reviews. ``rescope`` adds a pass over commits pushed
+    while the round was running."""
+    info = review.intake(number)
+    sha = info["headSha"]
+    if review._git(root, "rev-parse", "HEAD").strip() != sha:
+        C.die(f"HEAD is not the PR head {sha}: check the PR out first", C.FAIL)
+    review._git(root, "fetch", "--quiet", "origin", info["baseRef"])
+    base = f"origin/{info['baseRef']}"
+    zero = False
+    if rescope:
+        out = _load(work / "scope.json")
+        if out["sha"] == sha:
+            C.die("--rescope: the head has not moved", C.FAIL)
+        ranges = review.ranges(root, base, out["sha"])
+        unchanged = ranges["incrementalSkipped"] == "no-change"
+    else:
+        found = review.prior(number)
+        last, context = found["ownLastReport"], found["priorContext"]
+        since = last["reviewedSha"] if found["mode"] == "incremental-eligible" else None
+        ranges = review.ranges(root, base, since)
+        if ranges["incrementalSkipped"] == "no-change":
+            plan, _ = verify.extract(number)
+            if plan is None:
+                since, ranges = None, review.ranges(root, base)
+            else:
+                zero = True
+                C.write_json(work / "plan.json", plan | {"sha": sha})
+        unchanged = zero
+        incremental = zero or ranges["incrementalRange"] is not None
+        out = {
+            "pr": number,
+            "base": info["baseRef"],
+            "mode": "incremental" if incremental else "full",
+            "since": since if incremental else None,
+            "zeroAgent": zero,
+            "passes": 0,
+            "prior": None
+            if last is None
+            else {
+                "url": last["url"],
+                "reviewedSha": last["reviewedSha"],
+                "findings": context["findings"],
+                "unchecked": context["unchecked"],
+            },
+            "skipped": None,
+        }
+    profile = C.load_profile(root)
+    out.update(sha=sha, ownPr=info["ownPr"], isDraft=info["isDraft"], workflowArgs=None)
+    if not unchanged:
+        rows = review.parse_reviewers(review.ROSTER_PATH.read_text(encoding="utf-8"))
+        chosen = review.select(
+            rows,
+            profile,
+            ranges["files"],
+            ranges["incrementalFiles"] if ranges["incrementalRange"] else None,
+        )
+        out["workflowArgs"] = _workflow_args(root, info, ranges, chosen["reviewers"])
+        out["passes"] += 1
+        out["fanoutResult"] = str(work / f"fanout-{out['passes']}.json")
+        out["zeroAgent"] = False
+        # Skipped means skipped in every pass of the round.
+        if out["skipped"] is None:
+            out["skipped"] = chosen["skipped"]
+        else:
+            ran = {r["name"] for r in chosen["reviewers"]}
+            out["skipped"] = [r for r in out["skipped"] if r["name"] not in ran]
+    elif out["zeroAgent"] and rescope:
+        C.write_json(work / "plan.json", _load(work / "plan.json") | {"sha": sha})
+    out["skipped"] = out["skipped"] or []
+    out["proposer"] = {
+        "tree": str(root),
+        "base": base,
+        "title": info["title"],
+        "body": info["body"],
+        "flavors": profile["flavors"],
+        "verify": profile["verify"],
+    }
+    C.write_json(work / "scope.json", out)
+    return out
+
+
+# --------------------------------------------------------------------------
+# mechanical
+# --------------------------------------------------------------------------
+
+
+def _script_json(root: Path, name: str, *args: str) -> dict:
+    proc = C.run([sys.executable, str(SCRIPTS / name), *args], cwd=root, timeout=1800)
+    # checks.py says this in prose when a repo has none.
+    if name == "checks.py" and proc.stdout.startswith("No checks detected"):
+        return {"checks": []}
+    try:
+        return json.loads(proc.stdout)
+    except ValueError:
+        C.die(f"{name} {' '.join(args)} gave no result: {proc.stderr.strip()}", C.FAIL)
+
+
+def merge_row(root: Path, mergeable: str, base: str) -> dict:
+    """``{status,paths}``; GitHub's answer, with a local probe unless it says yes."""
+    if mergeable == "MERGEABLE":
+        return {"status": "PASS", "paths": []}
+    proc = C.run(
+        ["git", "merge-tree", "--write-tree", "--name-only", "--no-messages", f"origin/{base}", "HEAD"],
+        cwd=root,
+    )
+    lines = proc.stdout.splitlines()
+    conflict = proc.returncode == 1 and bool(lines) and re.fullmatch(r"[0-9a-f]{40,64}", lines[0])
+    paths = [p for p in lines[1:] if p] if conflict else []
+    if mergeable == "CONFLICTING" or conflict:
+        return {"status": "FAIL", "paths": paths}
+    if proc.returncode == 0:
+        return {"status": "UNKNOWN — merge-tree clean", "paths": []}
+    return {"status": "UNKNOWN — unresolved", "paths": []}
+
+
+def mechanical(root: Path, number: int, work: Path) -> dict:
+    base = _load(work / "scope.json")["base"]
+    info = review.intake(number)
+    flags = ["--root", str(root), "--json"]
+    checks = _script_json(root, "checks.py", *flags, "--keep-going", "--no-record")
+    commits = _script_json(root, "pr.py", "lint-commits", *flags, f"origin/{base}..HEAD")
+    result = {
+        "checks": [
+            {"name": c["name"], "cmd": c["cmd"], "status": c["status"]} for c in checks["checks"]
+        ],
+        "title": _script_json(root, "pr.py", "lint-title", *flags, "--", info["title"]),
+        "commits": {k: commits[k] for k in ("rebaseValid", "releaseType")},
+        "labels": _script_json(root, "pr.py", "labels", *flags, str(number)),
+        "merge": merge_row(root, info["mergeable"], base),
+        "behind": int(review._git(root, "rev-list", "--count", f"HEAD..origin/{base}")),
+        "env": review.env_info(root),
+    }
+    C.write_json(work / "mechanical.json", result)
+    return result
+
+
+# --------------------------------------------------------------------------
+# render
+# --------------------------------------------------------------------------
+
+
+def _finding(reviewer: str, severity: str, where: str, problem: str, fix: str) -> dict:
+    cell = verify._cell
+    return {
+        "reviewer": cell(reviewer),
+        "severity": severity,
+        "where": cell(where),
+        "problem": cell(problem),
+        "fix": cell(fix),
+    }
+
+
+def _where(f: dict) -> str:
+    line = f.get("line")
+    return f"{f.get('file') or '-'}:{line}" if line else str(f.get("file") or "-")
+
+
+def _mechanical_findings(mech: dict, base: str) -> list[dict]:
+    out = [
+        _finding(MECHANICAL, "must", "-", f"the {c['name']} check fails", f"make `{c['cmd']}` pass")
+        for c in mech["checks"]
+        if c["status"] != "PASS"
+    ]
+    if not mech["title"]["ok"]:
+        errors = "; ".join(mech["title"]["errors"])
+        out.append(_finding(MECHANICAL, "must", "-", f"the PR title fails lint: {errors}", "retitle the PR"))
+    merge = mech["merge"]
+    if merge["status"] == "FAIL":
+        out += [
+            _finding(MECHANICAL, "must", path, f"conflicts with {base}", f"merge {base} and resolve the conflict")
+            for path in merge["paths"] or ["-"]
+        ]
+    elif merge["status"].endswith("unresolved"):
+        out.append(
+            _finding(MECHANICAL, "must", "-", f"mergeability against {base} is unresolved", "re-run the review")
+        )
+    return out
+
+
+def _carried(prior: dict | None) -> list[dict]:
+    """Findings of the last report; mechanical ones are measured again."""
+    out = []
+    for row in (prior or {}).get("findings", []):
+        if row.get("reviewer") == MECHANICAL:
+            continue
+        carried = _finding(
+            row.get("reviewer", ORCHESTRATOR),
+            # An unreadable severity must not become a harmless one.
+            _SEVERITIES.get(row.get("sev", ""), "must"),
+            row.get("where", "-"),
+            row.get("problem", ""),
+            row.get("fix", ""),
+        )
+        out.append(carried | {"id": row.get("id", "")})
+    return out
+
+
+def _problem_key(f: dict) -> str:
+    return " ".join(f["problem"].lower().split()).rstrip(".!?;:,")
+
+
+def _same_finding(f: dict) -> tuple[str, str, str]:
+    """Matches a finding across rounds, where its line may have shifted."""
+    return f["reviewer"], re.sub(r":\d+$", "", f["where"]), _problem_key(f)
+
+
+def read_fanouts(work: Path, passes: int) -> tuple[dict, list[int]]:
+    """Every pass's result joined, and how many findings each pass held."""
+    joined: dict = {key: [] for key in FANOUT_KEYS}
+    sizes = []
+    for n in range(1, passes + 1):
+        path = work / f"fanout-{n}.json"
+        data = _load(path)
+        if not isinstance(data, dict) or not all(isinstance(data.get(k), list) for k in FANOUT_KEYS):
+            C.die(f"{path} is not a whole fan-out result; it needs the lists {', '.join(FANOUT_KEYS)}", C.USAGE)
+        if any(c.get("verdict") not in CLAIM_VERDICTS for c in data["claims"]):
+            C.die(f"{path}: a claim verdict is one of {', '.join(CLAIM_VERDICTS)}", C.USAGE)
+        for key in FANOUT_KEYS:
+            joined[key] += data[key]
+        sizes.append(len(data["findings"]))
+    return joined, sizes
+
+
+def read_orchestrator(work: Path) -> dict:
+    path = work / "orchestrator.json"
+    data = _load(path) if path.exists() else {}
+    if not isinstance(data, dict):
+        C.die(f"{path} must hold an object", C.USAGE)
+    resolved, findings, notes = data.get("resolved", {}), data.get("findings", []), data.get("notes", [])
+    if not isinstance(resolved, dict) or not all(isinstance(v, str) and v.strip() for v in resolved.values()):
+        C.die(f"{path}: resolved maps a finding id to why it is resolved", C.USAGE)
+    if not isinstance(findings, list) or not all(
+        isinstance(f, dict) and f.get("severity") in SYMBOLS and f.get("problem") and f.get("fix")
+        for f in findings
+    ):
+        C.die(f"{path}: findings need severity must, should or info, a problem and a fix", C.USAGE)
+    if not isinstance(notes, list) or not all(isinstance(n, str) for n in notes):
+        C.die(f"{path}: notes is a list of strings", C.USAGE)
+    return {"resolved": resolved, "findings": findings, "notes": notes}
+
+
+def _number(finding_id: str) -> int:
+    match = re.fullmatch(r"F(\d+)", finding_id)
+    return int(match.group(1)) if match else 0
+
+
+def standing_findings(
+    scope_: dict, mech: dict, fanout: dict, sizes: list[int], own: dict
+) -> tuple[list[dict], list[str]]:
+    """``(findings with ids, notes on resolved ones)``. A carried finding stands
+    until ``resolved`` names it."""
+    carried = _carried(scope_["prior"])
+    next_id = max((_number(f["id"]) for f in carried), default=0) + 1
+    # A carried row takes one matching new finding; a second site gets its own row.
+    unmatched: dict[tuple, list[dict]] = {}
+    for f in carried:
+        if f["id"] not in own["resolved"]:
+            unmatched.setdefault(_same_finding(f), []).append(f)
+    fresh = [
+        _finding(f["reviewer"], f["severity"], _where(f), f["problem"], f["fix"]) for f in fanout["findings"]
+    ]
+    # Only an earlier pass can have been overtaken by a later commit.
+    overtaken = sum(sizes[:-1])
+    fresh += [
+        _finding(ORCHESTRATOR, f["severity"], _where(f), f["problem"], f["fix"]) for f in own["findings"]
+    ]
+    resolvable = {f["id"] for f in carried}
+    seen: set[tuple] = set()
+    numbered = []
+    for index, f in enumerate([*fresh, *_mechanical_findings(mech, scope_["base"])]):
+        if f["reviewer"] != MECHANICAL:
+            exact = (f["reviewer"], f["where"], _problem_key(f))
+            if exact in seen:
+                continue
+            seen.add(exact)
+            if unmatched.get(_same_finding(f)):
+                unmatched[_same_finding(f)].pop(0).update(where=f["where"], severity=f["severity"])
+                continue
+        numbered.append(f | {"id": f"F{next_id}"})
+        if index < overtaken:
+            resolvable.add(f"F{next_id}")
+        next_id += 1
+    unknown = sorted(set(own["resolved"]) - resolvable)
+    if unknown:
+        C.die(f"orchestrator.json cannot resolve {', '.join(unknown)}: not a carried finding", C.USAGE)
+    notes = [f"{verify._cell(key)} resolved: {verify._cell(why)}" for key, why in own["resolved"].items()]
+    return [f for f in [*carried, *numbered] if f["id"] not in own["resolved"]], notes
+
+
+def _bullets(items: list[str], empty: str = "None.") -> list[str]:
+    return [f"- {item}" for item in items] if items else [empty]
+
+
+def _collapsed(summary: str, header: list[str], rows: list[list[str]]) -> list[str]:
+    if not rows:
+        return ["None."]
+    return [f"<details><summary>{len(rows)} {summary}</summary>", "", *verify._table(header, rows), "", "</details>"]
+
+
+def _mechanical_section(mech: dict, scope_: dict) -> list[str]:
+    cell = verify._cell
+    sha7, base, behind = scope_["sha"][:7], scope_["base"], mech["behind"]
+    moved = "not moved" if not behind else f"moved {behind} commits"
+    by_name = {c["name"]: c["status"] for c in mech["checks"]}
+    names = _sorted_union(list(CHECK_NAMES), list(by_name))
+    rows = [[cell(n), by_name.get(n, "SKIP — not detected in this repo")] for n in names]
+    title = mech["title"]
+    warning = f" — {cell('; '.join(title['errors']))}" if title["errors"] else ""
+    rows.append(["title", ("PASS" if title["ok"] else "FAIL") + warning])
+    merge = mech["merge"]
+    paths = f" — {cell(', '.join(merge['paths']))}" if merge["paths"] else ""
+    rows.append(["mergeable", merge["status"] + paths])
+    labels = mech["labels"]
+    merge_labels = [n for n, on in (("squash-valid", labels["squashValid"]), ("rebase-valid", labels["rebaseValid"])) if on]
+    if labels["release"]:
+        merge_labels.append(f"release:{labels['release']}")
+    commits = mech["commits"]
+    return [
+        f"Checks ran on the PR head {sha7}, not on a merge with {base}. Base since the branch point: {moved}.",
+        "",
+        *verify._table(["Check", "Status"], rows),
+        "",
+        f"Commit lint: rebaseValid {str(commits['rebaseValid']).lower()} · releaseType {commits['releaseType']}"
+        f" · merge labels {cell(', '.join(merge_labels)) or 'none'}",
+    ]
+
+
+def _toolchain(env: dict, flavors: list[dict]) -> list[str]:
+    out = [
+        why
+        for key, why in (
+            ("busted", "busted is not installed: specs cannot run"),
+            ("wbt", "wow-build-tools is not on PATH: TOC checks that need it cannot run"),
+            ("trunk", "no ./trunk in the checkout: trunk is skipped"),
+            ("deckConfigured", "no deck is configured: in-game checks cannot be deployed from here"),
+        )
+        if not env[key]
+    ]
+    source = env["wowUiSource"]
+    missing = sorted({f["name"] for f in flavors if not source["refs"].get(f["name"])})
+    if not source["present"]:
+        out.append("wow-ui-source is absent: no API lookup ran against a client")
+    elif missing:
+        out.append(f"wow-ui-source has no ref for {', '.join(missing)}")
+    return out
+
+
+def render(work: Path) -> dict:
+    scope_, mech = _load(work / "scope.json"), _load(work / "mechanical.json")
+    plan = _load(work / "plan.json")
+    errors = verify.check_plan(plan)
+    if not errors and (plan["pr"], plan["sha"]) != (scope_["pr"], scope_["sha"]):
+        errors = [f"it is for PR #{plan['pr']} at {plan['sha']}, not {scope_['sha']}"]
+    if errors:
+        C.die(f"plan.json is not this round's plan: {'; '.join(errors)}", C.USAGE)
+    fanout, sizes = read_fanouts(work, scope_["passes"])
+    own = read_orchestrator(work)
+    findings, notes = standing_findings(scope_, mech, fanout, sizes, own)
+
+    skipped = fanout["reviewersSkipped"]
+    stopped = [r for r in skipped if r["why"] in review._DID_NOT_RUN]
+    did_not_run = list(dict.fromkeys(r["name"] for r in stopped))
+    result = review.verdict(findings, plan, did_not_run)
+
+    sha, since, zero = scope_["sha"], scope_["since"], scope_["zeroAgent"]
+    cell = verify._cell
+    count = {s: sum(f["severity"] == s for f in findings) for s in SYMBOLS}
+    false_claims = sum(c.get("verdict") == "false" for c in fanout["claims"])
+    unchecked = [f"{cell(u['reviewer'])} — {cell(u['note'])}" for u in fanout["unchecked"]]
+    if zero:
+        unchecked = list(scope_["prior"]["unchecked"])
+
+    box = [
+        f"> **{review._VERDICT_TEXT[result['verdict']]}**",
+        f"{count['must']} ⛔",
+        f"{count['should']} ⚠️",
+        f"reviewed {sha}",
+        scope_["mode"] if since is None else f"incremental since {since[:7]}",
+    ]
+    if did_not_run:
+        box.append(f"did not run: {cell(', '.join(did_not_run))}")
+    if unchecked:
+        box.append(f"{len(unchecked)} unchecked")
+    if false_claims:
+        box.append(f"{false_claims} false claim{'s' if false_claims > 1 else ''}")
+    digest = {"sha": sha, "mode": scope_["mode"], "since": since or "-"}
+    if did_not_run:
+        digest["complete"] = "no"
+
+    nothing = f"nothing changed since {since[:7]}" if zero else ""
+    table = verify._table(
+        ["ID", "Sev", "Where", "Problem", "Fix", "Reviewer"],
+        [
+            [cell(f["id"]), SYMBOLS[f["severity"]], f["where"], f["problem"], f["fix"], f["reviewer"]]
+            for f in findings
+        ],
+    )
+    claims = [
+        [cell(c["claim"]), cell(c["probe"]), cell(c["result"]), cell(c["verdict"])] for c in fanout["claims"]
+    ]
+    skipped_lines = [f"{cell(r['name'])} — **did not run**: {cell(r['why'])}" for r in stopped]
+    skipped_lines += [
+        f"{cell(r['name'])} — {cell(r['why'])}"
+        for r in [*(s for s in skipped if s not in stopped), *scope_["skipped"]]
+    ]
+    if zero:
+        skipped_lines = [f"all reviewers — {nothing}"]
+        notes.insert(0, f"Nothing changed since {since[:7]}: findings and plan are carried over.")
+    notes += [cell(n) for n in own["notes"]]
+    notes += [
+        f"Not adjudicated, so it stands: {cell(u['reviewer'])} — {cell(u['problem'])}"
+        for u in fanout["unadjudicated"]
+    ]
+    if scope_["prior"]:
+        notes.append(f"Previous report: {scope_['prior']['url']}")
+
+    sections = {
+        "Mechanical": _mechanical_section(mech, scope_),
+        "Findings": table if findings else ["No findings."],
+        "Unchecked": _bullets(unchecked),
+        "In-game verification": [],
+        "Claims": verify._table(["Claim", "Probe", "Result", "Verdict"], claims)
+        if claims
+        else [f"Not re-run: {nothing}." if zero else "No checkable claims returned."],
+        "Refuted": _collapsed(
+            "refuted",
+            ["Sev", "Where", "Problem", "Reviewer", "Why refuted"],
+            [
+                [SYMBOLS[f["severity"]], cell(_where(f)), cell(f["problem"]), cell(f["reviewer"]),
+                 cell(f["refuter"]["why"])]
+                for f in fanout["refuted"]
+            ],
+        ),  # fmt: skip
+        "Out of range": _collapsed(
+            "outside the changed lines, not adjudicated",
+            ["Sev", "Where", "Problem", "Fix", "Reviewer"],
+            [
+                [SYMBOLS[f["severity"]], cell(_where(f)), cell(f["problem"]), cell(f["fix"]), cell(f["reviewer"])]
+                for f in fanout["outOfRange"]
+            ],
+        ),
+        "Skipped reviewers": _bullets(skipped_lines),
+        "Toolchain": _bullets(_toolchain(mech["env"], scope_["proposer"]["flavors"]), "Nothing missing."),
+        "Notes": _bullets(notes),
+    }
+    head = [
+        _markers.render("review-pr"),
+        " · ".join(box),
+        "",
+        _markers.render("reviewed", **digest),
+    ]
+    plan_markdown = verify.render_plan(plan).rstrip("\n")
+
+    def assemble() -> str:
+        lines = list(head)
+        for title, content in sections.items():
+            if title == "In-game verification":
+                lines += ["", plan_markdown]
+            else:
+                lines += ["", f"### {title}", "", *content]
+        return "\n".join(lines) + "\n"
+
+    body = assemble()
+    # Drop what is least needed first; findings and the plan always stay.
+    for title in ("Out of range", "Refuted", "Claims"):
+        if len(body) <= review._COMMENT_CAP:
+            break
+        sections[title] = ["Left out to fit GitHub's comment size limit."]
+        body = assemble()
+    if len(body) > review._COMMENT_CAP:
+        C.die(f"the report is longer than {review._COMMENT_CAP} characters", C.FAIL)
+    (work / "report.md").write_text(body, encoding="utf-8")
+    C.write_json(work / "verdict.json", result)
+    return {
+        "verdict": result["verdict"],
+        "sha": sha,
+        "report": str(work / "report.md"),
+        "didNotRun": did_not_run,
+        "unchecked": unchecked,
+        "findings": [{k: f[k] for k in ("id", "severity", "where", "problem", "reviewer")} for f in findings],
+    }
+
+
+# --------------------------------------------------------------------------
+# CLI
+# --------------------------------------------------------------------------
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="report.py", description="One review round, as JSON.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in ("scope", "mechanical", "render"):
+        p = sub.add_parser(name)
+        p.add_argument("--work", type=Path, required=True)
+        p.add_argument("--root", type=Path, default=None)
+        if name != "render":
+            p.add_argument("--pr", type=int, required=True)
+        if name == "scope":
+            p.add_argument("--rescope", action="store_true")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    work = args.work.resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    try:
+        if args.command == "render":
+            result = render(work)
+        else:
+            root = C.repo_root(args.root)
+            with contextlib.chdir(root):
+                if args.command == "scope":
+                    result = scope(root, args.pr, work, args.rescope)
+                else:
+                    result = mechanical(root, args.pr, work)
+    except _gh.GhError as exc:
+        print(exc, file=sys.stderr)
+        return C.FAIL
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return C.OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -275,7 +275,13 @@ class PriorTests(unittest.TestCase):
         )
         self.assertEqual(
             result["ownLastReport"],
-            {"id": 2, "url": "u2", "reviewedSha": SHA_A, "verdict": "clean-needs-ingame"},
+            {
+                "id": 2,
+                "url": "u2",
+                "reviewedSha": SHA_A,
+                "verdict": "clean-needs-ingame",
+                "complete": True,
+            },
         )
         self.assertEqual(result["mode"], "incremental-eligible")
 
@@ -323,7 +329,7 @@ class PriorTests(unittest.TestCase):
             {"me": "me", "ownLastReport": None, "priorContext": None, "mode": "full"},
         )
         result = self.prior(comment(1, "me", report(SHA_A)), comment(2, "other", foreign))
-        self.assertEqual(result["priorContext"], {"login": "me", "findings": []})
+        self.assertEqual(result["priorContext"], {"login": "me", "findings": [], "unchecked": []})
 
     def test_own_report_findings_are_the_context(self):
         table = (
@@ -345,13 +351,27 @@ class PriorTests(unittest.TestCase):
                         "fix": "guard it",
                         "reviewer": "lua",
                     }
-                ]
+                ],
+                "unchecked": [],
             },
         )
 
+    def test_an_incomplete_report_is_no_base_for_an_incremental_round(self):
+        incomplete = report(SHA_A, "Incomplete")
+        marked = report(SHA_A, "Changes needed").replace("since=- -->", "since=- complete=no -->")
+        for body in (incomplete, marked):
+            result = self.prior(comment(1, "me", body))
+            self.assertFalse(result["ownLastReport"]["complete"], body)
+            self.assertEqual(result["mode"], "full", body)
+
+    def test_unchecked_items_are_context(self):
+        body = report(SHA_A).replace("### Notes", "### Unchecked\n\n- flavor — Unchecked: forever\n### Notes")
+        result = self.prior(comment(1, "me", body))
+        self.assertEqual(result["priorContext"]["unchecked"], ["flavor — Unchecked: forever"])
+
     def test_report_without_findings(self):
         result = self.prior(comment(1, "me", report(SHA_A, findings="None.")))
-        self.assertEqual(result["priorContext"], {"login": "me", "findings": []})
+        self.assertEqual(result["priorContext"], {"login": "me", "findings": [], "unchecked": []})
         self.assertEqual(result["ownLastReport"]["verdict"], "clean")
 
 
@@ -1066,7 +1086,11 @@ class VerdictTests(VerdictTestCase):
     def test_a_reviewer_that_did_not_run_is_never_clean(self):
         for why in ("agent returned nothing", "not registered in fanout.workflow.js"):
             skipped = [{"name": "lua-convention-reviewer", "why": why}]
-            self.verdict({"findings": [], "reviewersSkipped": skipped}, plan(), expect=1)
+            result = self.verdict({"findings": [], "reviewersSkipped": skipped}, plan())
+            self.assertEqual(result["verdict"], "incomplete")
+            self.assertEqual(result["labels"]["add"], [])
+            self.assertIn("review:clean", result["labels"]["remove"])
+            self.assertEqual(result["statuses"][0]["state"], "error")
             result = self.verdict(
                 {"findings": [finding("must")], "reviewersSkipped": skipped}, plan()
             )
@@ -1124,6 +1148,15 @@ class ActTests(VerdictTestCase):
         again = self.act(review.verdict([], plan("retail")))
         self.assertEqual(again["labels"], {"added": [], "removed": []})
         self.assertEqual(fake.label_edits, edits)
+
+    def test_an_incomplete_verdict_clears_the_review_labels(self):
+        fake = self.github(comment(1, "me", report(SHA_A, "Incomplete")))
+        fake.pr_labels = ["review:clean"]
+        self.act(review.verdict([], plan(), ["lua-convention-reviewer"]))
+        self.assertEqual(fake.pr_labels, [])
+        self.assertEqual(fake.status_rows["wow-dev/review"]["state"], "error")
+        code, out, _ = self.main("ready-check", "--pr", "7")
+        self.assertIn("review-not-clean", out["blockers"])
 
     def test_a_recorded_in_game_result_is_kept(self):
         for state in ("success", "failure"):
