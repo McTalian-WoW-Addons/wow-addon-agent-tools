@@ -24,7 +24,7 @@ import _common as C
 
 RUNNER: Callable[[list[str], Path], subprocess.CompletedProcess[str]] = C.run
 
-_PR_FIELDS = "number,title,body,author,isDraft,headRefOid,headRefName,baseRefName,url,labels,files,mergeable,mergeStateStatus"
+_PR_FIELDS = "number,title,body,author,isDraft,headRefOid,headRefName,baseRefName,url,labels,files,mergeable,mergeStateStatus,state"
 # `gh pr view --json files` stops at this many entries.
 _PR_VIEW_FILE_CAP = 100
 
@@ -107,6 +107,7 @@ def pr(n: int, repo: str | None = None) -> dict:
         "files": files,
         "mergeable": data.get("mergeable") or "UNKNOWN",
         "mergeStateStatus": data.get("mergeStateStatus") or "UNKNOWN",
+        "state": data.get("state") or "UNKNOWN",
     }
 
 
@@ -214,7 +215,13 @@ def statuses(sha: str, repo: str | None = None) -> list[dict]:
 def check_runs(sha: str, repo: str | None = None) -> list[dict]:
     pages = _documents(["gh", "api", "--paginate", _path(f"commits/{sha}/check-runs", repo)])
     return [
-        {"name": r["name"], "status": r["status"], "conclusion": r.get("conclusion")}
+        {
+            "name": r["name"],
+            "status": r["status"],
+            "conclusion": r.get("conclusion"),
+            "id": r["id"],
+            "app": (r.get("app") or {}).get("slug", ""),
+        }
         for page in pages
         for r in page.get("check_runs") or []
     ]
