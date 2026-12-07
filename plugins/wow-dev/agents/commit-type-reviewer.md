@@ -26,6 +26,8 @@ One line per finding, sha in place of line:
 ```
 ⛔ a publishing type on a dev-only change, or a fix/feat type on a change already released unchanged. ⚠️ squash/rebase mismatch against labels, or a toc bump folded into a feature commit. ℹ️ style. No findings: emit exactly `No commit-type findings.`
 
+When dispatched with a schema, return the same findings as objects; ⛔=must ⚠️=should ℹ️=info, `file` is the sha and `line` is 0.
+
 ## Never
 - Rewrite history or amend a commit.
 - Accept `pr.py`'s `ok:true` alone as proof of an honest type — still judge released-vs-unreleased and squash-vs-rebase by hand.
