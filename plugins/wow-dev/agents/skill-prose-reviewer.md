@@ -29,6 +29,8 @@ One line per finding:
 ```
 No findings: emit exactly `No prose findings.`
 
+When dispatched with a schema, return the same findings as objects; ⛔=must ⚠️=should ℹ️=info.
+
 ## Never
 - Emit a fourth severity.
 - Rewrite or edit any file.
