@@ -1,52 +1,57 @@
-## wow-dev review — <sha7>
+<!-- wow-dev:review-pr -->
+> **<Changes needed \| Incomplete \| Clean \| Clean — needs in-game check>** · <n> ⛔ · <n> ⚠️ · reviewed <sha40> · <full \| incremental since sha7>[ · did not run: <names>][ · <n> unchecked][ · <n> false claims]
+
+<!-- wow-dev:reviewed sha=<sha40> mode=<full|incremental> since=<sha40|-> last=<n>[ complete=no] -->
 
 ### Mechanical
 
 Checks ran on the PR head <sha7>, not on a merge with <base>. Base since the branch point: <not moved \| moved N commits>.
 
 | Check | Status |
-|---|---|
-| test | <PASS \| FAIL \| SKIP> |
-| i18n | <PASS \| FAIL \| SKIP> |
-| toc | <PASS \| FAIL \| SKIP> |
-| untracked | <PASS \| FAIL \| SKIP> |
-| trunk | <PASS \| FAIL \| SKIP> |
-| title | <PASS \| FAIL> |
-| mergeable | <PASS \| FAIL — conflicting paths \| UNKNOWN — merge-tree clean \| UNKNOWN — unresolved> |
+| --- | --- |
+| test, i18n, toc, untracked, trunk | <PASS \| FAIL \| SKIP — not detected in this repo> |
+| title | <PASS \| FAIL>[ — <errors or warnings>] |
+| mergeable | <PASS \| FAIL — paths \| UNKNOWN — merge-tree clean \| UNKNOWN — unresolved> |
 
-### Commit lint
-
-- rebaseValid: <true \| false>
-- releaseType: <minor \| patch \| none>
-- labels: <label, label, ...>
+Commit lint: rebaseValid <true \| false> · releaseType <minor \| patch \| none> · merge labels <labels>
 
 ### Findings
 
-#### orchestrator
+| ID | Sev | Where | Problem | Fix | Reviewer |
+| --- | --- | --- | --- | --- | --- |
+| F1 | <⛔ \| ⚠️ \| ℹ️> | <path:line> | <problem> | <fix> | <reviewer \| claim-evidence-reviewer for a `false claim:` row \| orchestrator \| mechanical> |
 
-<conflicting-path>:- — ⛔ — conflicts with <base> — merge <base> into the branch and resolve the conflict
--:- — ⛔ — mergeability against <base> is unresolved — re-run the review once GitHub or `git merge-tree` answers
+### Unchecked
 
-#### <reviewer-name>
+- <reviewer> — <what was not checked, for example a flavor with no ref>
 
-<repo-relative/path>:<line> — <⛔ \| ⚠️ \| ℹ️> — <problem, one clause> — <fix, one imperative clause>
+### In-game verification — plan for <sha7>
 
-No findings.
-
-#### <reviewer-name>
-
-No findings.
+<`verify.py render-plan` output, with the plan embedded>
 
 ### Claims
 
-| claim | probe | result | verdict |
-|---|---|---|---|
-| <claim as written> | <exact command run> | <one-line result> | <proven \| unproven \| false> |
+| Claim | Probe | Result | Verdict |
+| --- | --- | --- | --- |
+| <claim as written> | <command> | <result> | <proven \| unproven \| false> |
+
+### Refuted
+
+<collapsed table: severity, where, problem, reviewer, why refuted>
+
+### Out of range
+
+<collapsed table of findings outside the changed lines>
 
 ### Skipped reviewers
 
-- <reviewer-name> — <why its trigger did not match>
+- <reviewer> — **did not run**: <why>
+- <reviewer> — <why it had nothing to review>
 
-### Verdict
+### Toolchain
 
-<merge-ready \| fix ⛔ first \| needs in-game check on <flavors>>
+- <missing tool or ref, and what it leaves unchecked>
+
+### Notes
+
+- <resolved findings, unadjudicated findings, previous report URL>

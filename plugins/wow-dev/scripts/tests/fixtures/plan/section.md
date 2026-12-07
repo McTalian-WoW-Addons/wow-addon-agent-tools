@@ -1,6 +1,6 @@
 ### In-game verification — plan for 0123456
 
-Run `/wow-dev:flavor-verify --pr 123`: builds 0123456 (alpha), deploys, then per flavor:
+Check out 0123456, run `/wow-dev:flavor-verify` (it builds and deploys that tree), then per flavor:
 
 | Flavor | Required | Why | Type in chat (own line) | Then | Agent reads |
 | --- | --- | --- | --- | --- | --- |
