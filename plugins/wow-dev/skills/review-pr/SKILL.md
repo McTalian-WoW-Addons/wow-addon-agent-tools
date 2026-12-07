@@ -80,8 +80,7 @@ A failing check or a conflict is not a gate: the report turns it into a finding.
 
 `Read` `${CLAUDE_PLUGIN_ROOT}/skills/review-pr/fanout.workflow.js`, then call the
 `Workflow` tool with `script` set to that file's whole text, every line, and `args` set to
-`workflowArgs`, unchanged. Never `scriptPath`: the plugin folder sits outside the working
-directory and the tool refuses a path it cannot read. It runs the reviewers and verifiers of
+`workflowArgs`, unchanged. Never `scriptPath`. It runs the reviewers and verifiers of
 `${CLAUDE_PLUGIN_ROOT}/ROSTER.md` and refutes the findings. It returns at once: wait for
 its completion notification. Write the whole returned object, every key, to the
 `fanoutResult` path. No `Workflow` tool, or the run fails: abort.
