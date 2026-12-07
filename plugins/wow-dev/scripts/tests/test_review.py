@@ -281,6 +281,7 @@ class PriorTests(unittest.TestCase):
                 "reviewedSha": SHA_A,
                 "verdict": "clean-needs-ingame",
                 "complete": True,
+                "lastId": 0,
             },
         )
         self.assertEqual(result["mode"], "incremental-eligible")
@@ -1095,6 +1096,12 @@ class VerdictTests(VerdictTestCase):
                 {"findings": [finding("must")], "reviewersSkipped": skipped}, plan()
             )
             self.assertEqual(result["verdict"], "changes")
+
+    def test_a_false_claim_is_never_clean(self):
+        result = self.verdict({"findings": [], "claims": [{"verdict": "false"}]}, plan())
+        self.assertEqual(result["verdict"], "changes")
+        result = self.verdict({"findings": [], "claims": [{"verdict": "unproven"}]}, plan())
+        self.assertEqual(result["verdict"], "clean")
 
     def test_a_reviewer_with_nothing_to_review_did_run(self):
         skipped = [{"name": "localization-reviewer", "why": "no strings changed"}]

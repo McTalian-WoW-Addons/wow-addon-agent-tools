@@ -35,6 +35,21 @@ FANOUT_KEYS = (
     "findings", "refuted", "outOfRange", "claims", "reviewersSkipped", "unadjudicated", "unchecked",
 )  # fmt: skip
 CLAIM_VERDICTS = ("proven", "unproven", "false")
+# The string fields each row of a fan-out result must have.
+ROW_FIELDS = {
+    "findings": ("reviewer", "severity", "problem", "fix"),
+    "refuted": ("reviewer", "severity", "problem"),
+    "outOfRange": ("reviewer", "severity", "problem", "fix"),
+    "claims": ("claim", "probe", "result", "verdict"),
+    "reviewersSkipped": ("name", "why"),
+    "unadjudicated": ("reviewer", "problem"),
+    "unchecked": ("reviewer", "note"),
+}
+CLAIMS_REVIEWER = "claim-evidence-reviewer"
+FALSE_CLAIM = "false claim: "
+ORCHESTRATOR_KEYS = ("resolved", "findings", "notes")
+_RANK = ("info", "should", "must")
+_SPAN_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@", re.M)
 MECHANICAL = "mechanical"
 ORCHESTRATOR = "orchestrator"
 
@@ -82,7 +97,7 @@ def _workflow_args(root: Path, info: dict, ranges: dict, selected: list[dict]) -
 
 def scope(root: Path, number: int, work: Path, rescope: bool) -> dict:
     """What this round reviews. ``rescope`` adds a pass over commits pushed
-    while the round was running."""
+    while the round was running, and measures the new head again."""
     info = review.intake(number)
     sha = info["headSha"]
     if review._git(root, "rev-parse", "HEAD").strip() != sha:
@@ -117,6 +132,9 @@ def scope(root: Path, number: int, work: Path, rescope: bool) -> dict:
             "since": since if incremental else None,
             "zeroAgent": zero,
             "passes": 0,
+            "passShas": [],
+            # Reviewers that read the whole PR this round.
+            "covered": [],
             "prior": None
             if last is None
             else {
@@ -124,6 +142,7 @@ def scope(root: Path, number: int, work: Path, rescope: bool) -> dict:
                 "reviewedSha": last["reviewedSha"],
                 "findings": context["findings"],
                 "unchecked": context["unchecked"],
+                "lastId": last["lastId"],
             },
             "skipped": None,
         }
@@ -139,6 +158,9 @@ def scope(root: Path, number: int, work: Path, rescope: bool) -> dict:
         )
         out["workflowArgs"] = _workflow_args(root, info, ranges, chosen["reviewers"])
         out["passes"] += 1
+        out["passShas"].append(sha)
+        whole = [r["name"] for r in chosen["reviewers"] if r["surface"] == "merge-base"]
+        out["covered"] = _sorted_union(out["covered"], whole)
         out["fanoutResult"] = str(work / f"fanout-{out['passes']}.json")
         out["zeroAgent"] = False
         # Skipped means skipped in every pass of the round.
@@ -159,6 +181,8 @@ def scope(root: Path, number: int, work: Path, rescope: bool) -> dict:
         "verify": profile["verify"],
     }
     C.write_json(work / "scope.json", out)
+    if rescope:
+        mechanical(root, number, work)
     return out
 
 
@@ -197,12 +221,16 @@ def merge_row(root: Path, mergeable: str, base: str) -> dict:
 
 
 def mechanical(root: Path, number: int, work: Path) -> dict:
-    base = _load(work / "scope.json")["base"]
+    scope_ = _load(work / "scope.json")
+    base, sha = scope_["base"], review._git(root, "rev-parse", "HEAD").strip()
+    if sha != scope_["sha"]:
+        C.die(f"HEAD is not the round's commit {scope_['sha']}: check it out first", C.FAIL)
     info = review.intake(number)
     flags = ["--root", str(root), "--json"]
     checks = _script_json(root, "checks.py", *flags, "--keep-going", "--no-record")
     commits = _script_json(root, "pr.py", "lint-commits", *flags, f"origin/{base}..HEAD")
     result = {
+        "sha": sha,
         "checks": [
             {"name": c["name"], "cmd": c["cmd"], "status": c["status"]} for c in checks["checks"]
         ],
@@ -278,42 +306,48 @@ def _carried(prior: dict | None) -> list[dict]:
     return out
 
 
-def _problem_key(f: dict) -> str:
-    return " ".join(f["problem"].lower().split()).rstrip(".!?;:,")
+def _check_row(path: Path, key: str, row: object) -> None:
+    ok = isinstance(row, dict) and all(isinstance(row.get(f), str) for f in ROW_FIELDS[key])
+    if ok and "severity" in ROW_FIELDS[key]:
+        ok = row["severity"] in SYMBOLS
+    if ok and key == "refuted":
+        ok = isinstance(row.get("refuter"), dict) and isinstance(row["refuter"].get("why"), str)
+    if not ok:
+        C.die(f"{path}: a {key} row needs {', '.join(ROW_FIELDS[key])}", C.USAGE)
+    if key == "claims" and row["verdict"] not in CLAIM_VERDICTS:
+        C.die(f"{path}: a claim verdict is one of {', '.join(CLAIM_VERDICTS)}", C.USAGE)
 
 
-def _same_finding(f: dict) -> tuple[str, str, str]:
-    """Matches a finding across rounds, where its line may have shifted."""
-    return f["reviewer"], re.sub(r":\d+$", "", f["where"]), _problem_key(f)
-
-
-def read_fanouts(work: Path, passes: int) -> tuple[dict, list[int]]:
-    """Every pass's result joined, and how many findings each pass held."""
+def read_fanouts(work: Path, passes: int) -> tuple[dict, list[dict]]:
+    """Every pass's result joined, and each on its own."""
     joined: dict = {key: [] for key in FANOUT_KEYS}
-    sizes = []
+    results = []
     for n in range(1, passes + 1):
         path = work / f"fanout-{n}.json"
         data = _load(path)
         if not isinstance(data, dict) or not all(isinstance(data.get(k), list) for k in FANOUT_KEYS):
             C.die(f"{path} is not a whole fan-out result; it needs the lists {', '.join(FANOUT_KEYS)}", C.USAGE)
-        if any(c.get("verdict") not in CLAIM_VERDICTS for c in data["claims"]):
-            C.die(f"{path}: a claim verdict is one of {', '.join(CLAIM_VERDICTS)}", C.USAGE)
+        for key in FANOUT_KEYS:
+            for row in data[key]:
+                _check_row(path, key, row)
         for key in FANOUT_KEYS:
             joined[key] += data[key]
-        sizes.append(len(data["findings"]))
-    return joined, sizes
+        results.append(data)
+    return joined, results
 
 
 def read_orchestrator(work: Path) -> dict:
     path = work / "orchestrator.json"
     data = _load(path) if path.exists() else {}
-    if not isinstance(data, dict):
-        C.die(f"{path} must hold an object", C.USAGE)
+    if not isinstance(data, dict) or set(data) - set(ORCHESTRATOR_KEYS):
+        C.die(f"{path} must hold an object with no key but {', '.join(ORCHESTRATOR_KEYS)}", C.USAGE)
     resolved, findings, notes = data.get("resolved", {}), data.get("findings", []), data.get("notes", [])
     if not isinstance(resolved, dict) or not all(isinstance(v, str) and v.strip() for v in resolved.values()):
         C.die(f"{path}: resolved maps a finding id to why it is resolved", C.USAGE)
     if not isinstance(findings, list) or not all(
-        isinstance(f, dict) and f.get("severity") in SYMBOLS and f.get("problem") and f.get("fix")
+        isinstance(f, dict)
+        and f.get("severity") in SYMBOLS
+        and all(isinstance(f.get(k), str) and f[k] for k in ("problem", "fix"))
         for f in findings
     ):
         C.die(f"{path}: findings need severity must, should or info, a problem and a fix", C.USAGE)
@@ -327,47 +361,110 @@ def _number(finding_id: str) -> int:
     return int(match.group(1)) if match else 0
 
 
+def moved_where(tree: str, old: str, new: str, where: str) -> str:
+    """*where* (``path:line`` at *old*) as numbered at *new*. A line the commits
+    rewrote, or a diff git cannot make, leaves it as it was."""
+    path, _, number = where.rpartition(":")
+    if old == new or not path or not number.isdecimal():
+        return where
+    proc = C.run(
+        ["git", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", old, new, "--", path],
+        cwd=Path(tree),
+    )
+    if proc.returncode != 0:
+        return where
+    line, offset = int(number), 0
+    for start, removed, added in _SPAN_RE.findall(proc.stdout):
+        start, removed, added = int(start), int(removed or 1), int(added or 1)
+        # An insertion follows its start line; a change begins on it.
+        end = start + removed - 1 if removed else start
+        if line > end:
+            offset += added - removed
+        elif removed and line >= start:
+            return where
+    return f"{path}:{line + offset}"
+
+
+def _key(f: dict) -> tuple[str, str, str]:
+    """Two findings with one key are the same finding."""
+    return f["reviewer"], f["where"], " ".join(f["problem"].lower().split()).rstrip(".!?;:,")
+
+
+def _false_claims(claims: list[dict]) -> list[dict]:
+    return [
+        _finding(
+            CLAIMS_REVIEWER,
+            "should",
+            "-",
+            FALSE_CLAIM + c["claim"],
+            f"correct the claim or make it true: {c['result']}",
+        )
+        for c in claims
+        if c["verdict"] == "false"
+    ]
+
+
 def standing_findings(
-    scope_: dict, mech: dict, fanout: dict, sizes: list[int], own: dict
-) -> tuple[list[dict], list[str]]:
-    """``(findings with ids, notes on resolved ones)``. A carried finding stands
-    until ``resolved`` names it."""
-    carried = _carried(scope_["prior"])
-    next_id = max((_number(f["id"]) for f in carried), default=0) + 1
-    # A carried row takes one matching new finding; a second site gets its own row.
-    unmatched: dict[tuple, list[dict]] = {}
+    scope_: dict, mech: dict, results: list[dict], own: dict
+) -> tuple[list[dict], list[str], int]:
+    """``(findings with ids, notes on resolved ones, highest id given out)``. A
+    carried finding stands until ``resolved`` names it, and a repeat can only
+    raise its severity."""
+    tree, sha, prior = scope_["proposer"]["tree"], scope_["sha"], scope_["prior"] or {}
+    rows = prior.get("findings", [])
+    carried = _carried(prior)
     for f in carried:
-        if f["id"] not in own["resolved"]:
-            unmatched.setdefault(_same_finding(f), []).append(f)
-    fresh = [
-        _finding(f["reviewer"], f["severity"], _where(f), f["problem"], f["fix"]) for f in fanout["findings"]
-    ]
-    # Only an earlier pass can have been overtaken by a later commit.
-    overtaken = sum(sizes[:-1])
+        f["where"] = moved_where(tree, prior["reviewedSha"], sha, f["where"])
+    # Mechanical rows are measured again; resolving one means nothing.
+    measured = {
+        (r.get("where"), r.get("problem")): r.get("id", "")
+        for r in rows
+        if r.get("reviewer") == MECHANICAL
+    }
+    resolved = {k: v for k, v in own["resolved"].items() if k not in measured.values()}
+    last_id = max([prior.get("lastId", 0), *(_number(r.get("id", "")) for r in rows)])
+
+    fresh: list[tuple[dict, bool]] = []
+    for n, (result, pass_sha) in enumerate(zip(results, scope_["passShas"]), 1):
+        # Only an earlier pass can have been overtaken by a later commit.
+        earlier = n < len(results)
+        for f in result["findings"]:
+            row = _finding(f["reviewer"], f["severity"], _where(f), f["problem"], f["fix"])
+            row["where"] = moved_where(tree, pass_sha, sha, row["where"])
+            fresh.append((row, earlier))
+        fresh += [(row, earlier) for row in _false_claims(result["claims"])]
     fresh += [
-        _finding(ORCHESTRATOR, f["severity"], _where(f), f["problem"], f["fix"]) for f in own["findings"]
+        (_finding(ORCHESTRATOR, f["severity"], _where(f), f["problem"], f["fix"]), False)
+        for f in own["findings"]
     ]
+
+    known = {_key(f): f for f in carried if f["id"] not in resolved}
     resolvable = {f["id"] for f in carried}
-    seen: set[tuple] = set()
     numbered = []
-    for index, f in enumerate([*fresh, *_mechanical_findings(mech, scope_["base"])]):
-        if f["reviewer"] != MECHANICAL:
-            exact = (f["reviewer"], f["where"], _problem_key(f))
-            if exact in seen:
-                continue
-            seen.add(exact)
-            if unmatched.get(_same_finding(f)):
-                unmatched[_same_finding(f)].pop(0).update(where=f["where"], severity=f["severity"])
-                continue
-        numbered.append(f | {"id": f"F{next_id}"})
-        if index < overtaken:
-            resolvable.add(f"F{next_id}")
-        next_id += 1
-    unknown = sorted(set(own["resolved"]) - resolvable)
+    for f, earlier in fresh:
+        row = known.get(_key(f))
+        if row is None:
+            last_id += 1
+            row = known[_key(f)] = f | {"id": f"F{last_id}"}
+            numbered.append(row)
+            if earlier:
+                resolvable.add(row["id"])
+            continue
+        row["severity"] = max(row["severity"], f["severity"], key=_RANK.index)
+        if not earlier and row in numbered:
+            resolvable.discard(row["id"])
+    for f in _mechanical_findings(mech, scope_["base"]):
+        finding_id = measured.get((f["where"], f["problem"]))
+        if finding_id is None:
+            last_id += 1
+            finding_id = f"F{last_id}"
+        numbered.append(f | {"id": finding_id})
+
+    unknown = sorted(set(resolved) - resolvable)
     if unknown:
         C.die(f"orchestrator.json cannot resolve {', '.join(unknown)}: not a carried finding", C.USAGE)
-    notes = [f"{verify._cell(key)} resolved: {verify._cell(why)}" for key, why in own["resolved"].items()]
-    return [f for f in [*carried, *numbered] if f["id"] not in own["resolved"]], notes
+    notes = [f"{verify._cell(key)} resolved: {verify._cell(why)}" for key, why in resolved.items()]
+    return [f for f in [*carried, *numbered] if f["id"] not in resolved], notes, last_id
 
 
 def _bullets(items: list[str], empty: str = "None.") -> list[str]:
@@ -436,9 +533,11 @@ def render(work: Path) -> dict:
         errors = [f"it is for PR #{plan['pr']} at {plan['sha']}, not {scope_['sha']}"]
     if errors:
         C.die(f"plan.json is not this round's plan: {'; '.join(errors)}", C.USAGE)
-    fanout, sizes = read_fanouts(work, scope_["passes"])
+    if mech["sha"] != scope_["sha"]:
+        C.die(f"mechanical.json is for {mech['sha']}, not {scope_['sha']}: run mechanical again", C.USAGE)
+    fanout, results = read_fanouts(work, scope_["passes"])
     own = read_orchestrator(work)
-    findings, notes = standing_findings(scope_, mech, fanout, sizes, own)
+    findings, notes, last_id = standing_findings(scope_, mech, results, own)
 
     skipped = fanout["reviewersSkipped"]
     stopped = [r for r in skipped if r["why"] in review._DID_NOT_RUN]
@@ -448,10 +547,17 @@ def render(work: Path) -> dict:
     sha, since, zero = scope_["sha"], scope_["since"], scope_["zeroAgent"]
     cell = verify._cell
     count = {s: sum(f["severity"] == s for f in findings) for s in SYMBOLS}
-    false_claims = sum(c.get("verdict") == "false" for c in fanout["claims"])
-    unchecked = [f"{cell(u['reviewer'])} — {cell(u['note'])}" for u in fanout["unchecked"]]
-    if zero:
-        unchecked = list(scope_["prior"]["unchecked"])
+    false_claims = sum(
+        f["reviewer"] == CLAIMS_REVIEWER and f["problem"].startswith(FALSE_CLAIM) for f in findings
+    )
+    # An earlier gap stands until its reviewer has read the whole PR again.
+    covered = set(scope_["covered"]) - set(did_not_run)
+    carried = [
+        u for u in (scope_["prior"] or {}).get("unchecked", []) if u.split(" — ", 1)[0] not in covered
+    ]
+    unchecked = _sorted_union(
+        carried, [f"{cell(u['reviewer'])} — {cell(u['note'])}" for u in fanout["unchecked"]]
+    )
 
     box = [
         f"> **{review._VERDICT_TEXT[result['verdict']]}**",
@@ -466,7 +572,7 @@ def render(work: Path) -> dict:
         box.append(f"{len(unchecked)} unchecked")
     if false_claims:
         box.append(f"{false_claims} false claim{'s' if false_claims > 1 else ''}")
-    digest = {"sha": sha, "mode": scope_["mode"], "since": since or "-"}
+    digest = {"sha": sha, "mode": scope_["mode"], "since": since or "-", "last": last_id}
     if did_not_run:
         digest["complete"] = "no"
 

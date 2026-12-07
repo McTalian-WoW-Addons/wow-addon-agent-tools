@@ -200,7 +200,9 @@ class RenderTests(RoundTestCase):
             fanout(findings=[found("a | b <x>")], claims=[claim], refuted=[refuted], outOfRange=[found("far")])
         )
         rows = review.report_findings(body)
-        self.assertEqual([(r["id"], r["sev"], r["where"]) for r in rows], [("F1", "⛔", "one.lua:1")])
+        self.assertEqual(
+            [(r["id"], r["sev"], r["where"]) for r in rows], [("F1", "⛔", "one.lua:1"), ("F2", "⚠️", "-")]
+        )
         self.assertEqual(rows[0]["problem"], "a | b &lt;x>")
         self.assertEqual(body.count("\n### Findings"), 1)
         self.assertIn("1 false claim", body)
@@ -281,11 +283,11 @@ class CarryTests(RoundTestCase):
         self.assertIn("Previous report: u1", body)
 
     def test_a_repeat_keeps_its_id_and_a_second_site_is_new(self):
-        new = fanout(findings=[found("unfixed", line=5), found("unfixed", line=9)])
+        new = fanout(findings=[found("unfixed", line=1), found("unfixed", line=9)])
         result, _ = self.second_round(new=new)
         self.assertEqual(
             [(f["id"], f["where"]) for f in result["findings"]],
-            [("F1", "one.lua:5"), ("F2", "one.lua:2"), ("F3", "one.lua:9")],
+            [("F1", "one.lua:1"), ("F2", "one.lua:2"), ("F3", "one.lua:9")],
         )
 
     def test_a_new_finding_cannot_be_resolved_away(self):
@@ -304,6 +306,162 @@ class CarryTests(RoundTestCase):
         self.assertIn("Unchecked: forever", again)
         self.assertIn(f"Nothing changed since {self.head[:7]}", again)
         self.assertIn("verify-plan", again)
+
+
+def false_claim(text: str = "tests pass") -> dict:
+    return {"claim": text, "probe": "p", "result": "two fail", "verdict": "false", "probeKind": "checks"}
+
+
+class ReviewFindingTests(RoundTestCase):
+    """Cases from the two reviews of PR 100."""
+
+    def next_round(self, body: str, result: dict | None = None, orchestrator: dict | None = None,
+                   files: dict | None = None, expect: int = 0):  # fmt: skip
+        self.post(body)
+        for name, content in (files or {"two.lua": f"{self.rounds}\n"}).items():
+            self.head = commit(self.root, name, content)
+        return self.same_head_round(result, orchestrator, expect)
+
+    def same_head_round(self, result: dict | None = None, orchestrator: dict | None = None, expect: int = 0):
+        scope = self.new_round()
+        self.mechanical()
+        if not scope["zeroAgent"]:
+            self.write("fanout-1.json", result or fanout())
+            self.plan()
+        if orchestrator:
+            self.write("orchestrator.json", orchestrator)
+        return self.render(expect=expect)
+
+    def rows(self, result: dict) -> list[tuple]:
+        return [(f["id"], f["severity"], f["where"]) for f in result["findings"]]
+
+    def two_passes(self, first: dict, second: dict, content: str | None = None):
+        self.new_round()
+        self.write("fanout-1.json", first)
+        self.head = commit(self.root, *(("one.lua", content) if content else ("two.lua", "x\n")))
+        self.scope("--rescope")
+        self.mechanical()
+        self.write("fanout-2.json", second)
+        self.plan()
+        return self.render()
+
+    def test_a_repeat_cannot_lower_a_carried_severity(self):
+        _, body = self.first_round(fanout(findings=[found("bad")]))
+        result, _ = self.next_round(body, fanout(findings=[found("bad", severity="info")]))
+        self.assertEqual(self.rows(result), [("F1", "must", "one.lua:1")])
+        self.assertEqual(result["verdict"], "changes")
+
+    def test_passes_keep_the_highest_severity(self):
+        result, _ = self.two_passes(
+            fanout(findings=[found("bad", severity="info")]), fanout(findings=[found("bad")])
+        )
+        self.assertEqual(self.rows(result), [("F1", "must", "one.lua:1")])
+
+    def test_a_second_site_does_not_replace_the_carried_one(self):
+        _, body = self.first_round(fanout(findings=[found("bad", line=1)]))
+        result, _ = self.next_round(body, fanout(findings=[found("bad", line=2)]))
+        self.assertEqual(self.rows(result), [("F1", "must", "one.lua:1"), ("F2", "must", "one.lua:2")])
+
+    def test_a_carried_line_follows_the_new_commits(self):
+        _, body = self.first_round(fanout(findings=[found("bad", line=1), found("other", line=2)]))
+        result, _ = self.next_round(
+            body, fanout(findings=[found("bad", line=2)]), files={"one.lua": "zero\none\ntwo\n"}
+        )
+        self.assertEqual(self.rows(result), [("F1", "must", "one.lua:2"), ("F2", "must", "one.lua:3")])
+
+    def test_a_shifted_repeat_across_passes_is_one_row(self):
+        result, _ = self.two_passes(
+            fanout(findings=[found("bad", line=1)]),
+            fanout(findings=[found("bad", line=2)]),
+            content="zero\none\ntwo\n",
+        )
+        self.assertEqual(self.rows(result), [("F1", "must", "one.lua:2")])
+
+    def test_unchecked_survives_a_round_that_did_not_cover_it(self):
+        note = {"reviewer": "flavor-compat-reviewer", "note": "Unchecked: forever"}
+        _, body = self.first_round(fanout(unchecked=[note]))
+        result, body = self.next_round(body)
+        self.assertEqual(result["unchecked"], ["flavor-compat-reviewer — Unchecked: forever"])
+        result, _ = self.next_round(body)
+        self.assertEqual(len(result["unchecked"]), 1)
+
+    def test_unchecked_is_cleared_by_that_reviewer_over_the_whole_pr(self):
+        note = {"reviewer": "commit-type-reviewer", "note": "Unchecked: forever"}
+        gone = [{"name": "claim-evidence-reviewer", "why": "agent returned nothing"}]
+        _, body = self.first_round(fanout(unchecked=[note], reviewersSkipped=gone))
+        result, _ = self.next_round(body)
+        self.assertEqual(result["unchecked"], [])
+
+    def test_two_passes_list_an_unchecked_note_once(self):
+        note = {"reviewer": "flavor-compat-reviewer", "note": "Unchecked: forever"}
+        result, _ = self.two_passes(fanout(unchecked=[note]), fanout(unchecked=[note]))
+        self.assertEqual(len(result["unchecked"]), 1)
+
+    def test_a_false_claim_is_not_clean_and_stays_until_resolved(self):
+        result, body = self.first_round(fanout(claims=[false_claim()]))
+        self.assertEqual(result["verdict"], "changes")
+        self.assertIn("1 false claim", body.split("\n")[1])
+        self.post(body)
+        result, body = self.same_head_round()
+        self.assertEqual(result["verdict"], "changes")
+        self.assertIn("1 false claim", body.split("\n")[1])
+        result, body = self.next_round(body)
+        self.assertEqual(result["verdict"], "changes")
+        result, body = self.next_round(body, orchestrator={"resolved": {"F1": "the body dropped it"}})
+        self.assertEqual(result["verdict"], "clean")
+        self.assertNotIn("false claim", body.split("\n")[1])
+
+    def failing_test_check(self) -> str:
+        self.new_round()
+        mech = self.mechanical()
+        mech["checks"] = [{"name": "test", "cmd": "make test", "status": "FAIL"}]
+        self.write("mechanical.json", mech)
+        self.write("fanout-1.json", fanout(findings=[found("bad")]))
+        self.plan()
+        return self.render()[1]
+
+    def test_resolving_a_mechanical_row_is_ignored(self):
+        body = self.failing_test_check()
+        result, _ = self.next_round(body, orchestrator={"resolved": {"F2": "passes now"}})
+        self.assertEqual([f["id"] for f in result["findings"]], ["F1"])
+
+    def test_ids_are_never_reused(self):
+        body = self.failing_test_check()
+        result, body = self.next_round(
+            body, fanout(findings=[found("new", line=2)]), {"resolved": {"F1": "fixed"}}
+        )
+        self.assertEqual([f["id"] for f in result["findings"]], ["F3"])
+        result, body = self.next_round(body, orchestrator={"resolved": {"F3": "fixed"}})
+        result, _ = self.next_round(body, fanout(findings=[found("third")]))
+        self.assertEqual([f["id"] for f in result["findings"]], ["F4"])
+
+    def test_an_unknown_orchestrator_key_is_rejected(self):
+        _, body = self.first_round(fanout())
+        self.write("orchestrator.json", {"finding": [{"severity": "must", "problem": "p", "fix": "f"}]})
+        self.render(expect=2)
+
+    def test_mechanical_results_of_another_commit_are_rejected(self):
+        self.new_round()
+        old = self.mechanical()
+        self.head = commit(self.root, "two.lua", "x\n")
+        self.scope("--rescope")
+        fresh = json.loads((self.work / "mechanical.json").read_text(encoding="utf-8"))
+        self.assertEqual(fresh["sha"], self.head)
+        self.write("mechanical.json", old)
+        self.write("fanout-1.json", fanout())
+        self.write("fanout-2.json", fanout())
+        self.plan()
+        self.render(expect=2)
+
+    def test_a_malformed_fanout_row_is_a_usage_error(self):
+        self.new_round()
+        self.mechanical()
+        self.plan()
+        for key in report.FANOUT_KEYS:
+            for row in ("x", {}):
+                with self.subTest(key=key, row=row):
+                    self.write("fanout-1.json", fanout(**{key: [row]}))
+                    self.render(expect=2)
 
 
 class MergeRowTests(RoundTestCase):

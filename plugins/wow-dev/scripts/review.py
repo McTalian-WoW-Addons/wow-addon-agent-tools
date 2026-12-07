@@ -157,8 +157,9 @@ def _unfenced_lines(text: str) -> list[str]:
 
 
 def live_report(comment: dict) -> dict | None:
-    """Return ``{id,url,reviewedSha,verdict,complete}`` for a live review report,
-    else None. ``complete`` is false when a selected reviewer did not run."""
+    """Return ``{id,url,reviewedSha,verdict,complete,lastId}`` for a live review
+    report, else None. ``complete`` is false when a selected reviewer did not run;
+    ``lastId`` is the highest finding number the PR's reports have given out."""
     body = comment["body"]
     if not _markers.first_line_is(body, "review-pr"):
         return None
@@ -181,6 +182,7 @@ def live_report(comment: dict) -> dict | None:
     if since != "-" and not _SHA_RE.fullmatch(since):
         return None
     box = _VERDICT_RE.search(preamble)
+    last = digest.get("last", "")
     verdict_code = _VERDICTS[box.group(1)] if box else None
     return {
         "id": comment["id"],
@@ -188,6 +190,7 @@ def live_report(comment: dict) -> dict | None:
         "reviewedSha": digest["sha"],
         "verdict": verdict_code,
         "complete": digest.get("complete") != "no" and verdict_code not in (None, "incomplete"),
+        "lastId": int(last) if last.isdecimal() else 0,
     }
 
 
@@ -441,11 +444,14 @@ def _read_json(path: Path, flag: str) -> object:
 
 def read_findings(path: Path) -> tuple[list[dict], list[str]]:
     """``(standing findings, reviewers that did not run)`` from a bare array or a
-    fan-out result."""
+    fan-out result, whose ``false`` claims count as ``should`` findings."""
     data = _read_json(path, "--findings")
-    rows, skipped = data, []
+    rows, skipped, claims = data, [], []
     if isinstance(data, dict):
         rows, skipped = data.get("findings"), data.get("reviewersSkipped", [])
+        claims = data.get("claims", [])
+    if not isinstance(claims, list) or not all(isinstance(c, dict) for c in claims):
+        C.die("--findings: claims needs a list of objects", C.USAGE)
     if not isinstance(skipped, list) or not all(
         isinstance(r, dict) and isinstance(r.get("name"), str) for r in skipped
     ):
@@ -454,6 +460,7 @@ def read_findings(path: Path) -> tuple[list[dict], list[str]]:
         isinstance(r, dict) and r.get("severity") in ("must", "should", "info") for r in rows
     ):
         C.die("--findings needs a list of objects with severity must, should or info", C.USAGE)
+    rows = rows + [{"severity": "should"} for c in claims if c.get("verdict") == "false"]
     return rows, [r["name"] for r in skipped if r.get("why") in _DID_NOT_RUN]
 
 
