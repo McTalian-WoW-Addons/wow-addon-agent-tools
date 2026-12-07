@@ -95,6 +95,14 @@ class StructureTests(unittest.TestCase):
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("require(", problems[0])
 
+    def test_the_skill_passes_the_script_inline(self) -> None:
+        """A `scriptPath` in the plugin folder is refused: the skill must read and pass it."""
+        text = (PLUGIN_DIR / "skills" / "review-pr" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("`Read` `${CLAUDE_PLUGIN_ROOT}/skills/review-pr/fanout.workflow.js`", text)
+        self.assertIn("`script` set to that file's whole text", text)
+        self.assertIn("Never `scriptPath`", text)
+        self.assertEqual(text.count("scriptPath"), 1, "the only mention is the ban")
+
     def test_try_detection(self) -> None:
         for text, inside in (
             ("try { const t = Date.now() }", True),
