@@ -11,6 +11,7 @@ contract this implements.
 import argparse
 import json
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -134,7 +135,7 @@ def cmd_add(args, root: Path) -> int:
 
     make_targets = profile.get("makeTargets") or []
     if "i18n_fmt" in make_targets:
-        C.run(["make", "i18n_fmt"], cwd=root)
+        C.run_capped("make i18n_fmt", cwd=root)
 
     result = {
         "ok": True,
@@ -159,7 +160,7 @@ def cmd_check(args, root: Path) -> int:
     make_targets = profile.get("makeTargets") or []
     cmd = ["make", "all_checks"] if "all_checks" in make_targets else ["make", "i18n_check"]
 
-    proc = C.run(cmd, cwd=root)
+    proc = C.run_capped(shlex.join(cmd), cwd=root)
     ok = proc.returncode == 0
 
     if args.json:

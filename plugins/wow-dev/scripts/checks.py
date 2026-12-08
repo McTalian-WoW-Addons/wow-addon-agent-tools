@@ -29,7 +29,7 @@ def _tail(text: str, n: int = 40) -> str:
 
 def _run_check(check: dict, root: Path) -> dict:
     start = time.monotonic()
-    proc = C.run(check["cmd"], cwd=root)
+    proc = C.run_capped(check["cmd"], cwd=root)
     elapsed = time.monotonic() - start
     status = "PASS" if proc.returncode == 0 else "FAIL"
     combined = (proc.stdout or "") + (proc.stderr or "")
@@ -83,7 +83,7 @@ def main() -> int:
         selected = [c for c in all_checks if c["name"] in requested]
 
     if args.fmt and profile["has"]["trunk"]:
-        C.run(["./trunk", "fmt"], cwd=root)
+        C.run_capped("./trunk fmt", cwd=root)
 
     results: list[dict] = []
     ok = True

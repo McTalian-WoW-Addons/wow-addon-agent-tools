@@ -245,6 +245,23 @@ class FanoutTests(unittest.TestCase):
                 stay_out = {label for label, p in prompts.items() if "Never cd into TREE" in p}
                 self.assertEqual(stay_out, forbidden)
 
+    def test_every_brief_that_may_run_code_names_the_probe(self) -> None:
+        names = ("code-correctness-reviewer", "localization-reviewer")
+        replies = {n: report(finding()) for n in names}
+        for fork in (False, True):
+            with self.subTest(fork=fork):
+                out = self.run_fanout(replies, *names, fork=fork)
+                self.assertEqual(len(out["calls"]), 5)
+                for call in out["calls"]:
+                    self.assertEqual('"/p/probe.py" --home' in call["prompt"], not fork, call["label"])
+
+    def test_a_non_fork_round_needs_the_probe_path(self) -> None:
+        for probe_path in (None, "", 1):
+            with self.subTest(probe=probe_path):
+                out = self.run_fanout({}, FLAVOR, fork=False, probe=probe_path)
+                self.assertEqual(out["error"], "missing arg: probe")
+        self.assertNotIn("error", self.run_fanout({}, FLAVOR, fork=True, probe=None))
+
     def test_correctness_findings_off_the_changed_lines_are_adjudicated(self) -> None:
         """A removed guard leaves no new-side hunk, and a broken caller is unchanged."""
         name = "code-correctness-reviewer"

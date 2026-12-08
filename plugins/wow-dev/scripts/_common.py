@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -82,6 +83,37 @@ def run(
         raise subprocess.CalledProcessError(
             proc.returncode, cmd, output=proc.stdout, stderr=proc.stderr
         )
+    return proc
+
+
+# Linters run many threads at once, far more than a review probe needs.
+CHECK_MAX_TASKS: int = 1000
+
+
+def run_capped(cmd: str, cwd: Path, timeout: int = 600) -> subprocess.CompletedProcess[str]:
+    """``run`` for a command that executes the repo's own code: it also gets a
+    limit on processes, and what it leaves running is killed.
+
+    Where no process limit can be enforced, only the time limit applies.
+    """
+    import probe
+
+    def stop(signum: int, _frame: object) -> None:
+        raise SystemExit(128 + signum)
+
+    # The command has its own session, so a signal to ours does not reach it.
+    previous = {signum: signal.signal(signum, stop) for signum in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        argv = ["sh", "-c", 'cd "$0" && exec sh -c "$1"', str(cwd), cmd]
+        proc = probe.run(argv, timeout=timeout, max_tasks=CHECK_MAX_TASKS, capture=True)
+    except probe.LimitError as err:
+        print(f"no process limit here, time limit only: {err}", file=sys.stderr)
+        return run(cmd, cwd=cwd, timeout=timeout)
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+    if proc.returncode == probe.TIMEOUT_EXIT:
+        proc.stderr = f"{proc.stderr or ''}\ntimeout after {timeout}s"
     return proc
 
 

@@ -10,6 +10,7 @@ effort: high
 - `TREE` — absolute path to the checked-out tree.
 - `BASE` — base ref to diff against (e.g. `origin/main`).
 - `Execution: allowed` or `forbidden`. Anything but `allowed`: run no code from `TREE`, skip **Reproduce** and step 6, and cite.
+- `PROBE`, when given: the path of `probe.py`, for the command in **Reproduce**.
 
 ## Procedure
 1. `cd "$TREE"`
