@@ -49,6 +49,14 @@ ROW_FIELDS = {
     "unchecked": ("reviewer", "note"),
 }
 CLAIMS_REVIEWER = "claim-evidence-reviewer"
+CORRECTNESS_REVIEWER = "code-correctness-reviewer"
+# Starts the Unchecked line that is worked out again each round.
+CORRECTNESS = "correctness"
+# Everything else a PR changes is named when no reviewer reads its logic.
+DOC_SUFFIXES = (".adoc", ".markdown", ".md", ".rst")
+DOC_NAMES = ("CHANGELOG", "LICENSE", "NOTICE")
+# Keeps one line from pushing the report past GitHub's comment limit.
+_NAMES_CAP = 20000
 FALSE_CLAIM = "false claim: "
 ORCHESTRATOR_KEYS = ("resolved", "findings", "notes")
 _RANK = ("info", "should", "must")
@@ -242,6 +250,7 @@ def _workflow_args(root: Path, info: dict, ranges: dict, selected: list[dict]) -
         "tree": str(root),
         "base": info["baseRef"],
         "pr": info["number"],
+        "fork": info["isFork"],
         "reviewedSha": info["headSha"],
         "mergeBaseRange": ranges["mergeBaseRange"],
         "incrementalRange": incremental,
@@ -308,6 +317,7 @@ def scope(root: Path, number: int, work: Path, rescope: bool) -> dict:
             "skipped": None,
         }
     profile = C.load_profile(root)
+    out["files"] = ranges["files"]
     out.update(sha=sha, ownPr=info["ownPr"], isDraft=info["isDraft"], workflowArgs=None)
     if not unchanged:
         rows = review.parse_reviewers(review.ROSTER_PATH.read_text(encoding="utf-8"))
@@ -699,6 +709,33 @@ def _toolchain(env: dict, flavors: list[dict]) -> list[str]:
     return out
 
 
+def _named(paths: list[str]) -> str:
+    names = [verify._cell(p) for p in paths]
+    kept, size = 0, 0
+    while kept < len(names) and size + len(names[kept]) <= _NAMES_CAP:
+        size += len(names[kept]) + 2
+        kept += 1
+    more = f" and {len(names) - kept} more" if kept < len(names) else ""
+    return ", ".join(names[:kept]) + more
+
+
+def _no_logic_review(files: list[str], skipped: list[dict]) -> list[str]:
+    """Unchecked lines naming the PR's files that nothing reviewed for logic."""
+    rows = review.parse_reviewers(review.ROSTER_PATH.read_text(encoding="utf-8"))
+    globs = next(r["globs"] for r in rows if r["name"] == CORRECTNESS_REVIEWER)
+    covered, rest = [], []
+    for path in files:
+        if any(review.glob_match(g, path) for g in globs):
+            covered.append(path)
+        elif not path.lower().endswith(DOC_SUFFIXES) and path.rsplit("/", 1)[-1] not in DOC_NAMES:
+            rest.append(path)
+    out = [f"{CORRECTNESS} — no reviewer for the logic of: {_named(rest)}"] if rest else []
+    # Under the reviewer's name, so it carries until the reviewer reads the whole PR.
+    if covered and any(r["name"] == CORRECTNESS_REVIEWER for r in skipped):
+        out.append(f"{CORRECTNESS_REVIEWER} — did not review: {_named(covered)}")
+    return out
+
+
 def render(work: Path) -> dict:
     scope_, mech = _load(work / "scope.json"), _load(work / "mechanical.json")
     plan = _load(work / "plan.json")
@@ -728,10 +765,14 @@ def render(work: Path) -> dict:
     # An earlier gap stands until its reviewer has read the whole PR again.
     covered = set(scope_["covered"]) - set(did_not_run)
     carried = [
-        u for u in (scope_["prior"] or {}).get("unchecked", []) if u.split(" — ", 1)[0] not in covered
+        u
+        for u in (scope_["prior"] or {}).get("unchecked", [])
+        if u.split(" — ", 1)[0] not in covered | {CORRECTNESS}
     ]
     unchecked = _sorted_union(
-        carried, [f"{cell(u['reviewer'])} — {cell(u['note'])}" for u in fanout["unchecked"]]
+        carried,
+        [f"{cell(u['reviewer'])} — {cell(u['note'])}" for u in fanout["unchecked"]]
+        + _no_logic_review(scope_["files"], skipped),
     )
     # An earlier report may predate the redaction.
     unchecked = [_redact_line(line, tree) for line in unchecked]

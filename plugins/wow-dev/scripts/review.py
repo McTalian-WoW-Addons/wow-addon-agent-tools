@@ -128,6 +128,7 @@ def intake(number: int) -> dict:
         "me": me,
         "ownPr": data["author"] == me,
         "isDraft": data["isDraft"],
+        "isFork": data["isFork"],
         "headRef": data["headRef"],
         "headSha": data["headSha"],
         "baseRef": data["baseRef"],

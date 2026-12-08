@@ -1,0 +1,13 @@
+**102. Add `code-correctness-reviewer`, and name the code nobody reviewed for logic.** No roster reviewer looked for logic bugs: `lua-convention-reviewer` is a checklist, Python had none, and the report could still read as if the code had been reviewed.
+
+The new reviewer takes every changed `.lua` and `.py` file, specs included. A finding needs a reproduction or a line-by-line citation, and the refuter checks it like any other. Its findings stand when the refuter cannot decide, with the flavor and localization ones (amends AA): a missed logic bug ships unnoticed. Sonnet at high effort: tracing callers needs more than the checklist reviewers' effort, and `opus` on every code PR was not judged worth its cost yet.
+
+Reproducing means running code from the PR. The agent runs it from a temporary directory with an emptied environment and a throwaway `HOME`, and cites instead when the code would reach the network or private files. That narrows what a probe sees by accident; it is not a sandbox, as in 107.
+
+A fork PR's code is not run by this reviewer or by the refuters of its findings: they read and cite. `report.py scope` passes `fork` from GitHub's `isCrossRepository`, and the fan-out writes `Execution: allowed` only when it is exactly `false`, so an unknown value or a direct dispatch forbids. The flag is deterministic and tested; obeying it is still an instruction, since a workflow cannot narrow an agent's tools and the agent needs `Bash` for the diff. Rejected for now: a second reviewer without `Bash`. This covers only this reviewer: the mechanical checks and the claim sweep still run a fork PR's code.
+
+Its `must` and `should` findings skip the changed-line gate (amends AA): a removed guard has no new-side line, and a broken caller is unchanged, so the gate would report Clean. The refuter drops what the range did not introduce. Its `info` findings stay gated. Rejected: an anchor line for deletion hunks, which misses callers.
+
+The report also names, under Unchecked, every changed file the reviewer does not cover, docs aside, and the Lua and Python files when it was skipped. A list of code extensions was rejected: whatever it leaves out passes silently. The first line is rebuilt each round from the PR's whole file list; the skipped one carries until the reviewer reads the whole PR again. Neither changes the verdict; a reviewer that did not run already makes it Incomplete. Gap: a PR last reviewed before this reviewer existed gets an incremental round, which reads only the new commits.
+
+Rejected: only naming the unreviewed files (the goal is a review); widening `lua-convention-reviewer` (a checklist and a bug hunt dilute each other, and Python would still have none); one reviewer per language (the same procedure twice).

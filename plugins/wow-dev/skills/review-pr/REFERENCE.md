@@ -38,6 +38,8 @@ Only comments by the authenticated user count. Label: `wow-dev:reviewing`. Verdi
 - A `false` claim is a `should` finding, so it carries like one. A later `proven` result does not remove it by itself.
 - Finding IDs are never reused.
 - An unchecked item carries until its reviewer has read the whole PR again.
+- The `correctness —` item names every file of the PR, docs aside, that `code-correctness-reviewer` does not cover. It is worked out each round. Its `did not review` item carries like any unchecked item.
+- Its `must` and `should` findings are adjudicated wherever they point; other reviewers' only on changed lines.
 - `flavor-compat-reviewer` reads the whole PR every round: a guard can sit outside the new commits.
 
 ## Verdict

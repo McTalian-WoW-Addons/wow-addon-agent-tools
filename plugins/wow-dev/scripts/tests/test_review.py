@@ -381,7 +381,7 @@ class PrCommandTests(unittest.TestCase):
         "number": 7, "title": "t", "body": "b", "author": "me", "isDraft": True,
         "headSha": SHA_A, "headRef": "f", "baseRef": "main", "url": "u",
         "labels": ["x"], "files": [{"path": "a", "status": "added"}],
-        "mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY",
+        "mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY", "isFork": False,
     }  # fmt: skip
 
     def main(self, *argv: str) -> tuple[int, str]:
@@ -398,7 +398,7 @@ class PrCommandTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(
             list(result),
-            ["number", "title", "body", "author", "me", "ownPr", "isDraft", "headRef",
+            ["number", "title", "body", "author", "me", "ownPr", "isDraft", "isFork", "headRef",
              "headSha", "baseRef", "url", "files", "labels", "mergeable", "mergeStateStatus"],
         )  # fmt: skip
         self.assertTrue(result["ownPr"])
@@ -450,6 +450,7 @@ class SelectTests(unittest.TestCase):
     LOCALE = "localization-reviewer"
     COMMIT = "commit-type-reviewer"
     PROSE = "skill-prose-reviewer"
+    LOGIC = "code-correctness-reviewer"
 
     def repo(self, interfaces: str = "120001, 11507") -> Path:
         root = make_temp_repo(
@@ -471,7 +472,7 @@ class SelectTests(unittest.TestCase):
         result = json_out(cp)
         names = [r["name"] for r in result["reviewers"] + result["skipped"]]
         self.assertEqual(
-            sorted(names), sorted([self.LUA, self.FLAVOR, self.LOCALE, self.COMMIT, self.PROSE])
+            sorted(names), sorted([self.LUA, self.FLAVOR, self.LOCALE, self.COMMIT, self.PROSE, self.LOGIC])
         )
         return result
 
@@ -483,7 +484,7 @@ class SelectTests(unittest.TestCase):
 
     def test_lua_only_change(self):
         result = self.select(self.repo(), ["Addon/Features/Thing.lua"])
-        self.assertEqual(self.selected(result), {self.LUA, self.FLAVOR, self.LOCALE, self.COMMIT})
+        self.assertEqual(self.selected(result), {self.LUA, self.FLAVOR, self.LOCALE, self.COMMIT, self.LOGIC})
         self.assertEqual(self.why(result, self.LUA), "Addon/**/*.lua")
         self.assertEqual(self.why(result, self.COMMIT), "always")
         self.assertEqual({r["surface"] for r in result["reviewers"]}, {"merge-base"})
@@ -494,12 +495,12 @@ class SelectTests(unittest.TestCase):
 
     def test_spec_only_change(self):
         result = self.select(self.repo(), ["Addon_spec/Core_spec.lua"])
-        self.assertEqual(self.selected(result), {self.LUA, self.COMMIT})
+        self.assertEqual(self.selected(result), {self.LUA, self.COMMIT, self.LOGIC})
         self.assertEqual(self.why(result, self.LUA), "Addon_spec/**")
 
     def test_locale_only_change(self):
         result = self.select(self.repo(), ["Addon/locale/deDE.lua"])
-        self.assertEqual(self.selected(result), {self.LUA, self.FLAVOR, self.LOCALE, self.COMMIT})
+        self.assertEqual(self.selected(result), {self.LUA, self.FLAVOR, self.LOCALE, self.COMMIT, self.LOGIC})
         result = self.select(self.repo(), ["Addon/locale/locales.xml"])
         self.assertEqual(self.selected(result), {self.LUA, self.LOCALE, self.COMMIT})
         self.assertEqual(self.why(result, self.LOCALE), "Addon/locale/**")
@@ -520,7 +521,7 @@ class SelectTests(unittest.TestCase):
     def test_single_flavor_repo(self):
         # Two interface numbers of one flavor are still one flavor.
         result = self.select(self.repo("110207, 120001"), ["Addon/Core.lua"])
-        self.assertEqual(self.selected(result), {self.LUA, self.LOCALE, self.COMMIT})
+        self.assertEqual(self.selected(result), {self.LUA, self.LOCALE, self.COMMIT, self.LOGIC})
         self.assertEqual(
             self.why(result, self.FLAVOR), "condition flavors>=2 failed: the profile lists 1"
         )
@@ -529,7 +530,7 @@ class SelectTests(unittest.TestCase):
         root = make_temp_repo({"README.md": "\n"})
         self.addCleanup(shutil.rmtree, root, ignore_errors=True)
         result = self.select(root, ["scripts/x.py"])
-        self.assertEqual(self.selected(result), {self.COMMIT})
+        self.assertEqual(self.selected(result), {self.COMMIT, self.LOGIC})
         self.assertEqual(self.why(result, self.LOCALE), "condition has.i18n failed")
 
     def test_always_runs_on_an_empty_list(self):

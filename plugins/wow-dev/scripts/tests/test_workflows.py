@@ -186,6 +186,31 @@ class FanoutTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return json.loads(proc.stdout)
 
+    def test_only_a_non_fork_pr_lets_the_correctness_review_run_code(self) -> None:
+        name = "code-correctness-reviewer"
+        cases = (({"fork": False}, "allowed"), ({"fork": True}, "forbidden"), ({}, "forbidden"))
+        for overrides, expected in cases:
+            with self.subTest(overrides=overrides):
+                out = self.run_fanout({name: report(finding())}, name, **overrides)
+                prompts = {c["label"]: c["prompt"] for c in out["calls"]}
+                for label in (name, f"refute:{name}:1"):
+                    self.assertIn(f"Execution: {expected}", prompts[label])
+
+    def test_correctness_findings_off_the_changed_lines_are_adjudicated(self) -> None:
+        """A removed guard leaves no new-side hunk, and a broken caller is unchanged."""
+        name = "code-correctness-reviewer"
+        found = report(finding(2, "gone guard"), finding(9, "caller", "A/other.lua", "should"))
+        out = self.run_fanout({name: found}, name, hunks={})
+        result = out["result"]
+        self.assertEqual([f["problem"] for f in result["findings"]], ["gone guard", "caller"])
+        self.assertEqual(result["outOfRange"], [])
+        self.assertEqual(sum(c["label"].startswith("refute:") for c in out["calls"]), 2)
+        prompts = {c["label"]: c["prompt"] for c in out["calls"]}
+        self.assertNotIn("on lines this range changes", prompts[name])
+        self.assertIn("this range introduces", prompts[f"refute:{name}:1"])
+        info = self.run_fanout({name: report(finding(2, severity="info"))}, name, hunks={})["result"]
+        self.assertEqual((len(info["findings"]), len(info["outOfRange"])), (0, 1))
+
     def test_gate_sends_unchanged_lines_out_of_range(self) -> None:
         out = self.run_fanout(
             {

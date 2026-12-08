@@ -87,12 +87,12 @@ class ReadTests(GhTestCase):
             runner.calls,
             [[
                 "gh", "pr", "view", "7", "--json",
-                "number,title,body,author,isDraft,headRefOid,headRefName,baseRefName,url,labels,files,mergeable,mergeStateStatus,state",
+                "number,title,body,author,isDraft,headRefOid,headRefName,baseRefName,url,labels,files,mergeable,mergeStateStatus,state,isCrossRepository",
             ]],
         )  # fmt: skip
         self.assertEqual(
             list(result),
-            ["number", "title", "body", "author", "isDraft", "headSha", "headRef",
+            ["number", "title", "body", "author", "isDraft", "isFork", "headSha", "headRef",
              "baseRef", "url", "labels", "files", "mergeable", "mergeStateStatus", "state"],
         )  # fmt: skip
         self.assertEqual(
@@ -101,6 +101,12 @@ class ReadTests(GhTestCase):
         self.assertEqual(result["author"], "alice")
         self.assertEqual(result["labels"], ["one"])
         self.assertEqual(result["files"], [{"path": "a", "status": "removed"}])
+
+    def test_pr_is_a_fork_unless_github_says_otherwise(self):
+        for extra, expected in (({"isCrossRepository": False}, False), ({"isCrossRepository": True}, True), ({}, True)):
+            with self.subTest(extra=extra):
+                self.fake(raw_pr([]) | extra)
+                self.assertIs(_gh.pr(7)["isFork"], expected)
 
     def test_pr_with_repo(self):
         runner = self.fake(raw_pr([]))
