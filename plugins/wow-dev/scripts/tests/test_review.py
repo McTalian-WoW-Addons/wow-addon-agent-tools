@@ -381,7 +381,7 @@ class PrCommandTests(unittest.TestCase):
         "number": 7, "title": "t", "body": "b", "author": "me", "isDraft": True,
         "headSha": SHA_A, "headRef": "f", "baseRef": "main", "url": "u",
         "labels": ["x"], "files": [{"path": "a", "status": "added"}],
-        "mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY",
+        "mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY", "isFork": False,
     }  # fmt: skip
 
     def main(self, *argv: str) -> tuple[int, str]:
@@ -398,7 +398,7 @@ class PrCommandTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(
             list(result),
-            ["number", "title", "body", "author", "me", "ownPr", "isDraft", "headRef",
+            ["number", "title", "body", "author", "me", "ownPr", "isDraft", "isFork", "headRef",
              "headSha", "baseRef", "url", "files", "labels", "mergeable", "mergeStateStatus"],
         )  # fmt: skip
         self.assertTrue(result["ownPr"])

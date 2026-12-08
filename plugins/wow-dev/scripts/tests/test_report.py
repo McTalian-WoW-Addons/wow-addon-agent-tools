@@ -70,7 +70,7 @@ class RoundTestCase(unittest.TestCase):
             "number": number, "title": "feat: one", "body": "tests pass", "author": "me", "isDraft": True,
             "headRef": "feature", "headSha": self.head, "baseRef": "main",
             "url": "https://github.com/o/r/pull/7", "files": [], "labels": [],
-            "mergeable": self.mergeable, "mergeStateStatus": "CLEAN",
+            "mergeable": self.mergeable, "mergeStateStatus": "CLEAN", "isFork": False,
         }  # fmt: skip
 
     def main(self, *argv: str, expect: int = 0) -> dict | None:
@@ -125,6 +125,7 @@ class ScopeTests(RoundTestCase):
         self.assertEqual(args["hunks"], {"one.lua": [[1, 2]]})
         self.assertEqual(args["files"], ["one.lua"])
         self.assertEqual(args["reviewedSha"], self.head)
+        self.assertIs(args["fork"], False)
         self.assertNotIn("mergeBaseHunks", args)
         self.assertIn("commit-type-reviewer", [r["name"] for r in args["reviewers"]])
         self.assertTrue(args["commits"][0].endswith("chore: one.lua"))

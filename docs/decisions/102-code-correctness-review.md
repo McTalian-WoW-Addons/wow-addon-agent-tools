@@ -4,6 +4,8 @@ The new reviewer takes every changed `.lua` and `.py` file, specs included. A fi
 
 Reproducing means running code from the PR. The agent runs it from a temporary directory with an emptied environment and a throwaway `HOME`, and cites instead when the code would reach the network or private files. That narrows what a probe sees by accident; it is not a sandbox, as in 107.
 
+A fork PR's code is not run by this reviewer or by the refuters of its findings: they read and cite. `report.py scope` passes `fork` from GitHub's `isCrossRepository`, and the fan-out writes `Execution: allowed` only when it is exactly `false`, so an unknown value or a direct dispatch forbids. The flag is deterministic and tested; obeying it is still an instruction, since a workflow cannot narrow an agent's tools and the agent needs `Bash` for the diff. Rejected for now: a second reviewer without `Bash`. This covers only this reviewer: the mechanical checks and the claim sweep still run a fork PR's code.
+
 The report also names, under Unchecked, changed code in other languages, and the Lua and Python files when the reviewer was skipped. These lines are rebuilt each round from the PR's whole file list, so none goes stale. They do not change the verdict; a reviewer that did not run already makes it Incomplete. Gap: a PR last reviewed before this reviewer existed gets an incremental round, which reads only the new commits.
 
 Rejected: only naming the unreviewed files (the goal is a review); widening `lua-convention-reviewer` (a checklist and a bug hunt dilute each other, and Python would still have none); one reviewer per language (the same procedure twice).

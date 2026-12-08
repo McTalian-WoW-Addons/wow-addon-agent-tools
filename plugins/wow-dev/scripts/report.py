@@ -249,6 +249,7 @@ def _workflow_args(root: Path, info: dict, ranges: dict, selected: list[dict]) -
         "tree": str(root),
         "base": info["baseRef"],
         "pr": info["number"],
+        "fork": info["isFork"],
         "reviewedSha": info["headSha"],
         "mergeBaseRange": ranges["mergeBaseRange"],
         "incrementalRange": incremental,

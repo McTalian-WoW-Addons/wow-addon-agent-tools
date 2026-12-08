@@ -186,6 +186,16 @@ class FanoutTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return json.loads(proc.stdout)
 
+    def test_only_a_non_fork_pr_lets_the_correctness_review_run_code(self) -> None:
+        name = "code-correctness-reviewer"
+        cases = (({"fork": False}, "allowed"), ({"fork": True}, "forbidden"), ({}, "forbidden"))
+        for overrides, expected in cases:
+            with self.subTest(overrides=overrides):
+                out = self.run_fanout({name: report(finding())}, name, **overrides)
+                prompts = {c["label"]: c["prompt"] for c in out["calls"]}
+                for label in (name, f"refute:{name}:1"):
+                    self.assertIn(f"Execution: {expected}", prompts[label])
+
     def test_gate_sends_unchanged_lines_out_of_range(self) -> None:
         out = self.run_fanout(
             {

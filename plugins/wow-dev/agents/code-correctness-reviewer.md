@@ -9,6 +9,7 @@ effort: high
 ## Input
 - `TREE` — absolute path to the checked-out tree.
 - `BASE` — base ref to diff against (e.g. `origin/main`).
+- `Execution: allowed` or `forbidden`. Anything but `allowed`: run no code from `TREE`, skip **Reproduce** and step 6, and cite.
 
 ## Procedure
 1. `cd "$TREE"`
@@ -16,7 +17,7 @@ effort: high
 3. Per changed function, read all of it, then `grep` its callers and what it calls. Follow each changed value to where it is used.
 4. Look for: wrong result or branch; nil/`None`, empty, zero and duplicate input; boundaries; a caller or saved data the new shape breaks; errors swallowed or left half-done; order and shared state; unsafe quoting or paths.
 5. Prove each candidate, or drop it:
-   - **Reproduce**: a throwaway script in a new `mktemp -d`, outside `TREE`, that calls the changed code with made-up input. Run it as `env -i PATH="$PATH" HOME=<that dir> <python3 -B | lua | luajit> <script>`. Never run code that would reach the network, write outside that dir or read private files: cite instead.
+   - **Reproduce** (only when execution is allowed): a throwaway script in a new `mktemp -d`, outside `TREE`, that calls the changed code with made-up input. Run it as `env -i PATH="$PATH" HOME=<that dir> <python3 -B | lua | luajit> <script>`. Never run code that would reach the network, write outside that dir or read private files: cite instead.
    - **Cite**: the `path:line` of each step from a reachable input to the wrong outcome.
 6. Run the same probe on an input that behaves correctly, to show the probe is not what fails.
 7. Sort findings by path then line; print.

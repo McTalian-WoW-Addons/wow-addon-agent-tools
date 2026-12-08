@@ -24,7 +24,7 @@ import _common as C
 
 RUNNER: Callable[[list[str], Path], subprocess.CompletedProcess[str]] = C.run
 
-_PR_FIELDS = "number,title,body,author,isDraft,headRefOid,headRefName,baseRefName,url,labels,files,mergeable,mergeStateStatus,state"
+_PR_FIELDS = "number,title,body,author,isDraft,headRefOid,headRefName,baseRefName,url,labels,files,mergeable,mergeStateStatus,state,isCrossRepository"
 # `gh pr view --json files` stops at this many entries.
 _PR_VIEW_FILE_CAP = 100
 
@@ -99,6 +99,8 @@ def pr(n: int, repo: str | None = None) -> dict:
         "body": data.get("body") or "",
         "author": (data.get("author") or {}).get("login", ""),
         "isDraft": data["isDraft"],
+        # Unknown counts as a fork: its code is not run.
+        "isFork": data.get("isCrossRepository") is not False,
         "headSha": data["headRefOid"],
         "headRef": data["headRefName"],
         "baseRef": data["baseRefName"],
