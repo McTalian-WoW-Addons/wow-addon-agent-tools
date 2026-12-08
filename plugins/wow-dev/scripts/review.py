@@ -8,8 +8,10 @@ and the review verdict.
 report that replaces it, and the ``wow-dev:reviewing`` label. They edit or delete
 only comments authored by the authenticated user. ``act`` sets the verdict's
 labels and commit statuses, and ``ready-check --apply`` marks a draft ready; nothing
-here approves, requests changes or merges. Everything else (``verdict`` and plain
-``ready-check`` included) is read-only, and nothing changes the checkout.
+here approves, requests changes or merges. ``checkout`` and ``build-tree`` put a PR
+head on disk: a fork's goes only to a separate tree that is never executed, and
+``build-tree`` refuses a fork. Everything else (``verdict`` and plain
+``ready-check`` included) is read-only and leaves the checkout alone.
 Exit codes: 0 ok, 1 fail (``head``: the PR head moved; ``finish``: not exactly one
 live report; ``act``: no own report at the sha, or one stating another verdict; ``ready-check --apply``: not
 marked), 2 usage (unreadable or invalid input file).
@@ -254,6 +256,76 @@ def prior(number: int) -> dict:
 def head(number: int, expect: str) -> dict:
     current = _gh.pr(number)["headSha"]
     return {"moved": current != expect, "head": current}
+
+
+# --------------------------------------------------------------------------
+# checkout, build-tree
+# --------------------------------------------------------------------------
+
+# uv runs the interpreter these name, from any directory it is started in.
+_NEVER_ON_DISK = (".venv", ".python-version", ".python-versions", "uv.toml")
+
+
+def _fork_clone(root: Path, tree: Path) -> None:
+    """An empty repository at *tree* that shares *root*'s objects but none of its
+    configuration, marked before any of the fork's content reaches it."""
+    if tree.resolve().is_relative_to(root.resolve()):
+        C.die(f"a fork PR's tree must be outside {root}: {tree}", C.USAGE)
+    if tree.exists():
+        C.die(f"{tree} already exists: use a new --work, or run checkout inside it", C.FAIL)
+    url = _git(root, "remote", "get-url", "origin").strip()
+    common = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+    tree.mkdir(parents=True)
+    _git(tree, "init", "--quiet")
+    git_dir = tree / ".git"
+    (git_dir / C.FORK_MARKER).touch()
+    (git_dir / "objects" / "info").mkdir(parents=True, exist_ok=True)
+    (git_dir / "objects" / "info" / "alternates").write_text(f"{common}/objects\n", encoding="utf-8")
+    # A hooks path can point into the tree; a link can point anywhere.
+    for key, value in (("core.hooksPath", os.devnull), ("core.symlinks", "false"),
+                       ("core.sparseCheckout", "true"), ("core.sparseCheckoutCone", "false")):  # fmt: skip
+        _git(tree, "config", key, value)
+    patterns = ["/*", *(f"!{name}{end}" for name in _NEVER_ON_DISK for end in ("", "/"))]
+    (git_dir / "info").mkdir(exist_ok=True)
+    (git_dir / "info" / "sparse-checkout").write_text("\n".join(patterns) + "\n", encoding="utf-8")
+    _git(tree, "remote", "add", "origin", url)
+
+
+def checkout(root: Path, number: int, work: Path) -> dict:
+    """Put the PR head on disk and say where. A fork's head (or one of unknown
+    origin) never enters *root*: it gets its own tree under *work*."""
+    info = intake(number)
+    if C.is_fork_tree(root):
+        tree = root
+    elif not info["isFork"]:
+        _gh.checkout_pr(number)
+        return {"tree": str(root), "fork": False, "sha": _git(root, "rev-parse", "HEAD").strip()}
+    else:
+        tree = work / "tree"
+        _fork_clone(root, tree)
+    base = info["baseRef"]
+    _git(
+        tree, "fetch", "--quiet", "--no-recurse-submodules", "origin",
+        f"+refs/heads/{base}:refs/remotes/origin/{base}", f"refs/pull/{number}/head",
+    )  # fmt: skip
+    _git(tree, "checkout", "--quiet", "--detach", info["headSha"])
+    return {"tree": str(tree), "fork": True, "sha": info["headSha"]}
+
+
+def build_tree(root: Path, number: int, sha: str, path: Path) -> dict:
+    """A worktree of a same-repository PR head, to build from."""
+    info = intake(number)
+    if info["isFork"]:
+        C.die(
+            f"PR #{number} by {info['author']} is from a fork, or its origin is unknown: "
+            "its code is not built here",
+            C.FAIL,
+        )
+    if info["headSha"] != sha:
+        C.die(f"the PR head is {info['headSha']}, not {sha}", C.FAIL)
+    _git(root, "fetch", "--quiet", "origin", f"refs/pull/{number}/head")
+    _git(root, "worktree", "add", "--detach", str(path), sha)
+    return {"tree": str(path), "sha": sha}
 
 
 # --------------------------------------------------------------------------
@@ -997,6 +1069,13 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--sha", type=_sha, required=True)
         elif name == "finish":
             p.add_argument("--body", type=Path, metavar="FILE", required=True)
+    p_co = sub.add_parser("checkout", parents=[_common_parser()])
+    p_co.add_argument("--pr", type=int, required=True)
+    p_co.add_argument("--work", type=Path, required=True)
+    p_bt = sub.add_parser("build-tree", parents=[_common_parser()])
+    p_bt.add_argument("--pr", type=int, required=True)
+    p_bt.add_argument("--sha", type=_sha, required=True)
+    p_bt.add_argument("--path", type=Path, required=True)
     p_rg = sub.add_parser("ranges", parents=[_common_parser()])
     p_rg.add_argument("--base", required=True)
     p_rg.add_argument("--since", type=_sha)
@@ -1039,6 +1118,10 @@ def main(argv: list[str] | None = None) -> int:
         plan = read_plan(args.plan)
     elif args.command == "act":
         applied = read_verdict(args.verdict, args.pr, args.sha)
+    if args.command == "checkout":
+        place = args.work.resolve()
+    elif args.command == "build-tree":
+        place = args.path.resolve()
     try:
         with contextlib.chdir(root):
             if args.command == "intake":
@@ -1062,6 +1145,10 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "ready-check":
                 result = ready_check(args.pr, args.expect, args.apply)
                 code = C.FAIL if args.apply and not result["marked"] else C.OK
+            elif args.command == "checkout":
+                result = checkout(root, args.pr, place)
+            elif args.command == "build-tree":
+                result = build_tree(root, args.pr, args.sha, place)
             elif args.command == "ranges":
                 result = ranges(root, args.base, args.since)
             elif args.command == "hunks":

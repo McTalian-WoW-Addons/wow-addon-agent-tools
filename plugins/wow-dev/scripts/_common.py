@@ -27,6 +27,8 @@ ALL_TYPES: tuple[str, ...] = PUBLISHING_TYPES + DEV_TYPES + ("revert",)
 
 RECORD_REL: str = ".claude/.last-checks.json"
 PROFILE_REL: str = ".claude/repo.json"
+# In the git dir of a tree that holds a fork PR's code; a branch cannot write there.
+FORK_MARKER: str = "wow-dev-fork-tree"
 
 
 def run(
@@ -108,6 +110,18 @@ def repo_root(start: Path | None = None) -> Path:
     if proc.returncode != 0:
         die(f"not inside a git repository: {start}", USAGE)
     return Path(proc.stdout.strip()).resolve()
+
+
+def is_fork_tree(root: Path) -> bool:
+    """Whether *root* is a tree ``review.py checkout`` made for a fork PR."""
+    git_dir = git("rev-parse", "--absolute-git-dir", cwd=root)
+    return bool(git_dir) and (Path(git_dir) / FORK_MARKER).exists()
+
+
+def refuse_in_fork_tree(root: Path, what: str) -> None:
+    """Exit FAIL before anything from a fork PR's tree is run."""
+    if is_fork_tree(root):
+        die(f"{what} not run: {root} holds a fork PR's code, which is never executed", FAIL)
 
 
 def _band(lo: int, hi: int) -> Callable[[int], bool]:

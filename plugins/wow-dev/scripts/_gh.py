@@ -135,6 +135,10 @@ def _comment(raw: dict) -> dict:
     }
 
 
+def checkout_pr(n: int) -> None:
+    _call(["gh", "pr", "checkout", str(n), "--detach"])
+
+
 def issue_comments(n: int, repo: str | None = None) -> list[dict]:
     pages = _documents(["gh", "api", "--paginate", _path(f"issues/{n}/comments", repo)])
     return [_comment(raw) for page in pages for raw in page]

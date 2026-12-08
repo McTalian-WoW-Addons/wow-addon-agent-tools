@@ -15,7 +15,7 @@ effort: low
 1. `cd "$TREE"`
 2. `uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/repo_profile.py" --json`
 3. If no `addons` entry carries a `localeDir`, stop and emit `No localization findings (no i18n).`
-4. `uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/i18n.py" check`
+4. `uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/i18n.py" check` (`Execution: forbidden`: skip it and report `Unchecked: i18n check, fork PR`)
 5. `git diff "$BASE" -- <AddonDirs>` — flag every new quoted literal reaching a UI, print, or format sink that does not read from the `L` table.
 6. For each `addons` entry with a `localeDir`: `uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/i18n.py" regions --addon <name>`, then `git diff "$BASE" -- <localeDir>/enUS.lua`:
    - every added `L["…"] =` line sits in the top `--#region next` block; one in a versioned region is misplaced.

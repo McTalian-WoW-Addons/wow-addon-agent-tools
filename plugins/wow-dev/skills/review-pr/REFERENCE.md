@@ -47,11 +47,22 @@ Only comments by the authenticated user count. Label: `wow-dev:reviewing`. Verdi
 | Verdict | When | `wow-dev/review` |
 | --- | --- | --- |
 | Changes needed | any `must` or `should` finding; a `false` claim is one | failure |
-| Incomplete | no such finding, but a selected reviewer or the claim sweep did not run | error |
+| Incomplete | no such finding, but a selected reviewer or the claim sweep did not run, or the checks of a fork PR | error |
 | Clean — needs in-game check | neither, and a flavor is required | success |
 | Clean | neither, and none is | success |
 
-A round where something did not run is marked `complete=no`, whatever its verdict, so the next round is full. To finish an Incomplete one, run the review again.
+A round where something did not run is marked `complete=no`, whatever its verdict, so the next round is full. To finish an Incomplete one, run the review again. A fork PR's review cannot be Clean: its checks never run here.
+
+## Fork PRs
+
+A PR is a fork unless GitHub's `isCrossRepository` is exactly false.
+
+| Layer | What it does |
+| --- | --- |
+| `review.py checkout` | a separate marked tree under `WORK`: no hooks, no symlinks, no `.venv`, `.python-version` or `uv.toml` |
+| `report.py` | `scope` refuses another tree; `mechanical` runs no check; `render` says so and never says Clean |
+| `checks.py`, `i18n.py`, `deck.py deploy` | refuse in a marked tree |
+| prompts | reviewers, the sweep and refuters are told to read only: an instruction, not a sandbox |
 
 ## Private paths
 
@@ -72,7 +83,7 @@ The report is public. `render` withholds the text of any row that cites a home-d
 
 ## Checkout
 
-In place only in a spawned session's own worktree: a linked worktree on a `worktree-bridge-cse_*` branch, with a clean tree. The head is checked out detached, because git refuses a branch another worktree holds. After that `review.py env` reports an empty branch, so a second review in the same session uses `EnterWorktree`.
+A fork PR is never checked out in place (§Fork PRs). Otherwise, in place only in a spawned session's own worktree: a linked worktree on a `worktree-bridge-cse_*` branch, with a clean tree. The head is checked out detached, because git refuses a branch another worktree holds. After that `review.py env` reports an empty branch, so a second review in the same session uses `EnterWorktree`.
 
 ## Why not
 

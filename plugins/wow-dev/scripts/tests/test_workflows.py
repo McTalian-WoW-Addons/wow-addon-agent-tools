@@ -196,6 +196,16 @@ class FanoutTests(unittest.TestCase):
                 for label in (name, f"refute:{name}:1"):
                     self.assertIn(f"Execution: {expected}", prompts[label])
 
+    def test_a_fork_pr_forbids_execution_to_every_agent(self) -> None:
+        names = ("code-correctness-reviewer", "localization-reviewer")
+        for overrides in ({"fork": True}, {}, {"fork": False}):
+            with self.subTest(overrides=overrides):
+                out = self.run_fanout({n: report(finding()) for n in names}, *names, **overrides)
+                prompts = {c["label"]: c["prompt"] for c in out["calls"]}
+                self.assertEqual(len(prompts), 5)
+                forbidden = {label for label, p in prompts.items() if "Execution: forbidden" in p}
+                self.assertEqual(forbidden, set() if overrides.get("fork") is False else set(prompts))
+
     def test_correctness_findings_off_the_changed_lines_are_adjudicated(self) -> None:
         """A removed guard leaves no new-side hunk, and a broken caller is unchanged."""
         name = "code-correctness-reviewer"

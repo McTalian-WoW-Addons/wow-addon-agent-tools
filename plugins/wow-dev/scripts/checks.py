@@ -61,6 +61,7 @@ def main() -> int:
     args = parser.parse_args()
 
     root = args.root.resolve() if args.root else C.repo_root(Path.cwd())
+    C.refuse_in_fork_tree(root, "checks")
     profile = C.load_profile(root)
     all_checks = profile["checks"]
 

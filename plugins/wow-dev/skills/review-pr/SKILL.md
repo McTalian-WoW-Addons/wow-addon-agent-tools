@@ -42,18 +42,22 @@ run review.py env --json
 run review.py intake --pr <n> --json
 ```
 
+When `isFork` is true, the PR's code is never executed: skip the table, and run no `make`,
+test, build tool or interpreter on its files at any stage. Otherwise:
+
 | `checkout.mode` from stage 0 | Do |
 | --- | --- |
 | `in-place` | `git status --porcelain` must print nothing, else stop. Do not call `EnterWorktree`. |
 | `enter-worktree` | `EnterWorktree`, and work inside it. |
 
-Then, in either mode:
+Then, for every PR. Never use `gh pr checkout` or `git checkout` yourself:
 
 ```bash
-gh pr checkout <n> --detach
+run review.py checkout --pr <n> --work WORK --json
 ```
 
-`TREE` is `git rev-parse --show-toplevel`.
+`TREE` is its `tree`. A fork's is outside the working directory: begin each later command
+with `cd TREE &&`.
 
 ```bash
 run report.py scope --pr <n> --work WORK
@@ -93,7 +97,7 @@ run review.py head --pr <n> --expect <sha>
 
 Exit 1 means the head moved. Once per round:
 
-1. `gh pr checkout <n> --detach`
+1. `run review.py checkout --pr <n> --work WORK`
 2. `run report.py scope --pr <n> --work WORK --rescope`, and take the new `sha`. It also
    runs the mechanical checks again.
 3. `run review.py start --pr <n> --sha <sha>`

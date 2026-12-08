@@ -492,6 +492,8 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def cmd_deploy(args: argparse.Namespace) -> int:
+    # With --no-build too: the game would run what a fork committed.
+    C.refuse_in_fork_tree(C.repo_root(Path.cwd()), "deploy")
     dev = device_for(args)
     root = dev.s.root
     if not args.no_build:

@@ -1,0 +1,218 @@
+"""A fork PR's code is never executed: made-up PR metadata, a fake gh, a local origin."""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from _helpers import json_out, make_temp_repo, run_script, shim
+from test_report import fanout
+from test_review import git
+import _common as C
+import review
+import verify
+
+
+class ForkCase(unittest.TestCase):
+    """``origin`` holds a PR head whose Makefile, hooks and interpreters all
+    write ``self.ran``."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="wow-dev-test-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.ran = self.tmp / "ran"
+        self.root = make_temp_repo({"Makefile": "test:\n\ttrue\n"}, commits=[{"files": {"base.txt": "1\n"}}])
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        git(self.tmp, "init", "--bare", "-b", "main", "origin.git")
+        git(self.root, "remote", "add", "origin", str(self.tmp / "origin.git"))
+        git(self.root, "push", "-q", "origin", "main")
+        self.sha = self.push_head()
+        # A hooks path inside the tree would run the head's own hooks.
+        git(self.root, "config", "core.hooksPath", ".githooks")
+        self.work = self.tmp / "work"
+        self.tree = self.work / "tree"
+        self.fork: bool | None = True
+        self.bin = self.tmp / "bin"
+        self.gh()
+
+    def push_head(self) -> str:
+        touch = f"echo x >> {shlex.quote(str(self.ran))}"
+        script = f"#!/bin/sh\n{touch}\n"
+        files = {
+            "Makefile": f"test:\n\t{touch}\ni18n_check:\n\t{touch}\n",
+            ".githooks/post-checkout": script,
+            ".githooks/post-index-change": script,
+            ".venv/bin/python3": script,
+            "sub/.venv/bin/python": script,
+            ".python-version": "./.venv/bin/python3\n",
+            "uv.toml": "\n",
+            "one.lua": "one\n",
+            # The branch's own profile can name any shell command as a check.
+            ".claude/repo.json": json.dumps(
+                {"checks": [{"name": "test", "cmd": "make test"}, {"name": "theirs", "cmd": touch}]}
+            ),
+        }
+        git(self.root, "switch", "-q", "-c", "theirs")
+        for name, text in files.items():
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            path.chmod(0o755)
+        (self.root / "link").symlink_to("/etc/hostname")
+        git(self.root, "add", "-f", "-A")
+        git(self.root, "commit", "-q", "-m", "feat: theirs")
+        sha = git(self.root, "rev-parse", "HEAD").strip()
+        git(self.root, "push", "-q", "origin", "HEAD:refs/pull/7/head")
+        git(self.root, "switch", "-q", "main")
+        git(self.root, "branch", "-q", "-D", "theirs")
+        return sha
+
+    def gh(self):
+        data = {
+            "number": 7, "title": "feat: theirs", "body": "tests pass", "author": {"login": "stranger"},
+            "isDraft": False, "headRefOid": self.sha, "headRefName": "theirs", "baseRefName": "main",
+            "url": "https://github.com/o/r/pull/7", "labels": [], "files": [], "mergeable": "MERGEABLE",
+        }  # fmt: skip
+        if self.fork is not None:
+            data["isCrossRepository"] = self.fork
+        labels = {"labels": [], "title": "t", "statusCheckRollup": []}
+        shim(
+            self.bin,
+            "gh",
+            f"""case "$*" in
+*statusCheckRollup*) echo {shlex.quote(json.dumps(labels))} ;;
+"pr view"*) echo {shlex.quote(json.dumps(data))} ;;
+"pr checkout"*) git fetch -q origin refs/pull/7/head && git -c core.hooksPath=/dev/null checkout -q --detach FETCH_HEAD ;;
+"api user"*) echo me ;;
+*) echo '[]' ;;
+esac""",
+        )
+
+    def script(self, name: str, *args: str, cwd: Path | None = None):
+        env = {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}
+        return run_script(name, *args, cwd=cwd or self.root, env=env)
+
+    def ok(self, name: str, *args: str, cwd: Path | None = None) -> dict:
+        proc = self.script(name, *args, cwd=cwd)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json_out(proc)
+
+    def checkout(self) -> dict:
+        return self.ok("review.py", "checkout", "--pr", "7", "--work", str(self.work), "--json")
+
+    def round(self, tree: Path) -> tuple[dict, str]:
+        """scope, mechanical and render with clean reviewers."""
+        at = ["--work", str(self.work), "--root", str(tree)]
+        self.ok("report.py", "scope", "--pr", "7", *at, cwd=tree)
+        self.ok("report.py", "mechanical", "--pr", "7", *at, cwd=tree)
+        plan = verify.build_plan({"verify": None}, "o/r", 7, self.sha, {"scenarios": [], "reason": "x"})
+        C.write_json(self.work / "plan.json", plan)
+        C.write_json(self.work / "fanout-1.json", fanout())
+        result = self.ok("report.py", "render", "--work", str(self.work))
+        return result, (self.work / "report.md").read_text(encoding="utf-8")
+
+
+class ForkTests(ForkCase):
+    def test_the_head_gets_its_own_tree_and_nothing_runs(self):
+        for fork in (True, None):
+            with self.subTest(isCrossRepository=fork):
+                self.fork = fork
+                self.gh()
+                shutil.rmtree(self.work, ignore_errors=True)
+                before = git(self.root, "rev-parse", "HEAD")
+                result = self.checkout()
+                self.assertEqual(result, {"tree": str(self.tree), "fork": True, "sha": self.sha})
+                self.assertEqual(git(self.root, "rev-parse", "HEAD"), before)
+                self.assertTrue(C.is_fork_tree(self.tree))
+                self.assertTrue((self.tree / "one.lua").is_file())
+                for name in (".venv", "sub/.venv", ".python-version", "uv.toml"):
+                    self.assertFalse((self.tree / name).exists(), name)
+                self.assertFalse((self.tree / "link").is_symlink())
+                self.assertEqual(git(self.tree, "status", "--porcelain"), "")
+
+                verdict, body = self.round(self.tree)
+                self.assertEqual(verdict["verdict"], "incomplete")
+                self.assertEqual(verdict["didNotRun"], ["checks (fork PR)"])
+                self.assertIn("did not run: checks (fork PR)", body.split("\n")[1])
+                self.assertIn("No check ran", body)
+                for name in ("test", "i18n", "toc", "untracked", "trunk", "theirs"):
+                    self.assertIn(f"| {name} | NOT RUN — fork PR |", body)
+                self.assertNotIn("| PASS |\n| i18n", body)
+                self.assertNotIn("**Clean", body)
+                self.assertIn("No findings.", body)
+                self.assertFalse(self.ran.exists(), "the fork PR's code ran")
+
+    def test_the_scripts_that_run_targets_refuse_the_tree(self):
+        self.checkout()
+        for argv in (
+            ("checks.py",),
+            ("checks.py", "--only", "theirs"),
+            ("i18n.py", "check"),
+            ("deck.py", "deploy", "--no-build"),
+        ):
+            with self.subTest(argv=argv):
+                proc = self.script(*argv, cwd=self.tree)
+                self.assertEqual(proc.returncode, 1, proc.stderr)
+                self.assertIn("never executed", proc.stderr)
+        self.assertFalse(self.ran.exists(), "the fork PR's code ran")
+
+    def test_checkout_again_in_the_tree_follows_the_head(self):
+        self.checkout()
+        again = self.ok("review.py", "checkout", "--pr", "7", "--work", str(self.work), "--json", cwd=self.tree)
+        self.assertEqual(again["tree"], str(self.tree))
+
+    def test_scope_refuses_a_fork_head_in_an_ordinary_checkout(self):
+        git(self.root, "fetch", "-q", "origin", "refs/pull/7/head")
+        git(self.root, "-c", "core.hooksPath=/dev/null", "checkout", "-q", "--detach", self.sha)
+        proc = self.script("report.py", "scope", "--pr", "7", "--work", str(self.work))
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("review.py checkout", proc.stderr)
+
+    def test_the_tree_may_not_be_inside_the_checkout(self):
+        proc = self.script("review.py", "checkout", "--pr", "7", "--work", str(self.root / "w"))
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertFalse((self.root / "w").exists())
+
+    def test_a_fork_is_not_built(self):
+        for fork in (True, None):
+            with self.subTest(isCrossRepository=fork):
+                self.fork = fork
+                self.gh()
+                proc = self.script(
+                    "review.py", "build-tree", "--pr", "7", "--sha", self.sha, "--path", str(self.tree)
+                )
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn("not built here", proc.stderr)
+                self.assertFalse(self.tree.exists())
+
+
+class SameRepositoryTests(ForkCase):
+    """The control: the same head from this repository is checked out and its checks run."""
+
+    def setUp(self):
+        super().setUp()
+        self.fork = False
+        self.gh()
+        git(self.root, "config", "--unset", "core.hooksPath")
+
+    def test_checks_run_in_place(self):
+        result = self.checkout()
+        self.assertEqual((result["tree"], result["fork"]), (str(self.root.resolve()), False))
+        verdict, body = self.round(self.root)
+        self.assertTrue(self.ran.exists())
+        self.assertIn("| test | PASS |", body)
+        self.assertIn("| theirs | PASS |", body)
+        self.assertEqual(verdict["didNotRun"], [])
+
+    def test_build_tree(self):
+        self.ok("review.py", "build-tree", "--pr", "7", "--sha", self.sha, "--path", str(self.tree), "--json")
+        self.assertTrue((self.tree / "one.lua").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

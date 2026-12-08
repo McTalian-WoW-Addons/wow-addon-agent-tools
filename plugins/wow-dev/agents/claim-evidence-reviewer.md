@@ -10,6 +10,7 @@ effort: medium
 - `TREE` — absolute path to the checked-out tree.
 - `BASE` — base ref for diff-scoped claims.
 - claim source text — PR body, commit messages, or the approved plan.
+- `Execution: forbidden`, when given: run no code from `TREE`, `checks.py` and `i18n.py` included, in steps 3 and 4. A claim only running could settle gets verdict `unproven`, probe `none` and result `not run: fork PR, see CI`.
 
 ## Procedure
 1. `cd "$TREE"`

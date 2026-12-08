@@ -18,12 +18,14 @@ With `--pr <n>`, follow only `## With --pr` and `## Never`. Otherwise start at `
 Reuse `SHA`, `MAIN`, `TREE`, `START` and file paths as literal values. Write files under one `mktemp -d` directory, never inside `TREE`.
 
 1. **Plan**: `verify.py extract --pr <n> > <PLAN>`. It fails: stop, show why, and say to run `/wow-dev:review-pr <n>` first. A plan with no scenarios: report its `reason` and stop. `SHA` is the plan's `sha`.
-2. **Head**: `gh pr view <n> --json headRefOid,isCrossRepository,author`. `headRefOid` differs from `SHA`: stop and ask for a new review round. `isCrossRepository`: the build runs the PR's own Makefile here; name the author and ask before going on.
+2. **Head**: `gh pr view <n> --json headRefOid`. It differs from `SHA`: stop and ask for a new review round.
 3. **Tree**: `MAIN` is the path on the first line of `git worktree list --porcelain`; `TREE` is `<MAIN>/.claude/worktrees/verify-pr-<n>`. No `<MAIN>/.git` (bare, submodule, separate git dir): stop. `TREE` exists: remove it as in step 7, and stop if git refuses.
 
    ```bash
-   git fetch origin pull/<n>/head && git worktree add --detach <TREE> <SHA>
+   uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/review.py" build-tree --pr <n> --sha <SHA> --path <TREE>
    ```
+
+   It refuses a fork PR: report why and stop. Never fetch, build or deploy that head another way.
 
    Before any `deck.py` call: if `<TREE>/.env` exists, even as a broken symlink, stop.
 

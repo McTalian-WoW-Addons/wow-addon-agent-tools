@@ -133,6 +133,7 @@ def cmd_add(args, root: Path) -> int:
 
     make_targets = profile.get("makeTargets") or []
     if "i18n_fmt" in make_targets:
+        C.refuse_in_fork_tree(root, "make i18n_fmt")
         C.run(["make", "i18n_fmt"], cwd=root)
 
     result = {
@@ -153,6 +154,7 @@ def cmd_add(args, root: Path) -> int:
 
 
 def cmd_check(args, root: Path) -> int:
+    C.refuse_in_fork_tree(root, "the i18n check")
     profile = C.load_profile(root)
     make_targets = profile.get("makeTargets") or []
     cmd = ["make", "all_checks"] if "all_checks" in make_targets else ["make", "i18n_check"]
