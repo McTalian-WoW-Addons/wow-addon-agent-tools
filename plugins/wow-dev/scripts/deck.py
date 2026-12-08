@@ -7,7 +7,7 @@ config between flavors.
 
 The device is any SSH host that keeps the game under ``<home>/<DECK_WOW_DIR>/<flavor
 folder>/`` (a Steam Deck in the usual case). Settings come from ``<repo>/.env`` and the
-environment:
+environment, which wins. A linked worktree without a ``.env`` reads the main checkout's.
 
   DECK_HOST           ssh target, e.g. deck@mydeck.local (required)
   DECK_WOW_DIR        game root relative to the remote home (default: World of Warcraft)
@@ -62,11 +62,33 @@ CASE_RANK = ("fail", "not-run", "missing", "skipped", "pass")
 # --------------------------------------------------------------------------
 
 
-def load_env_file(root: Path) -> dict[str, str]:
-    """Read simple KEY=VALUE lines from ``<root>/.env``; comments and blanks are skipped."""
-    out: dict[str, str] = {}
+def main_checkout(root: Path) -> Path | None:
+    """The main checkout when *root* is a linked worktree, else None."""
+    dirs = C.run(["git", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], cwd=root)
+    lines = dirs.stdout.splitlines()
+    if dirs.returncode != 0 or len(lines) != 2 or lines[0] == lines[1]:
+        return None
+    listed = C.run(["git", "worktree", "list", "--porcelain"], cwd=root)
+    first = listed.stdout.partition("\n")[0]
+    return Path(first.removeprefix("worktree ")) if first.startswith("worktree ") else None
+
+
+def find_env_file(root: Path) -> Path | None:
+    """``<root>/.env``, else in a linked worktree the main checkout's; None when neither is there."""
     path = root / ".env"
-    if not path.is_file():
+    if path.is_file():
+        return path
+    main = main_checkout(root)
+    if main is not None and (main / ".env").is_file():
+        return main / ".env"
+    return None
+
+
+def load_env_file(root: Path) -> dict[str, str]:
+    """Read simple KEY=VALUE lines from the ``.env`` of *root*; comments and blanks are skipped."""
+    out: dict[str, str] = {}
+    path = find_env_file(root)
+    if path is None:
         return out
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
@@ -79,6 +101,7 @@ def load_env_file(root: Path) -> dict[str, str]:
 
 class Settings:
     def __init__(self, root: Path, environ: dict[str, str] | None = None) -> None:
+        self.env_file = find_env_file(root)
         env = load_env_file(root)
         env.update(os.environ if environ is None else environ)
         self.root = root
@@ -255,7 +278,7 @@ def make_transport(settings: Settings) -> Transport:
         return LocalTransport(Path(settings.local_root), settings.fake_processes, settings.fake_utc_offset)
     if not settings.host:
         C.die(
-            f"DECK_HOST is not set (looked in the environment and {settings.root / '.env'}; "
+            f"DECK_HOST is not set (looked in the environment and {settings.env_file or settings.root / '.env'}; "
             "put it there, e.g. DECK_HOST=deck@mydeck.local)",
             C.USAGE,
         )
@@ -438,7 +461,8 @@ def cmd_status(args: argparse.Namespace) -> int:
             for module in r["addons"][1:]:
                 print(f"{'':25} {module['name']}: {_version_label(module['version'])}")
 
-    C.emit({"addon": dev.addon, "addons": dev.addons, "flavors": rows}, args.json, _text)
+    env_file = str(dev.s.env_file) if dev.s.env_file else None
+    C.emit({"addon": dev.addon, "addons": dev.addons, "envFile": env_file, "flavors": rows}, args.json, _text)
     return C.OK
 
 

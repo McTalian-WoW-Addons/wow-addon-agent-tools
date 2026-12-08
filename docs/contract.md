@@ -92,9 +92,11 @@ A repo meets the contract when:
 - results hold no personal data;
 - `docs/agent/verification.md` exists: what the command runs, its tags, known limits, and that results are recorded on the PR.
 
+Results of a PR's plan are recorded on the PR by `/wow-dev:flavor-verify --pr <n>`.
+
 ## Device contract (`deck.py`)
 
-Settings come from `<repo>/.env` and the environment: `DECK_HOST` (ssh target, required), `DECK_WOW_DIR` (game root relative to the remote home, default `World of Warcraft`), `DECK_ACCOUNT` (WTF account folder; detected when exactly one exists), `DECK_BUILD_TARGET` (make target that builds the addon, default `dev`), `DECK_LOG_PATH` (see Saved addon log; no default). `DECK_LOCAL_ROOT` replaces ssh with a local directory and is for tests.
+Settings come from `<repo>/.env` and the environment, which wins; a linked worktree without a `.env` reads the main checkout's, and `status --json` names the file read as `envFile`. The keys: `DECK_HOST` (ssh target, required), `DECK_WOW_DIR` (game root relative to the remote home, default `World of Warcraft`), `DECK_ACCOUNT` (WTF account folder; detected when exactly one exists), `DECK_BUILD_TARGET` (make target that builds the addon, default `dev`), `DECK_LOG_PATH` (see Saved addon log; no default). `DECK_LOCAL_ROOT` replaces ssh with a local directory and is for tests.
 
 Saved test results live at `<DB>.global.testResults[<suite>]`, where `<DB>` is the first `## SavedVariables:` name in the core addon TOC. `deploy` builds once, requires `.release/<Name>/` for every `addons` entry before syncing any, and syncs each; `status` reports every addon's installed version:
 

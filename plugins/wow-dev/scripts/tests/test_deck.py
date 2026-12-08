@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -127,6 +128,72 @@ class TestStatus(DeckTestCase):
         self.install("_retail_", addon=False)
         rows = {r["flavor"]: r for r in _helpers.json_out(self.run_deck("status", "--json"))["flavors"]}
         self.assertIsNone(rows["retail"]["addonVersion"])
+
+
+class TestEnvFile(DeckTestCase):
+    def linked_worktree(self) -> Path:
+        parent = Path(tempfile.mkdtemp(prefix="deck-linked-"))
+        self.addCleanup(shutil.rmtree, parent, ignore_errors=True)
+        tree = parent / "tree"
+        # setUp leaves the addon untracked, and a worktree holds only what is committed.
+        for args in (["add", "-A"], ["commit", "-m", "chore: addon"], ["worktree", "add", "--detach", str(tree)]):
+            subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
+        return tree
+
+    def write_env(self, root: Path, wow_dir: str) -> str:
+        (root / ".env").write_text(f"DECK_WOW_DIR={wow_dir}\n", encoding="utf-8")
+        return str(root.resolve() / ".env")
+
+    def status(self, cwd: Path, **extra_env: str) -> dict:
+        env = {"DECK_LOCAL_ROOT": str(self.device), **extra_env}
+        cp = _helpers.run_script("deck.py", "status", "--flavors", "retail", "--json", cwd=cwd, env=env)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        return _helpers.json_out(cp)
+
+    def installed(self, out: dict) -> bool:
+        return out["flavors"][0]["installed"]
+
+    def test_read_from_the_root(self):
+        self.install("_retail_")
+        path = self.write_env(self.repo, "Elsewhere")
+        out = self.status(self.repo)
+        self.assertEqual(out["envFile"], path)
+        self.assertFalse(self.installed(out))
+
+    def test_null_without_a_file(self):
+        self.assertIsNone(self.status(self.repo)["envFile"])
+        self.assertIsNone(self.status(self.linked_worktree())["envFile"])
+
+    def test_linked_worktree_without_one_reads_the_main_checkout(self):
+        self.install("_retail_")
+        tree = self.linked_worktree()
+        path = self.write_env(self.repo, "Elsewhere")
+        out = self.status(tree)
+        self.assertEqual(out["envFile"], path)
+        self.assertFalse(self.installed(out))
+
+    def test_linked_worktree_keeps_its_own(self):
+        tree = self.linked_worktree()
+        self.write_env(self.repo, "Elsewhere")
+        path = self.write_env(tree, WOW)
+        self.assertEqual(self.status(tree)["envFile"], path)
+
+    def test_environment_overrides_the_file(self):
+        self.install("_retail_")
+        tree = self.linked_worktree()
+        self.write_env(self.repo, "Elsewhere")
+        self.assertTrue(self.installed(self.status(tree, DECK_WOW_DIR=WOW)))
+
+    def test_linked_worktree_deploys_its_own_build(self):
+        self.install("_retail_")
+        tree = self.linked_worktree()
+        (self.repo / ".env").write_text("DECK_BUILD_TARGET=help\n", encoding="utf-8")
+        (tree / ".release" / "Addon").mkdir(parents=True)
+        (tree / ".release" / "Addon" / "Addon.toc").write_text("## Version: from-tree\n", encoding="utf-8")
+        env = {"DECK_LOCAL_ROOT": str(self.device)}
+        cp = _helpers.run_script("deck.py", "deploy", cwd=tree, env=env)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertEqual(self.status(tree)["flavors"][0]["addonVersion"], "from-tree")
 
 
 class TestResults(DeckTestCase):
