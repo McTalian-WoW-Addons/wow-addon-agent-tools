@@ -102,6 +102,29 @@ done < "/sys/fs/cgroup${group#0::}/pids.events"
 """
 
 
+# Run by `timeout`, which leads the group. `timeout -s KILL` cannot be trusted to
+# kill it: the one in uutils reaches only its direct child.
+_KILL_GROUP = """
+import os, signal, subprocess, sys
+
+def stop(*_):
+    try:
+        os.killpg(os.getppid(), signal.SIGKILL)
+    except OSError:
+        child.kill()
+
+child = subprocess.Popen(sys.argv[1:])
+signal.signal(signal.SIGTERM, stop)
+code = child.wait()
+sys.exit(code if code >= 0 else 128 - code)
+"""
+
+
+def _bounded(seconds: int, argv: list[str]) -> list[str]:
+    """*argv* under coreutils `timeout`, which ends its process group."""
+    return ["timeout", str(seconds), sys.executable, "-I", "-c", _KILL_GROUP, *argv]
+
+
 def run_capped(cmd: str, cwd: Path, timeout: int = 600) -> tuple[subprocess.CompletedProcess[str], str]:
     """``run`` for a review round: *cmd* executes the PR's code.
 
@@ -119,9 +142,8 @@ def run_capped(cmd: str, cwd: Path, timeout: int = 600) -> tuple[subprocess.Comp
         # Windows has an unrelated `timeout`.
         if os.name != "posix" or not shutil.which("timeout"):
             return run(cmd, cwd=cwd, timeout=timeout, env=env), TIME_ONLY
-        # `timeout` kills its process group at the limit. The outer shell is
-        # what `run` may kill, so `timeout` outlives this script.
-        argv = ["sh", "-c", 'timeout -s KILL "$0" sh -c "$1"; exit $?', str(timeout), cmd]
+        # The outer shell is what `run` may kill, so `timeout` outlives this script.
+        argv = ["sh", "-c", '"$@"; exit $?', "sh", *_bounded(timeout, ["sh", "-c", cmd])]
         started = time.monotonic()
         done = run(argv, cwd=cwd, timeout=timeout + 5, env=env)
         if time.monotonic() - started >= timeout:
@@ -138,7 +160,7 @@ def run_capped(cmd: str, cwd: Path, timeout: int = 600) -> tuple[subprocess.Comp
     argv = ["sh", "-c", script, str(cwd), cmd]
     # With no scope, only this ends the command if we are killed outright.
     if not systemd and shutil.which("timeout"):
-        argv = ["timeout", "-s", "KILL", str(timeout + 5), *argv]
+        argv = _bounded(timeout + 5, argv)
 
     stops = [s for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT) if signal.getsignal(s) != signal.SIG_IGN]
 

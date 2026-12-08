@@ -15,4 +15,6 @@
 - With coreutils `timeout`: while the command's shell is still running, it kills the process group at the limit, also after the script is killed or interrupted, so an interrupted command runs on until then. A child in its own process group or session survives, as does one left behind by a shell that exited first.
 - Without it (Windows included): only the shell is killed at the limit, what it started can run on, and an interrupted or hard-killed script leaves no limit on it.
 
+**The group is killed by what `timeout` runs, not by `timeout -s KILL`.** In uutils, the default on recent Ubuntu, that option kills only the direct child. `timeout` sends its default signal and a small wrapper kills the group.
+
 **Ad-hoc code is still an instruction.** The fan-out refuses non-fork arguments without the `probe.py` path, but agents keep `Bash`, so this is not a sandbox, as in 114.
