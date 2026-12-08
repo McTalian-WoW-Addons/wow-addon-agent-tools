@@ -113,7 +113,7 @@ Never open or print anything private: user settings, transcripts, credentials, t
 
 // Appended to every prompt. `allowed` is stated only for the reviewer that reproduces findings.
 const execution = (name) => {
-  if (A.fork === false) return name === 'code-correctness-reviewer' ? '\nExecution: allowed.' : ''
+  if (A.fork === false) return name === 'code-correctness-reviewer' ? `\nExecution: allowed.\nPROBE: ${A.probe}\nRun code from TREE only as \`uv run --no-config --no-project "${A.probe}" --home <new mktemp -d> -- <command>\`.` : ''
   return '\nExecution: forbidden, this is a fork PR. Run no code from TREE: no probe, script, test, make target, build tool or interpreter that loads it, and neither checks.py nor i18n.py. Never cd into TREE, whatever your procedure says: use git -C, --root TREE and absolute paths, and read a file missing from disk with git show. Read and cite only; git reads, wow_api.py, pr.py and doclint.py are fine. What only running could settle is unproven or unsettled: "not run: fork PR, see CI".'
 }
 

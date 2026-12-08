@@ -1,6 +1,6 @@
 """Workflow script checks: structure by regex, behaviour with a stubbed runtime.
 
-The behaviour tests run only where ``node`` is installed.
+The behaviour tests run only where ``node`` is installed and starts.
 
 Run: uv run --no-project python -m unittest \
     plugins/wow-dev/scripts/tests/test_workflows.py -v
@@ -9,8 +9,10 @@ Run: uv run --no-project python -m unittest \
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import unittest
@@ -22,6 +24,7 @@ FIXTURES = TESTS_DIR / "fixtures" / "workflows"
 sys.path.insert(0, str(TESTS_DIR))
 
 import test_roster as roster  # noqa: E402  (also puts the scripts dir on sys.path)
+import probe  # noqa: E402
 
 PLUGIN_DIR = roster.PLUGIN_DIR
 FANOUT = PLUGIN_DIR / "skills" / "review-pr" / "fanout.workflow.js"
@@ -159,11 +162,37 @@ def report(*findings: dict, **extra: str) -> dict:
     return {"findings": list(findings), "checked": ["diff"], **extra}
 
 
-@unittest.skipUnless(shutil.which("node"), "node is not installed")
+def find_node() -> tuple[str, str]:
+    """The real node binary and "", or "" and why there is none.
+
+    ``node`` may be a version-manager shim that re-runs itself without end, so
+    only this capped call goes through it.
+    """
+    found = shutil.which("node")
+    if not found:
+        return "", "node is not installed"
+    try:
+        done = probe.run([found, "-e", "process.stdout.write(process.execPath)"], timeout=20, capture=True)
+    except (probe.LimitError, OSError) as err:
+        return "", f"node was not tried: {err}"
+    if done.returncode != 0 or not Path(done.stdout).is_file():
+        return "", f"node does not run here: exit {done.returncode}"
+    return done.stdout, ""
+
+
 class FanoutTests(unittest.TestCase):
+    node = ""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.node, why = find_node()
+        if why:
+            raise unittest.SkipTest(why)
+
     def run_fanout(self, replies: dict, *reviewers: str, **overrides: object) -> dict:
         args = {
             "tree": "/t",
+            "probe": "/p/probe.py",
             "base": "main",
             "reviewedSha": "a" * 40,
             "mergeBaseRange": "base1..HEAD",
@@ -176,15 +205,22 @@ class FanoutTests(unittest.TestCase):
         }
         args.update(overrides)
         replies = {SWEEP: {"claims": []}, **replies}
-        proc = subprocess.run(
-            ["node", "-e", HARNESS],
-            input=json.dumps({"script": str(FANOUT), "args": args, "replies": replies}),
-            capture_output=True,
+        proc = subprocess.Popen(
+            [self.node, "-e", HARNESS],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=60,
+            start_new_session=True,
         )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        return json.loads(proc.stdout)
+        try:
+            out, err = proc.communicate(json.dumps({"script": str(FANOUT), "args": args, "replies": replies}), 60)
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+        self.assertEqual(proc.returncode, 0, err)
+        return json.loads(out)
 
     def test_only_a_non_fork_pr_lets_the_correctness_review_run_code(self) -> None:
         name = "code-correctness-reviewer"
@@ -195,6 +231,7 @@ class FanoutTests(unittest.TestCase):
                 prompts = {c["label"]: c["prompt"] for c in out["calls"]}
                 for label in (name, f"refute:{name}:1"):
                     self.assertIn(f"Execution: {expected}", prompts[label])
+                    self.assertEqual('"/p/probe.py" --home' in prompts[label], expected == "allowed")
 
     def test_a_fork_pr_forbids_execution_to_every_agent(self) -> None:
         names = ("code-correctness-reviewer", "localization-reviewer")

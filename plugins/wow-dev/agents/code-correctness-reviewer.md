@@ -17,7 +17,7 @@ effort: high
 3. Per changed function, read all of it, then `grep` its callers and what it calls. Follow each changed value to where it is used.
 4. Look for: wrong result or branch; nil/`None`, empty, zero and duplicate input; boundaries; a caller or saved data the new shape breaks; errors swallowed or left half-done; order and shared state; unsafe quoting or paths.
 5. Prove each candidate, or drop it:
-   - **Reproduce** (only when execution is allowed): a throwaway script in a new `mktemp -d`, outside `TREE`, that calls the changed code with made-up input. Run it as `env -i PATH="$PATH" HOME=<that dir> <python3 -B | lua | luajit> <script>`. Never run code that would reach the network, write outside that dir or read private files: cite instead.
+   - **Reproduce** (only when execution is allowed): a throwaway script in a new `mktemp -d`, outside `TREE`, that calls the changed code with made-up input. Run it only as `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/probe.py" --home <that dir> -- <python3 -B | lua | luajit> <script>`. Exit 125 (nothing ran): cite instead. Never run code that would reach the network, write outside that dir or read private files: cite instead.
    - **Cite**: the `path:line` of each step from a reachable input to the wrong outcome.
 6. Run the same probe on an input that behaves correctly, to show the probe is not what fails.
 7. Report what the range introduces, at the line where it shows, changed or not.
@@ -35,5 +35,6 @@ When dispatched with a schema, return the same findings as objects; ⛔=must ⚠
 ## Never
 - Open or print anything private. Read only `TREE`, the plugin's files and this repo through `gh`; never user settings, transcripts, credentials, the environment or other home-directory files.
 - Edit any file in `TREE`.
+- Run code from `TREE`, tests and make targets included, outside `probe.py`, or build your own isolated environment (`env -i`, a changed `HOME`).
 - Report a finding with neither a reproduction nor a citation.
 - Review style, conventions, design or test coverage.
