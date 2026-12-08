@@ -533,6 +533,14 @@ class SelectTests(unittest.TestCase):
         self.assertEqual(self.selected(result), {self.COMMIT, self.LOGIC})
         self.assertEqual(self.why(result, self.LOCALE), "condition has.i18n failed")
 
+    def test_go_change(self):
+        root = make_temp_repo({"go.mod": "module example.com/m\n"})
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        for path in ("main.go", "internal/build/build_test.go"):
+            result = self.select(root, [path])
+            self.assertEqual(self.selected(result), {self.COMMIT, self.LOGIC}, path)
+            self.assertEqual(self.why(result, self.LOGIC), "**/*.go")
+
     def test_always_runs_on_an_empty_list(self):
         self.assertEqual(self.selected(self.select(self.repo(), [])), {self.COMMIT})
 

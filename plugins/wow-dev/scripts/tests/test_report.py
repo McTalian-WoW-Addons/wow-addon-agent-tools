@@ -230,7 +230,7 @@ class RenderTests(RoundTestCase):
         other = ["Makefile", "tool", "ui.xml", ".github/workflows/ci.yml", "a.java", "b.PY"]
         other += [f"data/{n:02}.json" for n in range(40)]
         docs = ["README.md", "docs/x.rst", "LICENSE"]
-        lines = report._no_logic_review(["m.py", *other, *docs], [])
+        lines = report._no_logic_review(["m.py", "cmd/root.go", *other, *docs], [])
         self.assertEqual(lines, [f"correctness — no reviewer for the logic of: {', '.join(other)}"])
 
     def test_a_reviewer_that_did_not_run_never_reads_as_clean(self):
