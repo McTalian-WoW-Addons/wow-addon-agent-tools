@@ -176,6 +176,34 @@ class RenderTests(RoundTestCase):
         self.assertIn("### Unchecked\n\n- flavor-compat-reviewer — Unchecked: forever", body)
         self.assertEqual(review.report_unchecked(body), result["unchecked"])
 
+    def test_code_in_a_language_with_no_reviewer_is_named_and_not_carried_twice(self):
+        self.head = commit(self.root, "tool.js", "x\n")
+        result, body = self.first_round(fanout())
+        line = "correctness — no reviewer for the logic of: tool.js"
+        self.assertEqual(result["unchecked"], [line])
+        self.assertIn("1 unchecked", body.split("\n")[1])
+        self.post(body)
+        self.head = commit(self.root, "notes.md", "x\n")
+        self.new_round()
+        self.mechanical()
+        self.plan()
+        self.write("fanout-1.json", fanout())
+        self.assertEqual(self.render()[0]["unchecked"], [line])
+
+    def test_a_skipped_correctness_reviewer_names_the_files_it_left(self):
+        gone = [{"name": "code-correctness-reviewer", "why": "agent returned nothing"}]
+        result, body = self.first_round(fanout(reviewersSkipped=gone))
+        self.assertEqual(result["verdict"], "incomplete")
+        self.assertEqual(
+            result["unchecked"], ["correctness — code-correctness-reviewer did not review: one.lua"]
+        )
+        self.post(body)
+        self.new_round()
+        self.mechanical()
+        self.plan()
+        self.write("fanout-1.json", fanout())
+        self.assertEqual(self.render()[0]["unchecked"], [])
+
     def test_a_reviewer_that_did_not_run_never_reads_as_clean(self):
         gone = [{"name": "claim-evidence-reviewer", "why": "agent returned nothing"}]
         result, body = self.first_round(fanout(reviewersSkipped=gone))

@@ -27,11 +27,12 @@ if (A.incrementalRange && !A.mergeBaseHunks && A.reviewers.some((r) => r.surface
 
 const TREE = A.tree
 const BASE = String(A.base).replace(/^origin\//, '')
-const STAND = A.standOnUnsettled || ['flavor-compat-reviewer', 'localization-reviewer']
+const STAND = A.standOnUnsettled || ['code-correctness-reviewer', 'flavor-compat-reviewer', 'localization-reviewer']
 
 // Literals, so the registration tests can resolve every agentType.
 const REVIEWERS = {
   'lua-convention-reviewer': { agentType: 'wow-dev:lua-convention-reviewer' },
+  'code-correctness-reviewer': { agentType: 'wow-dev:code-correctness-reviewer' },
   'flavor-compat-reviewer': { agentType: 'wow-dev:flavor-compat-reviewer' },
   'localization-reviewer': { agentType: 'wow-dev:localization-reviewer' },
   // Findings name a commit, not a changed line.

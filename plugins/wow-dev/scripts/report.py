@@ -49,6 +49,13 @@ ROW_FIELDS = {
     "unchecked": ("reviewer", "note"),
 }
 CLAIMS_REVIEWER = "claim-evidence-reviewer"
+CORRECTNESS_REVIEWER = "code-correctness-reviewer"
+# Starts the Unchecked lines that are worked out again each round.
+CORRECTNESS = "correctness"
+CODE_SUFFIXES = (
+    ".bash", ".cjs", ".go", ".js", ".jsx", ".lua", ".mjs", ".ps1", ".py", ".rb", ".rs", ".sh", ".ts", ".tsx",
+)  # fmt: skip
+_NAMED_FILES = 30
 FALSE_CLAIM = "false claim: "
 ORCHESTRATOR_KEYS = ("resolved", "findings", "notes")
 _RANK = ("info", "should", "must")
@@ -308,6 +315,7 @@ def scope(root: Path, number: int, work: Path, rescope: bool) -> dict:
             "skipped": None,
         }
     profile = C.load_profile(root)
+    out["files"] = ranges["files"]
     out.update(sha=sha, ownPr=info["ownPr"], isDraft=info["isDraft"], workflowArgs=None)
     if not unchanged:
         rows = review.parse_reviewers(review.ROSTER_PATH.read_text(encoding="utf-8"))
@@ -699,6 +707,24 @@ def _toolchain(env: dict, flavors: list[dict]) -> list[str]:
     return out
 
 
+def _no_logic_review(files: list[str], skipped: list[dict]) -> list[str]:
+    """Unchecked lines naming the PR's code files that nothing reviewed for logic."""
+    rows = review.parse_reviewers(review.ROSTER_PATH.read_text(encoding="utf-8"))
+    globs = next(r["globs"] for r in rows if r["name"] == CORRECTNESS_REVIEWER)
+    code = [f for f in files if f.lower().endswith(CODE_SUFFIXES)]
+    covered = [f for f in code if any(review.glob_match(g, f) for g in globs)]
+    gaps = [("no reviewer for the logic of", [f for f in code if f not in covered])]
+    if any(r["name"] == CORRECTNESS_REVIEWER for r in skipped):
+        gaps.append((f"{CORRECTNESS_REVIEWER} did not review", covered))
+    out = []
+    for what, paths in gaps:
+        if paths:
+            more = f" and {len(paths) - _NAMED_FILES} more" if len(paths) > _NAMED_FILES else ""
+            names = ", ".join(verify._cell(p) for p in paths[:_NAMED_FILES])
+            out.append(f"{CORRECTNESS} — {what}: {names}{more}")
+    return out
+
+
 def render(work: Path) -> dict:
     scope_, mech = _load(work / "scope.json"), _load(work / "mechanical.json")
     plan = _load(work / "plan.json")
@@ -728,10 +754,14 @@ def render(work: Path) -> dict:
     # An earlier gap stands until its reviewer has read the whole PR again.
     covered = set(scope_["covered"]) - set(did_not_run)
     carried = [
-        u for u in (scope_["prior"] or {}).get("unchecked", []) if u.split(" — ", 1)[0] not in covered
+        u
+        for u in (scope_["prior"] or {}).get("unchecked", [])
+        if u.split(" — ", 1)[0] not in covered | {CORRECTNESS}
     ]
     unchecked = _sorted_union(
-        carried, [f"{cell(u['reviewer'])} — {cell(u['note'])}" for u in fanout["unchecked"]]
+        carried,
+        [f"{cell(u['reviewer'])} — {cell(u['note'])}" for u in fanout["unchecked"]]
+        + _no_logic_review(scope_["files"], skipped),
     )
     # An earlier report may predate the redaction.
     unchecked = [_redact_line(line, tree) for line in unchecked]
