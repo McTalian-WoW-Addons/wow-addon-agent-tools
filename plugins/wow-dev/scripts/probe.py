@@ -39,15 +39,24 @@ SHIM_ROOTS = {
     "MISE_DATA_DIR": ".local/share/mise",
 }
 _BUS_VARS = ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
+_STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 
 
 class LimitError(RuntimeError):
     """No hard limit can be enforced here."""
 
 
+def _path_outside_venv(path: str) -> str:
+    """*path* without the venv this script runs in, which `uv run` puts first."""
+    if sys.prefix == sys.base_prefix:
+        return path
+    own = os.path.join(sys.prefix, "bin")
+    return os.pathsep.join(entry for entry in path.split(os.pathsep) if entry != own) or os.defpath
+
+
 def isolated_env(home: str, base: dict[str, str] | None = None) -> dict[str, str]:
     base = dict(os.environ) if base is None else base
-    env = {"PATH": base.get("PATH", os.defpath), "HOME": home}
+    env = {"PATH": _path_outside_venv(base.get("PATH", os.defpath)), "HOME": home}
     for name, default in SHIM_ROOTS.items():
         if base.get(name):
             env[name] = base[name]
@@ -89,7 +98,9 @@ def _user_tasks() -> int:
     total = 0
     for status in Path("/proc").glob("[0-9]*/status"):
         try:
-            fields = dict(line.split(":", 1) for line in status.read_text().splitlines() if ":" in line)
+            # A process name cut mid-character is not valid UTF-8.
+            text = status.read_text(errors="replace")
+            fields = dict(line.split(":", 1) for line in text.splitlines() if ":" in line)
         except OSError:
             continue
         if int(fields["Uid"].split()[0]) == uid:
@@ -184,9 +195,13 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"--timeout must be 1 to {MAX_TIMEOUT}")
 
     def stop(signum: int, _frame: object) -> None:
+        # `uv run` forwards a group signal, so a second one follows and would
+        # interrupt the cleanup.
+        for other in _STOP_SIGNALS:
+            signal.signal(other, signal.SIG_IGN)
         raise SystemExit(128 + signum)
 
-    for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+    for signum in _STOP_SIGNALS:
         signal.signal(signum, stop)
     try:
         done = run(args.command, env=isolated_env(str(Path(args.home).resolve())), timeout=args.timeout)
