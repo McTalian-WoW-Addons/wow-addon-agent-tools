@@ -254,6 +254,7 @@ def _workflow_args(root: Path, info: dict, fork: bool, ranges: dict, selected: l
         "base": info["baseRef"],
         "pr": info["number"],
         "fork": fork,
+        "probe": str(Path(__file__).resolve().parent / "probe.py"),
         "reviewedSha": info["headSha"],
         "mergeBaseRange": ranges["mergeBaseRange"],
         "incrementalRange": incremental,
