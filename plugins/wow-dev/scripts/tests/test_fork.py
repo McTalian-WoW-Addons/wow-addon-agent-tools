@@ -52,6 +52,7 @@ class ForkCase(unittest.TestCase):
             ".python-version": "./.venv/bin/python3\n",
             "uv.toml": "\n",
             "one.lua": "one\n",
+            "A/A.toc": "## Interface: 120000\n## SavedVariables: ADB\n",
             # The branch's own profile can name any shell command as a check.
             ".claude/repo.json": json.dumps(
                 {"checks": [{"name": "test", "cmd": "make test"}, {"name": "theirs", "cmd": touch}]}
@@ -178,6 +179,45 @@ class ForkTests(ForkCase):
         self.assertEqual(proc.returncode, 2, proc.stderr)
         self.assertFalse((self.root / "w").exists())
 
+    def build_tree(self, *extra: str):
+        return self.script(
+            "review.py", "build-tree", "--pr", "7", "--sha", self.sha, "--path", str(self.tree), "--json", *extra
+        )
+
+    def approved_tree(self):
+        # The device settings stay in the owner's checkout, untracked.
+        (self.root / ".env").write_text(
+            f"DECK_LOCAL_ROOT={self.tmp / 'device'}\nDECK_BUILD_TARGET=test\n", encoding="utf-8"
+        )
+        proc = self.build_tree("--approved-fork")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_an_approved_fork_gets_a_protected_tree_that_only_deploy_may_build(self):
+        self.approved_tree()
+        self.assertTrue(C.is_fork_tree(self.tree))
+        for name in (".venv", ".python-version", "uv.toml"):
+            self.assertFalse((self.tree / name).exists(), name)
+        self.assertFalse((self.tree / "link").is_symlink())
+        self.assertFalse(self.ran.exists(), "making the tree ran the fork PR's code")
+        for argv in (("checks.py",), ("i18n.py", "check")):
+            self.assertIn("never executed", self.script(*argv, cwd=self.tree).stderr)
+        self.assertFalse(self.ran.exists())
+        proc = self.script("deck.py", "deploy", cwd=self.tree)
+        # The fixture builds no .release/, so deploy stops after the build.
+        self.assertIn("build output not found", proc.stderr)
+        self.assertTrue(self.ran.exists())
+
+    def test_the_approval_covers_only_the_commit_it_was_given_for(self):
+        self.approved_tree()
+        git(self.tree, "checkout", "-q", "--detach", "HEAD~1")
+        proc = self.script("deck.py", "deploy", "--no-build", cwd=self.tree)
+        self.assertIn("never executed", proc.stderr)
+
+    def test_an_approved_fork_tree_may_not_be_inside_the_checkout(self):
+        self.tree = self.root / "w"
+        self.assertEqual(self.build_tree("--approved-fork").returncode, 2)
+        self.assertFalse(self.tree.exists())
+
     def test_a_fork_is_not_built(self):
         for fork in (True, None):
             with self.subTest(isCrossRepository=fork):
@@ -187,7 +227,7 @@ class ForkTests(ForkCase):
                     "review.py", "build-tree", "--pr", "7", "--sha", self.sha, "--path", str(self.tree)
                 )
                 self.assertEqual(proc.returncode, 1)
-                self.assertIn("not built here", proc.stderr)
+                self.assertIn("runs the fork's code on this machine", proc.stderr)
                 self.assertFalse(self.tree.exists())
 
 

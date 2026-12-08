@@ -29,6 +29,8 @@ RECORD_REL: str = ".claude/.last-checks.json"
 PROFILE_REL: str = ".claude/repo.json"
 # In the git dir of a tree that holds a fork PR's code; a branch cannot write there.
 FORK_MARKER: str = "wow-dev-fork-tree"
+# Beside it, when the owner said yes to building that tree.
+BUILD_APPROVAL: str = "wow-dev-build-approved"
 
 
 def run(
@@ -122,6 +124,16 @@ def refuse_in_fork_tree(root: Path, what: str) -> None:
     """Exit FAIL before anything from a fork PR's tree is run."""
     if is_fork_tree(root):
         die(f"{what} not run: {root} holds a fork PR's code, which is never executed", FAIL)
+
+
+def build_approval(root: Path) -> dict | None:
+    """``{sha,main}`` when the owner approved building the fork tree *root* at the
+    commit it holds now, else None."""
+    git_dir = git("rev-parse", "--absolute-git-dir", cwd=root)
+    data = read_json(Path(git_dir) / BUILD_APPROVAL) if git_dir else None
+    if not data or data.get("sha") != git("rev-parse", "HEAD", cwd=root):
+        return None
+    return data
 
 
 def _band(lo: int, hi: int) -> Callable[[int], bool]:

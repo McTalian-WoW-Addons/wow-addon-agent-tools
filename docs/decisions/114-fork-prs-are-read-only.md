@@ -8,6 +8,8 @@ A PR is a fork unless GitHub's `isCrossRepository` is exactly `false`.
 
 **A fork review is never Clean.** With no findings it is Incomplete, and the report lists each check as not run and points to CI. Rejected: Clean with a note, whose headline, label and `wow-dev/review` success read as passed. Cost: the next round of a fork PR with no findings is full again.
 
-**`flavor-verify --pr` refuses a fork** instead of asking: building runs its Makefile, and deploying runs its Lua in the game. `review.py build-tree` makes the build tree and refuses. Rejected: keeping the question, which leaves a script that builds fork code. To try a contribution in game, bring it onto a branch of this repository after reading it.
+**`flavor-verify --pr` asks before building a fork.** Reviewing never runs fork code; testing a contribution in game is a deliberate act, so the owner decides each time (the owner's decision on PR 121). The question says that building runs the fork's code on this machine, and only an explicit yes goes on. `review.py build-tree` refuses a fork without `--approved-fork`. The approved tree keeps the fork tree's protections, and its approval opens only `deck.py deploy`, at the approved commit: `checks.py` and `i18n.py` still refuse. It has its own objects rather than shared ones, and takes its device settings from the main checkout's `.env`. The flag records the skill's word that the user said yes; a script cannot check that. Rejected: refusing forks outright, which leaves no supported way to test a contribution.
+
+Once approved, the build runs with the user's own permissions and environment. Nothing contains it.
 
 Not covered: same-repository PRs, which run as before, and a checkout someone makes by hand outside these skills.
