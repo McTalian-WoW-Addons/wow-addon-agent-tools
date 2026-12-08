@@ -6,8 +6,8 @@
 State is JSON files in ``--work`` (a temp dir outside the tree):
 ``scope`` writes ``scope.json`` (and ``plan.json`` when nothing changed),
 ``mechanical`` writes ``mechanical.json``, and ``render`` reads those plus
-``fanout-<n>.json``, ``plan.json`` and an optional ``orchestrator.json`` and
-writes ``report.md`` and ``verdict.json``. Nothing here writes to the PR or
+``fanout-<n>.json``, ``plan.json``, an optional ``orchestrator.json`` and the
+CI results on the head, and writes ``report.md`` and ``verdict.json``. Nothing here writes to the PR or
 changes the checkout (``scope`` fetches the base branch).
 Exit codes: 0 ok, 1 fail (head not checked out, a failed probe, gh error),
 2 usage (a missing or invalid input file).
@@ -461,6 +461,11 @@ def _mechanical_findings(mech: dict, base: str) -> list[dict]:
         for c in mech["checks"]
         if c["status"] not in ("PASS", NOT_RUN)
     ]
+    out += [
+        _finding(MECHANICAL, "must", "-", f"the CI check {c['name']} fails", "make it pass on the PR head")
+        for c in mech["ci"]
+        if c["status"] == "FAIL"
+    ]
     if not mech["title"]["ok"]:
         errors = "; ".join(mech["title"]["errors"])
         out.append(_finding(MECHANICAL, "must", "-", f"the PR title fails lint: {errors}", "retitle the PR"))
@@ -695,6 +700,9 @@ def _mechanical_section(mech: dict, scope_: dict) -> list[str]:
     merge = mech["merge"]
     paths = f" — {cell(', '.join(merge['paths']))}" if merge["paths"] else ""
     rows.append(["mergeable", merge["status"] + paths])
+    rows += [[f"CI: {cell(c['name'])}", c["status"]] for c in mech["ci"]]
+    if not mech["ci"]:
+        rows.append(["CI", f"NONE — nothing reported on {sha7}"])
     labels = mech["labels"]
     merge_labels = [n for n, on in (("squash-valid", labels["squashValid"]), ("rebase-valid", labels["rebaseValid"])) if on]
     if labels["release"]:
@@ -778,6 +786,10 @@ def render(work: Path) -> dict:
     tree = scope_["proposer"]["tree"]
     fanout, results = read_fanouts(work, scope_["passes"], tree)
     own = read_orchestrator(work, tree)
+    # Read here, not in `mechanical`: CI may finish while the reviewers run.
+    with contextlib.chdir(tree):  # gh takes the repository from here
+        mech["ci"] = review.ci_checks(scope_["sha"])
+    pending = [c["name"] for c in mech["ci"] if c["status"] == "PENDING"]
     findings, notes, last_id = standing_findings(scope_, mech, results, own)
 
     skipped = fanout["reviewersSkipped"]
@@ -785,7 +797,7 @@ def render(work: Path) -> dict:
     did_not_run = list(dict.fromkeys(r["name"] for r in stopped))
     # Not a reviewer: it leaves the digest and what was covered alone.
     unrun = [FORK_CHECKS] if mech.get("fork") else []
-    result = review.verdict(findings, plan, did_not_run + unrun)
+    result = review.verdict(findings, plan, did_not_run + unrun, bool(pending))
 
     sha, since, zero = scope_["sha"], scope_["since"], scope_["zeroAgent"]
     cell = verify._cell
@@ -819,6 +831,8 @@ def render(work: Path) -> dict:
         box.append(f"did not run: {cell(', '.join(did_not_run + unrun))}")
     if unchecked:
         box.append(f"{len(unchecked)} unchecked")
+    if pending:
+        box.append(f"CI pending: {_named(pending)}")
     if false_claims:
         box.append(f"{false_claims} false claim{'s' if false_claims > 1 else ''}")
     digest = {"sha": sha, "mode": scope_["mode"], "since": since or "-", "last": last_id}

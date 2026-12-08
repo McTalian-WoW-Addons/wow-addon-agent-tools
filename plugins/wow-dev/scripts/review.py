@@ -581,7 +581,9 @@ def _labels_for(code: str, needs_ingame: bool) -> dict:
     return {"add": add, "remove": remove}
 
 
-def verdict(findings: list[dict], plan: dict, did_not_run: list[str] | None = None) -> dict:
+def verdict(
+    findings: list[dict], plan: dict, did_not_run: list[str] | None = None, ci_pending: bool = False
+) -> dict:
     must = sum(f["severity"] == "must" for f in findings)
     should = sum(f["severity"] == "should" for f in findings)
     flavors = [f["name"] for f in plan["flavors"] if f["required"]]
@@ -594,6 +596,8 @@ def verdict(findings: list[dict], plan: dict, did_not_run: list[str] | None = No
     else:
         code = "clean-needs-ingame" if flavors else "clean"
         state, description = "success", "no must or should findings"
+        if ci_pending:
+            description += "; CI pending"
     return {
         "verdict": code,
         "pr": plan["pr"],
@@ -709,6 +713,26 @@ def _newest_runs(sha: str) -> list[dict]:
     """The newest check run per app and name; a re-run replaces what came before."""
     newest = {(r["app"], r["name"]): r for r in sorted(_gh.check_runs(sha), key=lambda r: r["id"])}
     return list(newest.values())
+
+
+def ci_checks(sha: str) -> list[dict]:
+    """``{name,status}`` for each check run and commit status on *sha*, the
+    wow-dev statuses aside."""
+    rows = []
+    for r in _newest_runs(sha):
+        if r["status"] != "completed":
+            status = "PENDING"
+        elif r["conclusion"] == "skipped":
+            status = "SKIP"
+        else:
+            status = "PASS" if r["conclusion"] in _OK_CONCLUSIONS else "FAIL"
+        rows.append({"name": r["name"], "status": status})
+    rows += [
+        {"name": s["context"], "status": {"success": "PASS", "pending": "PENDING"}.get(s["state"], "FAIL")}
+        for s in _gh.statuses(sha)
+        if s["context"] not in (REVIEW_CONTEXT, IN_GAME_CONTEXT)
+    ]
+    return sorted(rows, key=lambda r: r["name"])
 
 
 def _check_blockers(runs: list[dict], statuses: list[dict]) -> list[str]:
