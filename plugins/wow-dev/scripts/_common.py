@@ -9,11 +9,14 @@ directly. See docs/contract.md for the schema this module underpins.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Callable, NoReturn
 
@@ -83,6 +86,104 @@ def run(
             proc.returncode, cmd, output=proc.stdout, stderr=proc.stderr
         )
     return proc
+
+
+# Linters run many threads at once, far more than a review probe needs.
+CHECK_MAX_TASKS: int = 1000
+TIME_ONLY: str = "time only"
+
+# Runs inside the scope, with builtins only: a refused fork must fail the command
+# even when the command itself exits 0.
+_LIMIT_HIT = """
+read -r group < /proc/self/cgroup
+while read -r key hits; do
+  if [ "$key" = max ] && [ "$hits" -gt 0 ]; then echo "process limit reached" >&2; exit 1; fi
+done < "/sys/fs/cgroup${group#0::}/pids.events"
+"""
+
+
+def _run_group(cmd: str, cwd: Path, timeout: int, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """``run`` in a new session, whose process group is killed at the time limit."""
+    if os.name != "posix":
+        return run(cmd, cwd=cwd, timeout=timeout, env=env)
+    proc = subprocess.Popen(
+        ["sh", "-c", cmd], cwd=str(cwd), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace", start_new_session=True,
+    )  # fmt: skip
+
+    def kill() -> None:
+        # Until the shell is reaped, no other group can have its pid.
+        if proc.returncode is None:
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+
+    try:
+        out, err = proc.communicate(timeout=timeout)
+        return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+    except subprocess.TimeoutExpired:
+        kill()
+        out = err = ""
+        # A child that left the group can still hold the pipes.
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            out, err = proc.communicate(timeout=5)
+        return subprocess.CompletedProcess(cmd, 124, out, f"{err}\ntimeout after {timeout}s")
+    finally:
+        kill()
+
+
+def run_capped(cmd: str, cwd: Path, timeout: int = 600) -> tuple[subprocess.CompletedProcess[str], str]:
+    """``run`` for a review round: *cmd* executes the PR's code.
+
+    Returns the result and the limit that held: "systemd scope" (all it started
+    is killed), "process rlimit" (its process group is killed) or ``TIME_ONLY``.
+    A command that reached the time limit never returns 0, nor does one in a
+    scope that was refused a fork before its own shell exited.
+    """
+    # Without the user bus, a probe inside the command cannot open a scope that
+    # would escape this one.
+    env = {k: v for k, v in os.environ.items() if k not in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")}
+
+    def time_only(why: object) -> tuple[subprocess.CompletedProcess[str], str]:
+        print(f"no process limit here, time limit only: {why}", file=sys.stderr)
+        return _run_group(cmd, cwd, timeout, env), TIME_ONLY
+
+    try:
+        import probe  # Unix only
+    except ImportError as err:
+        return time_only(err)
+
+    systemd = probe.has_systemd_scope()
+    script = f'cd "$0" || exit; sh -c "$1"; code=$?{_LIMIT_HIT if systemd else ""}\nexit $code'
+    argv = ["sh", "-c", script, str(cwd), cmd]
+
+    stops = [s for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT) if signal.getsignal(s) != signal.SIG_IGN]
+
+    def stop(signum: int, _frame: object) -> None:
+        for other in stops:
+            signal.signal(other, signal.SIG_IGN)
+        raise SystemExit(128 + signum)
+
+    # The command has its own session, so a signal to ours does not reach it.
+    previous = {signum: signal.signal(signum, stop) for signum in stops}
+    limits = {"env": env, "max_tasks": CHECK_MAX_TASKS, "capture": True, "systemd": systemd}
+    try:
+        # An rlimit counted from too few processes lets nothing start.
+        if not systemd and probe.run(["sh", "-c", "(:) & wait $!"], timeout=15, **limits).returncode != 0:
+            return time_only("nothing starts under the process rlimit")
+        started = time.monotonic()
+        proc = probe.run(argv, timeout=timeout, **limits)
+    except probe.LimitError as err:
+        return time_only(err)
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+    code, err = proc.returncode, proc.stderr or ""
+    # By the clock: a command can exit 124 itself, or exit 0 and leave a child
+    # holding its output until the limit.
+    if time.monotonic() - started >= timeout:
+        code, err = probe.TIMEOUT_EXIT, f"{err}\ntimeout after {timeout}s"
+    done = subprocess.CompletedProcess(cmd, code, proc.stdout or "", err)
+    return done, "systemd scope" if systemd else "process rlimit"
 
 
 def git(*args: str, cwd: Path) -> str:

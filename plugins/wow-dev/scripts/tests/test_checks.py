@@ -1,10 +1,21 @@
+import contextlib
+import io
 import json
 import os
 import shutil
+import signal
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 import _helpers
 import _common as C
+import checks
+import probe
+from test_probe import gone
 
 ADDON_FULL_COMMITS = [{"message": "chore: init"}]
 RECORD_REL = (".claude", ".last-checks.json")
@@ -145,6 +156,129 @@ class TestOnlyAndRecording(unittest.TestCase):
         for name in ("test", "i18n", "toc", "untracked", "trunk"):
             self.assertIn(name, cp.stderr)
         self.assertFalse(_record_path(self.root).exists())
+
+
+SYSTEMD = probe.has_systemd_scope()
+
+
+def _capped(cmd, **kwargs):
+    with contextlib.redirect_stderr(io.StringIO()):
+        return C.run_capped(cmd, cwd=Path.cwd(), **kwargs)
+
+
+class TestOptIn(unittest.TestCase):
+    def check(self, cmd, *flags):
+        root = _helpers.fixture_repo("addon_full", commits=ADDON_FULL_COMMITS)
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        _helpers._write_file(root, ".claude/repo.json", json.dumps({"checks": [{"name": "one", "cmd": cmd}]}))
+        env = _env_with(XDG_RUNTIME_DIR=os.environ.get("XDG_RUNTIME_DIR", "/nonexistent"))
+        cp = _helpers.run_script("checks.py", "--root", str(root), "--json", "--no-record", *flags, cwd=root, env=env)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        return _helpers.json_out(cp)
+
+    def test_an_ordinary_run_is_not_limited(self):
+        out = self.check('echo "${XDG_RUNTIME_DIR:-unset}"')
+        self.assertNotIn("limit", out)
+        self.assertNotEqual(out["checks"][0]["tail"], "unset")
+
+    def test_capped_kills_what_is_left_and_names_the_limit(self):
+        out = self.check("sleep 30 >/dev/null 2>&1 & echo $!", "--capped")
+        if out["limit"] == C.TIME_ONLY:
+            self.skipTest("no process limit can be enforced here")
+        self.assertIn(out["limit"], ("systemd scope", "process rlimit"))
+        self.assertTrue(gone(int(out["checks"][0]["tail"])))
+
+
+class TestMixedLimits(unittest.TestCase):
+    def test_the_weakest_limit_is_reported(self):
+        root = _helpers.fixture_repo("addon_full", commits=ADDON_FULL_COMMITS)
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        held = ["systemd scope", "process rlimit"]
+        done = subprocess.CompletedProcess([], 0, "", "")
+        argv = ["checks.py", "--root", str(root), "--only", "test,i18n", "--capped", "--json"]
+        with mock.patch.object(C, "run_capped", side_effect=[(done, w) for w in held]):
+            with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()) as out:
+                checks.main()
+        self.assertEqual(json.loads(out.getvalue())["limit"], "process rlimit")
+
+
+class TestRunCapped(unittest.TestCase):
+    def test_the_command_runs_in_cwd_and_keeps_its_exit_code(self):
+        with tempfile.TemporaryDirectory(prefix="a b ") as where:
+            done, _ = C.run_capped("pwd; exit 3", cwd=Path(where).resolve())
+            self.assertEqual((done.returncode, done.stdout.strip()), (3, str(Path(where).resolve())))
+
+    def test_no_user_bus_inside_so_nothing_opens_a_scope_beside_this_one(self):
+        done, limit = _capped('echo "${XDG_RUNTIME_DIR:-}${DBUS_SESSION_BUS_ADDRESS:-}"')
+        if limit == C.TIME_ONLY:
+            self.skipTest("no process limit can be enforced here")
+        self.assertEqual(done.stdout.strip(), "")
+
+    def test_an_exit_124_of_its_own_is_not_called_a_timeout(self):
+        done, _ = _capped("exit 124")
+        self.assertEqual(done.returncode, 124)
+        self.assertNotIn("timeout after", done.stderr)
+
+    def test_reaching_the_time_limit_never_passes(self):
+        for cmd in ("sleep 30", "sleep 30 & exit 0"):
+            with self.subTest(cmd=cmd):
+                done, _ = _capped(cmd, timeout=2)
+                self.assertEqual(done.returncode, 124)
+                self.assertIn("timeout after 2s", done.stderr)
+
+    @unittest.skipUnless(SYSTEMD, "only a scope counts refused forks")
+    def test_reaching_the_process_limit_never_passes(self):
+        many = "sh -c 'i=0; while [ $i -lt 30 ]; do sleep 1 & i=$((i+1)); done' 2>/dev/null; true"
+        with mock.patch.object(C, "CHECK_MAX_TASKS", 12):
+            done, _ = _capped(many)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn("process limit reached", done.stderr)
+
+    def test_without_a_process_limit_the_command_still_runs_and_says_so(self):
+        broken = (
+            mock.patch.object(probe, "run", side_effect=probe.LimitError("root")),
+            mock.patch.dict(sys.modules, {"probe": None}),
+        )
+        for patch in broken:
+            with patch:
+                done, limit = _capped("echo ran")
+            self.assertEqual((done.stdout, limit), ("ran\n", C.TIME_ONLY))
+
+    def test_time_only_gets_no_user_bus_either(self):
+        with mock.patch.dict(sys.modules, {"probe": None}), mock.patch.dict(os.environ, XDG_RUNTIME_DIR="/x"):
+            done, limit = _capped('echo "${XDG_RUNTIME_DIR:-unset}"')
+        self.assertEqual((done.stdout, limit), ("unset\n", C.TIME_ONLY))
+
+    @unittest.skipUnless(os.name == "posix", "needs process groups")
+    def test_time_only_kills_the_group_at_the_limit_and_keeps_the_output(self):
+        with mock.patch.dict(sys.modules, {"probe": None}):
+            done, _ = _capped("sleep 30 >/dev/null 2>&1 & echo $!; sleep 30 & echo $!; wait", timeout=2)
+        self.assertEqual(done.returncode, 124)
+        self.assertIn("timeout after 2s", done.stderr)
+        pids = done.stdout.split()
+        self.assertEqual(len(pids), 2, done.stderr)
+        for pid in pids:
+            self.assertTrue(gone(int(pid)))
+
+    def test_an_rlimit_that_lets_nothing_start_is_not_used(self):
+        refused = subprocess.CompletedProcess([], 2, "", "")
+        with mock.patch.object(probe, "has_systemd_scope", return_value=False):
+            with mock.patch.object(probe, "run", return_value=refused) as run:
+                done, limit = _capped("echo ran")
+        self.assertEqual((done.returncode, limit, run.call_count), (0, C.TIME_ONLY, 1))
+
+    def test_an_ignored_hangup_stays_ignored(self):
+        seen = []
+
+        def fake(*_args, **_kwargs):
+            seen.append(signal.getsignal(signal.SIGHUP))
+            return subprocess.CompletedProcess([], 0, "", "")
+
+        previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        self.addCleanup(signal.signal, signal.SIGHUP, previous)
+        with mock.patch.object(probe, "run", side_effect=fake):
+            _capped("true")
+        self.assertEqual(set(seen), {signal.SIG_IGN})
 
 
 class TestJsonShape(unittest.TestCase):

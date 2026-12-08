@@ -414,7 +414,7 @@ def mechanical(root: Path, number: int, work: Path) -> dict:
         listed = C.load_profile(root)["checks"]
         checks = {"checks": [{"name": c["name"], "cmd": c["cmd"], "status": NOT_RUN} for c in listed]}
     else:
-        checks = _script_json(root, "checks.py", *flags, "--keep-going", "--no-record")
+        checks = _script_json(root, "checks.py", *flags, "--keep-going", "--no-record", "--capped")
     commits = _script_json(root, "pr.py", "lint-commits", *flags, f"origin/{base}..HEAD")
     result = {
         "sha": sha,
@@ -428,6 +428,7 @@ def mechanical(root: Path, number: int, work: Path) -> dict:
         "merge": merge_row(root, info["mergeable"], base),
         "behind": int(review._git(root, "rev-list", "--count", f"HEAD..origin/{base}")),
         "env": review.env_info(root),
+        "limit": checks.get("limit"),
     }
     C.write_json(work / "mechanical.json", result)
     return result
@@ -715,7 +716,7 @@ def _mechanical_section(mech: dict, scope_: dict) -> list[str]:
     ]
 
 
-def _toolchain(env: dict, flavors: list[dict]) -> list[str]:
+def _toolchain(env: dict, flavors: list[dict], limit: str | None = None) -> list[str]:
     out = [
         why
         for key, why in (
@@ -726,6 +727,8 @@ def _toolchain(env: dict, flavors: list[dict]) -> list[str]:
         )
         if not env[key]
     ]
+    if limit == C.TIME_ONLY:
+        out.append("no process limit could be enforced here: checks ran under the time limit only")
     source = env["wowUiSource"]
     missing = sorted({f["name"] for f in flavors if not source["refs"].get(f["name"])})
     if not source["present"]:
@@ -875,7 +878,7 @@ def render(work: Path) -> dict:
             ],
         ),
         "Skipped reviewers": _bullets(skipped_lines),
-        "Toolchain": _bullets(_toolchain(mech["env"], scope_["proposer"]["flavors"]), "Nothing missing."),
+        "Toolchain": _bullets(_toolchain(mech["env"], scope_["proposer"]["flavors"], mech.get("limit")), "Nothing missing."),
         "Notes": _bullets(notes),
     }
     head = [

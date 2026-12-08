@@ -159,7 +159,11 @@ def cmd_check(args, root: Path) -> int:
     make_targets = profile.get("makeTargets") or []
     cmd = ["make", "all_checks"] if "all_checks" in make_targets else ["make", "i18n_check"]
 
-    proc = C.run(cmd, cwd=root)
+    limit = None
+    if args.capped:
+        proc, limit = C.run_capped(" ".join(cmd), cwd=root)
+    else:
+        proc = C.run(cmd, cwd=root)
     ok = proc.returncode == 0
 
     if args.json:
@@ -170,12 +174,16 @@ def cmd_check(args, root: Path) -> int:
             "stdout": proc.stdout,
             "stderr": proc.stderr,
         }
+        if limit:
+            result["limit"] = limit
         print(json.dumps(result, indent=2, ensure_ascii=False))
     else:
         if proc.stdout:
             sys.stdout.write(proc.stdout)
         if proc.stderr:
             sys.stderr.write(proc.stderr)
+        if limit:
+            print(f"limit: {limit}")
 
     return C.OK if ok else C.FAIL
 
@@ -254,6 +262,7 @@ def main() -> int:
     _add_common(p_tr)
 
     p_check = sub.add_parser("check")
+    p_check.add_argument("--capped", action="store_true", help="limit processes too: for reviewing a PR")
     _add_common(p_check)
 
     p_regions = sub.add_parser("regions")

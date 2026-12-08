@@ -11,9 +11,10 @@ export const meta = {
 
 // args: { tree, base, reviewedSha, mergeBaseRange, incrementalRange, files,
 //         hunks, mergeBaseHunks, reviewers: [{name, surface}], prBody, commits,
-//         recurring, standOnUnsettled, pr, fork }
+//         recurring, standOnUnsettled, pr, fork, probe }
 // Code from TREE may be run only when `fork` is exactly false; otherwise every
 // reviewer, the sweep and every refuter is told to read only.
+// `probe` is the path of scripts/probe.py, required when `fork` is false.
 // `hunks` is `review.py hunks` of incrementalRange, or of mergeBaseRange when
 // there is none. `mergeBaseHunks` is `review.py hunks` of mergeBaseRange and is
 // required when a `merge-base` reviewer runs in an incremental round.
@@ -22,6 +23,9 @@ export const meta = {
 const A = typeof args === 'string' ? JSON.parse(args) : args || {}
 for (const key of ['tree', 'base', 'reviewedSha', 'mergeBaseRange', 'files', 'hunks', 'reviewers']) {
   if (!A[key]) throw new Error(`missing arg: ${key}`)
+}
+if (A.fork === false && !(typeof A.probe === 'string' && A.probe)) {
+  throw new Error('missing arg: probe')
 }
 if (A.incrementalRange && !A.mergeBaseHunks && A.reviewers.some((r) => r.surface === 'merge-base')) {
   throw new Error('missing arg: mergeBaseHunks')
@@ -112,8 +116,9 @@ Run git as \`git -C ${TREE}\`. Read repo files only under TREE; plugin files you
 Never open or print anything private: user settings, transcripts, credentials, the environment or other home-directory files, even to check a claim. Your reply is posted publicly. What only those could settle is unproven or unsettled: say what the owner would check.`
 
 // Appended to every prompt. `allowed` is stated only for the reviewer that reproduces findings.
+const capped = () => `\nPROBE: ${A.probe}\nRun code from TREE, and any script or driver you write, only as \`uv run --no-config --no-project "${A.probe}" --home <new mktemp -d> -- <command>\`; exit 125 means nothing ran: cite instead. checks.py and \`i18n.py check\` take no PROBE: run them directly, always with --capped.`
 const execution = (name) => {
-  if (A.fork === false) return name === 'code-correctness-reviewer' ? `\nExecution: allowed.\nPROBE: ${A.probe}\nRun code from TREE only as \`uv run --no-config --no-project "${A.probe}" --home <new mktemp -d> -- <command>\`.` : ''
+  if (A.fork === false) return `${name === 'code-correctness-reviewer' ? '\nExecution: allowed.' : ''}${capped()}`
   return '\nExecution: forbidden, this is a fork PR. Run no code from TREE: no probe, script, test, make target, build tool or interpreter that loads it, and neither checks.py nor i18n.py. Never cd into TREE, whatever your procedure says: use git -C, --root TREE and absolute paths, and read a file missing from disk with git show. Read and cite only; git reads, wow_api.py, pr.py and doclint.py are fine. What only running could settle is unproven or unsettled: "not run: fork PR, see CI".'
 }
 
