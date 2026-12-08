@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 import re
 import sys
+import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
@@ -123,7 +124,26 @@ def check_private_limit(plugin_dir: Path) -> list[str]:
     ]
 
 
+def check_tree_script_roots(plugin_dir: Path) -> list[str]:
+    """A doc that works on TREE never points a script at the session checkout."""
+    problems = []
+    docs = [*plugin_dir.glob("agents/*.md"), *plugin_dir.glob("skills/**/*.md")]
+    for path in sorted(docs):
+        text = path.read_text(encoding="utf-8")
+        if not re.search(r"\bTREE\b", text):
+            continue
+        problems += [
+            f"{path.relative_to(plugin_dir).as_posix()}: script given CLAUDE_PROJECT_DIR, use TREE"
+            for line in text.replace("\\\n", " ").splitlines()
+            if "CLAUDE_PROJECT_DIR" in line and re.search(r"\.py\b", line)
+        ]
+    return problems
+
+
 class RealPluginTests(unittest.TestCase):
+    def test_tree_docs_point_scripts_at_tree(self) -> None:
+        self.assertEqual(check_tree_script_roots(PLUGIN_DIR), [])
+
     def test_review_agents_state_the_private_file_limit(self) -> None:
         self.assertEqual(check_private_limit(PLUGIN_DIR), [])
 
@@ -198,6 +218,32 @@ class ReviewerLineTests(unittest.TestCase):
         for lines in ((line, line), ()):
             with self.assertRaises(ValueError):
                 self.parse(*lines)
+
+
+class TreeScriptRootTests(unittest.TestCase):
+    def check(self, text: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            agents = Path(tmp) / "agents"
+            agents.mkdir()
+            (agents / "a.md").write_text(text, encoding="utf-8")
+            return check_tree_script_roots(Path(tmp))
+
+    def test_session_checkout_root_in_a_tree_doc_fails(self) -> None:
+        for command in (
+            'x.py --root "${CLAUDE_PROJECT_DIR}"',
+            'x.py \\\n  --root "$CLAUDE_PROJECT_DIR"',
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(len(self.check(f"- `TREE`\n{command}\n")), 1)
+
+    def test_other_uses_pass(self) -> None:
+        for text in (
+            '- `TREE`\nx.py --root "$TREE"\n',
+            "Set `TREE=${CLAUDE_PROJECT_DIR}`.\n",
+            'x.py --root "${CLAUDE_PROJECT_DIR}"\n',
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.check(text), [])
 
 
 class FixtureTests(unittest.TestCase):
