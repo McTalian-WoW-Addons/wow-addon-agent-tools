@@ -1,15 +1,54 @@
 ---
 name: flavor-verify
-description: Verify a build on every game flavor installed on the device — deploy, have the user run the in-game checks per flavor, read the saved test results and BugGrabber errors over SSH, and report one matrix of suites, failures and errors per flavor. Use before a release or after any change that touches flavor-specific API use.
-argument-hint: [flavor,flavor,...]
+description: Verify a build, or the exact head of a PR with --pr, on every game flavor installed on the device — deploy, have the user run the in-game checks per flavor, read the saved test results and BugGrabber errors over SSH, and report per flavor or record on the PR. Use before a release or after a change to flavor-specific API use. Trigger on /wow-dev:flavor-verify [--pr <n>].
+argument-hint: [--pr <n>] [flavor,flavor,...]
 disable-model-invocation: true
 ---
 
 # /wow-dev:flavor-verify — one verification pass across flavors
 
-Needs `/wow-dev:deck-setup` done and in-game test suites that save to `<DB>.global.testResults` (see the `deck.py` docstring for the shape).
+Needs `/wow-dev:deck-setup` done and in-game suites that save to `<DB>.global.testResults`.
 
-Run every `deck.py <args>` below as `uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/deck.py" <args>`.
+Run every `deck.py <args>` and `verify.py <args>` below as `uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/<script>" <args>`.
+
+With `--pr <n>`, follow only `## With --pr` and `## Never`. Otherwise start at `## 1. Start`.
+
+## With `--pr`
+
+Reuse `SHA`, `MAIN`, `TREE`, `START` and file paths as literal values. Write files under one `mktemp -d` directory, never inside `TREE`.
+
+1. **Plan**: `verify.py extract --pr <n> > <PLAN>`. It fails: stop, show why, and say to run `/wow-dev:review-pr <n>` first. A plan with no scenarios: report its `reason` and stop. `SHA` is the plan's `sha`.
+2. **Head**: `gh pr view <n> --json headRefOid,isCrossRepository,author`. `headRefOid` differs from `SHA`: stop and ask for a new review round. `isCrossRepository`: the build runs the PR's own Makefile here; name the author and ask before going on.
+3. **Tree**: `MAIN` is the path on the first line of `git worktree list --porcelain`; `TREE` is `<MAIN>/.claude/worktrees/verify-pr-<n>`. No `<MAIN>/.git` (bare, submodule, separate git dir): stop. `TREE` exists: remove it as in step 7, and stop if git refuses.
+
+   ```bash
+   git fetch origin pull/<n>/head && git worktree add --detach <TREE> <SHA>
+   ```
+
+   Before any `deck.py` call: if `<TREE>/.env` exists, even as a broken symlink, stop.
+
+4. **Deploy**: run every `deck.py` call in `TREE`. `deck.py status --json` first: show `envFile`; stop if `DECK_HOST` is unset. Then `deck.py deploy`; stop if `<TREE>/.env` exists now. Set `START` from `date -u +%Y-%m-%dT%H:%M:%SZ`.
+5. **Each flavor** the plan requires (or each one named in the arguments), one at a time:
+   - Not installed on the device: say it is not verified and run only the `check`.
+   - Give the user, in one message: log in or `/reload` first; the exact chat line `<command.base> <flavor words>`; the end action (click **Reload**, or type `/reload` when `endsWith` is `reload-typed`); the `steps` or `suggestedStep` of every scenario for this flavor that is not `scripted`, then `/reload` again after doing them. With `command` null: log in or `/reload`, do the steps, `/reload`. Wait for "done".
+   - Run the check, with a new `<n-th>` file for every attempt:
+
+     ```bash
+     deck.py check --plan <PLAN> --flavors <f> --expect-sha <SHA> --since <START> --json > <dir>/check-<f>-<n-th>.json
+     ```
+
+   - Not `ok`: show its `reasons` and failed cases, and offer a retry of this flavor. A `stale` suite: read `REFERENCE.md` first.
+   - Ask about every scenario of this flavor that is not `scripted` with AskUserQuestion: pass / fail / not checked, keeping any note. Never fill in an answer the user did not give.
+6. **Record**: write `<ANSWERS>` as `{"pr":<n>,"sha":"<SHA>","answers":[{"scenario":"<id>","flavor":"<f>","answer":"pass|fail|not-checked","note":""}]}`, one row per scenario and flavor. Pass every check file, oldest first; leave out `--eyeball` when there are no answers. Run it on failures too.
+
+   ```bash
+   verify.py record --pr <n> --sha <SHA> --plan <PLAN> --check <file> --check <file> --eyeball <ANSWERS>
+   ```
+
+   Report `commentUrl`, `state` and each required flavor not verified. Refused for a moved head: ask before adding `--allow-old`.
+7. **Teardown**, also after any stop once `TREE` exists: `git -C <MAIN> worktree remove <TREE>`. Never `--force`; when git refuses, report why and keep it.
+
+A flavor is verified only by an `ok` `deck.py check` of this run at `SHA`.
 
 ## 1. Start
 
@@ -19,11 +58,11 @@ deck.py status
 deck.py deploy
 ```
 
-Keep `START`; every later read filters errors to times after it. Name any flavor that is not installed: it cannot be verified from the device.
+Keep `START`; every later read filters errors to times after it. Name any flavor that is not installed: it cannot be verified.
 
 ## 2. Per flavor, with the user
 
-If the repo documents its own one-command check (look for `docs/agent/verification.md` or a mention in `CLAUDE.md`, for example RPGLootFeed's `/rlf verify`), read that file and follow it instead of the generic steps below. It names the command, how the run ends, and which suites to read in step 3. Some commands cannot reload the UI from code (`ReloadUI` is protected), so the run ends with a click by the user; wait for them to say it is done.
+If the repo documents its own one-command check (`docs/agent/verification.md` or `CLAUDE.md`), follow that instead: it names the command, how the run ends and which suites to read. Wait until the user says the run is done.
 
 Otherwise ask the user to do these on one flavor, then say which flavor it was:
 1. Launch it, tick every addon `deck.py status` lists at character select, log in.
@@ -31,7 +70,7 @@ Otherwise ask the user to do these on one flavor, then say which flavor it was:
 3. Run the integration check and any extra checks the repo has.
 4. `/reload` once more. Saved variables reach the disk only on a reload or logout.
 
-Never ask the user to copy chat text; read the saved file instead.
+Never ask for copied chat text; read the saved file.
 
 ## 3. Read it
 
@@ -40,19 +79,9 @@ deck.py results --flavor <name> --quiet
 deck.py bugs --flavor <name> --since "$START"
 ```
 
-Both read the file as the game last wrote it. An item cache that was cold at login can leave checks skipped (a note says so); the count rises once the client has been exited, so re-read after the user logs out when a note reports a skipped check. A suite whose `addonVersion` differs from the core version `deck.py status` shows for that flavor ran on an older build: report it as stale and ask the user to repeat step 2. `results` reads the core addon's saved variables.
+A suite whose `addonVersion` differs from the `deck.py status` version is stale: have the user run that flavor again. `results` and `matrix` do not flag it.
 
-Exit 1 from `results` means a suite has failures; from `bugs`, an error naming any of the repo's addons since `START`. Print the `FAILED:` lines and each error message in full.
-
-If the addon keeps its own log in saved variables (`DECK_LOG_PATH` in `.env`, or a path the repo documents), read it when a result needs explaining or a bug does not reproduce on demand:
-
-```bash
-deck.py log --flavor <name> --since "$START" --match "<text>"
-```
-
-When `DECK_LOG_PATH` is unset, add `--path <dotted.path>`.
-
-It holds only what the last reload or logout wrote. Repeat its `warning:` lines to the user; no matching entry is not a pass.
+Exit 1 from `results` means a suite has failures; from `bugs`, an error naming a repo addon since `START`. Print the `FAILED:` lines and each error message in full. For stale or skipped results, the addon's own log and failures, read `${CLAUDE_PLUGIN_ROOT}/skills/flavor-verify/REFERENCE.md`.
 
 ## 4. When every flavor is done
 
@@ -60,25 +89,11 @@ It holds only what the last reload or logout wrote. Repeat its `warning:` lines 
 deck.py matrix --since "$START"
 ```
 
-Exit 0 prints `all clean`. Report as a table: flavor, each suite's pass/fail counts, errors naming the addon. Add one line per flavor for anything the numbers cannot show (how a row looked, a click-through the suites do not cover) and ask the user about those.
-
-## Reading a failure
-
-- A suite missing from a flavor's results: the suite did not run there; check the flavor's `notes` entries.
-- Notes in the saved results carry the diagnostic lines the suites printed; read them before guessing.
-- A bug that only one flavor shows: look the symbol up with `/wow-dev:wow-api`; a flavor that lacks it needs a guard.
+Exit 0 prints `all clean`. Report a table: flavor, suite pass/fail counts, errors naming the addon. Ask the user about anything the numbers cannot show, one line per flavor.
 
 ## Recording it
 
-When the work is a PR, never write counts or results into the PR body. Run `verify.py <args>` as `uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/verify.py" <args>`:
-
-```bash
-verify.py extract --pr <n> > <plan-file>
-deck.py check --plan <plan-file> --since "$START" --json > <check-file>
-verify.py record --pr <n> --sha <plan sha> --plan <plan-file> --check <check-file>
-```
-
-`record` writes the PR's record comment; run it when `check` reports failures too. When `extract` finds no plan, or `record` refuses the commit, post each flavor's counts, build version and errors as a PR comment with `gh pr comment --body-file`, only from results read on the matching build. Tell the user what did not run (an addon that is not installed, an API the client lacks).
+When the work is a PR, never write counts or results into the PR body. Prefer `--pr`; to record this run instead, follow `REFERENCE.md` §Recording without `--pr`.
 
 ## Never
 

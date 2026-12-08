@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -127,6 +128,133 @@ class TestStatus(DeckTestCase):
         self.install("_retail_", addon=False)
         rows = {r["flavor"]: r for r in _helpers.json_out(self.run_deck("status", "--json"))["flavors"]}
         self.assertIsNone(rows["retail"]["addonVersion"])
+
+
+class TestEnvFile(DeckTestCase):
+    def linked_worktree(self) -> Path:
+        parent = Path(tempfile.mkdtemp(prefix="deck-linked-"))
+        self.addCleanup(shutil.rmtree, parent, ignore_errors=True)
+        tree = parent / "tree"
+        # setUp leaves the addon untracked, and a worktree holds only what is committed.
+        for args in (["add", "-A"], ["commit", "-m", "chore: addon"], ["worktree", "add", "--detach", str(tree)]):
+            subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
+        return tree
+
+    def write_env(self, root: Path, wow_dir: str) -> str:
+        (root / ".env").write_text(f"DECK_WOW_DIR={wow_dir}\n", encoding="utf-8")
+        return str(root.resolve() / ".env")
+
+    def status(self, cwd: Path, **extra_env: str) -> dict:
+        env = {"DECK_LOCAL_ROOT": str(self.device), **extra_env}
+        cp = _helpers.run_script("deck.py", "status", "--flavors", "retail", "--json", cwd=cwd, env=env)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        return _helpers.json_out(cp)
+
+    def installed(self, out: dict) -> bool:
+        return out["flavors"][0]["installed"]
+
+    def test_read_from_the_root(self):
+        self.install("_retail_")
+        path = self.write_env(self.repo, "Elsewhere")
+        out = self.status(self.repo)
+        self.assertEqual(out["envFile"], path)
+        self.assertFalse(self.installed(out))
+
+    def test_null_without_a_file(self):
+        self.assertIsNone(self.status(self.repo)["envFile"])
+        self.assertIsNone(self.status(self.linked_worktree())["envFile"])
+
+    def test_linked_worktree_without_one_reads_the_main_checkout(self):
+        self.install("_retail_")
+        tree = self.linked_worktree()
+        path = self.write_env(self.repo, "Elsewhere")
+        out = self.status(tree)
+        self.assertEqual(out["envFile"], path)
+        self.assertFalse(self.installed(out))
+
+    def test_linked_worktree_keeps_its_own(self):
+        tree = self.linked_worktree()
+        self.write_env(self.repo, "Elsewhere")
+        path = self.write_env(tree, WOW)
+        self.assertEqual(self.status(tree)["envFile"], path)
+
+    def test_environment_overrides_the_file(self):
+        self.install("_retail_")
+        tree = self.linked_worktree()
+        self.write_env(self.repo, "Elsewhere")
+        self.assertTrue(self.installed(self.status(tree, DECK_WOW_DIR=WOW)))
+
+    def test_linked_worktree_deploys_its_own_build(self):
+        self.install("_retail_")
+        tree = self.linked_worktree()
+        (self.repo / ".env").write_text("DECK_BUILD_TARGET=help\n", encoding="utf-8")
+        (tree / ".release" / "Addon").mkdir(parents=True)
+        (tree / ".release" / "Addon" / "Addon.toc").write_text("## Version: from-tree\n", encoding="utf-8")
+        env = {"DECK_LOCAL_ROOT": str(self.device)}
+        cp = _helpers.run_script("deck.py", "deploy", cwd=tree, env=env)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertEqual(self.status(tree)["flavors"][0]["addonVersion"], "from-tree")
+
+
+class TestTrackedEnvFile(DeckTestCase):
+    """A committed ``.env`` would choose the host for whoever checks the branch out."""
+
+    def status_over_ssh(self, cwd: Path | None = None) -> tuple[subprocess.CompletedProcess, Path]:
+        calls = self.device / "ssh-calls"
+        bin_dir = self.device / "bin"
+        _helpers.shim(bin_dir, "ssh", f'echo "$*" >> "{calls}"\nexit 1')
+        env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+        return _helpers.run_script("deck.py", "status", cwd=cwd or self.repo, env=env), calls
+
+    def commit_env(self) -> None:
+        for args in (["add", "-f", ".env"], ["commit", "-m", "chore: env"]):
+            subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
+
+    def assert_refused(self, cwd: Path | None = None) -> None:
+        cp, calls = self.status_over_ssh(cwd)
+        self.assertEqual(cp.returncode, 2, cp.stdout + cp.stderr)
+        self.assertIn("tracked", cp.stderr)
+        self.assertFalse(calls.exists(), "connected to the host the tracked file names")
+
+    def test_refused_before_any_connection(self):
+        (self.repo / ".env").write_text("DECK_HOST=deck@committed.invalid\n", encoding="utf-8")
+        self.commit_env()
+        self.assert_refused()
+
+    def test_a_tracked_symlink_is_refused(self):
+        (self.repo / "deck.env").write_text("DECK_HOST=deck@committed.invalid\n", encoding="utf-8")
+        (self.repo / ".env").symlink_to("deck.env")
+        self.commit_env()
+        self.assert_refused()
+
+    def test_the_main_checkouts_tracked_file_is_refused_from_a_linked_worktree(self):
+        parent = Path(tempfile.mkdtemp(prefix="deck-linked-"))
+        self.addCleanup(shutil.rmtree, parent, ignore_errors=True)
+        tree = parent / "tree"
+        # The worktree's commit has the addon and no .env; the main checkout then commits one.
+        for args in (["add", "-A"], ["commit", "-m", "chore: addon"], ["worktree", "add", "--detach", str(tree)]):
+            subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
+        (self.repo / ".env").write_text("DECK_HOST=deck@committed.invalid\n", encoding="utf-8")
+        self.commit_env()
+        self.assert_refused(tree)
+
+    def test_an_untracked_symlink_to_a_tracked_file_is_refused(self):
+        (self.repo / "deck.env").write_text("DECK_HOST=deck@committed.invalid\n", encoding="utf-8")
+        for args in (["add", "deck.env"], ["commit", "-m", "chore: env"]):
+            subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
+        (self.repo / ".env").symlink_to("deck.env")
+        self.assert_refused()
+
+    def test_a_symlink_to_an_untracked_file_is_used(self):
+        (self.device / "own.env").write_text("DECK_HOST=deck@own.invalid\n", encoding="utf-8")
+        (self.repo / ".env").symlink_to(self.device / "own.env")
+        _, calls = self.status_over_ssh()
+        self.assertIn("deck@own.invalid", calls.read_text(encoding="utf-8"))
+
+    def test_an_untracked_file_is_used(self):
+        (self.repo / ".env").write_text("DECK_HOST=deck@own.invalid\n", encoding="utf-8")
+        _, calls = self.status_over_ssh()
+        self.assertIn("deck@own.invalid", calls.read_text(encoding="utf-8"))
 
 
 class TestResults(DeckTestCase):
@@ -437,6 +565,8 @@ class TestMatrix(DeckTestCase):
 SHA = "abc1234" + "0" * 33
 BUILD = "v1.2.0-4-gabc1234"
 OLD_BUILD = "v1.2.0-3-g9999999"
+RUN_AT = 1_800_000_000  # 2027, after every --since used here
+EARLIER = 1_600_000_000  # 2020
 CASES = ["Items: arrow shown", "Items: name shown"]
 
 
@@ -473,6 +603,7 @@ def saved_run(version=BUILD, cases=None, tags=("items",), not_run=(), **over) ->
         "successes": sum(c.get("ok") is True for c in cases),
         "failures": sum(c.get("ok") is False for c in cases),
         "addonVersion": version,
+        "timestamp": RUN_AT,
         "cases": lua_list(*cases),
         "selection": {
             "words": lua_list(*tags), "tags": lua_list(*tags), "ran": lua_list("Item rows"),
@@ -484,8 +615,8 @@ def saved_run(version=BUILD, cases=None, tags=("items",), not_run=(), **over) ->
 
 
 class TestCheck(DeckTestCase):
-    def device_run(self, run=None, folder="_retail_", installed=BUILD, bugs=None, smoke=BUILD):
-        suites = {"Smoke Test": {"successes": 3, "failures": 0, "addonVersion": smoke}}
+    def device_run(self, run=None, folder="_retail_", installed=BUILD, bugs=None, smoke=BUILD, smoke_at=RUN_AT):
+        suites = {"Smoke Test": {"successes": 3, "failures": 0, "addonVersion": smoke, "timestamp": smoke_at}}
         suites["Verify"] = saved_run() if run is None else run
         sv = {"AddonDB": {"global": {"testResults": suites}}}
         base = self.install(folder, sv=sv, bugs=bug_db() if bugs is None else bugs)
@@ -592,6 +723,39 @@ class TestCheck(DeckTestCase):
         row = self.graded()
         self.assertEqual(row["suites"]["Verify"]["status"], "missing")
         self.assertEqual(self.statuses(row)["S1"], "missing")
+
+    SINCE = ("--since", "2026-01-01T11:00:00Z")
+
+    def test_an_earlier_run_of_the_same_build_does_not_pass(self):
+        self.device_run(saved_run(timestamp=EARLIER), smoke_at=EARLIER)
+        row = self.graded(*self.SINCE)
+        self.assertEqual({n: s["status"] for n, s in row["suites"].items()}, {"Verify": "stale", "Smoke Test": "stale"})
+        self.assertEqual(self.statuses(row)["S1"], "missing")
+        the_plan = plan()
+        answers = {("S2", "retail"): {"answer": "pass"}}
+        graded = verify.grade_row(the_plan, row, the_plan["sha"], self.SINCE[1], answers)
+        self.assertEqual(graded["result"], "unverified", graded)
+        # With no start time there is nothing to compare with.
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_an_earlier_login_suite_does_not_pass(self):
+        self.device_run(smoke_at=EARLIER)
+        row = self.graded(*self.SINCE)
+        self.assertEqual(row["suites"]["Smoke Test"]["status"], "stale")
+        self.assertEqual(row["suites"]["Verify"]["status"], "pass")
+
+    def test_a_time_without_a_timestamp_is_the_device_local_time(self):
+        saved = "2026-01-01 05:00:00"  # 12:00Z at -07:00
+        self.device_run(saved_run(timestamp=None, time=saved))
+        path = self.device / "plan.json"
+        path.write_text(json.dumps(plan()), encoding="utf-8")
+        for offset, code in (("-0700", 0), ("+0000", 1)):
+            cp = self.run_deck("check", "--plan", str(path), *self.SINCE, DECK_FAKE_UTC_OFFSET=offset)
+            self.assertEqual(cp.returncode, code, offset + cp.stdout + cp.stderr)
+
+    def test_a_suite_with_no_readable_time_does_not_pass_a_since(self):
+        self.device_run(saved_run(timestamp=None))
+        self.assertEqual(self.graded(*self.SINCE)["suites"]["Verify"]["status"], "stale")
 
     def test_addon_errors_since(self):
         self.device_run(bugs=bug_db({"message": "Addon: boom", "time": 1_700_000_000, "counter": 1}))

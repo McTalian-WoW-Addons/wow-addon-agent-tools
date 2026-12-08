@@ -7,7 +7,8 @@ config between flavors.
 
 The device is any SSH host that keeps the game under ``<home>/<DECK_WOW_DIR>/<flavor
 folder>/`` (a Steam Deck in the usual case). Settings come from ``<repo>/.env`` and the
-environment:
+environment, which wins. A linked worktree without a ``.env`` reads the main checkout's. A ``.env``
+that git tracks, or that links to a tracked file, is refused: it would let a branch choose the host.
 
   DECK_HOST           ssh target, e.g. deck@mydeck.local (required)
   DECK_WOW_DIR        game root relative to the remote home (default: World of Warcraft)
@@ -62,11 +63,33 @@ CASE_RANK = ("fail", "not-run", "missing", "skipped", "pass")
 # --------------------------------------------------------------------------
 
 
-def load_env_file(root: Path) -> dict[str, str]:
-    """Read simple KEY=VALUE lines from ``<root>/.env``; comments and blanks are skipped."""
-    out: dict[str, str] = {}
+def main_checkout(root: Path) -> Path | None:
+    """The main checkout when *root* is a linked worktree, else None."""
+    dirs = C.run(["git", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], cwd=root)
+    lines = dirs.stdout.splitlines()
+    if dirs.returncode != 0 or len(lines) != 2 or lines[0] == lines[1]:
+        return None
+    listed = C.run(["git", "worktree", "list", "--porcelain"], cwd=root)
+    first = listed.stdout.partition("\n")[0]
+    return Path(first.removeprefix("worktree ")) if first.startswith("worktree ") else None
+
+
+def find_env_file(root: Path) -> Path | None:
+    """``<root>/.env``, else in a linked worktree the main checkout's; None when neither is there."""
     path = root / ".env"
-    if not path.is_file():
+    if path.is_file():
+        return path
+    main = main_checkout(root)
+    if main is not None and (main / ".env").is_file():
+        return main / ".env"
+    return None
+
+
+def load_env_file(root: Path) -> dict[str, str]:
+    """Read simple KEY=VALUE lines from the ``.env`` of *root*; comments and blanks are skipped."""
+    out: dict[str, str] = {}
+    path = find_env_file(root)
+    if path is None:
         return out
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
@@ -77,8 +100,33 @@ def load_env_file(root: Path) -> dict[str, str]:
     return out
 
 
+def is_tracked(path: Path) -> bool:
+    """Whether the repository holding *path*, if any, tracks it."""
+    if not path.parent.is_dir():
+        return False
+    command = ["git", "--literal-pathspecs", "ls-files", "--error-unmatch", "--", path.name]
+    return C.run(command, cwd=path.parent).returncode == 0
+
+
+def refuse_tracked_env(path: Path) -> None:
+    """Stop before anything is read from a ``.env`` that is, or links to, a committed file."""
+    if not os.path.lexists(path):
+        return
+    if is_tracked(path) or is_tracked(Path(os.path.realpath(path))):
+        C.die(
+            f"{path} is, or links to, a file git tracks, so a branch could choose the device; "
+            "keep .env untracked and ignored",
+            C.USAGE,
+        )
+
+
 class Settings:
     def __init__(self, root: Path, environ: dict[str, str] | None = None) -> None:
+        # The root's own even when it leads nowhere, then the file that will be read.
+        refuse_tracked_env(root / ".env")
+        self.env_file = find_env_file(root)
+        if self.env_file is not None:
+            refuse_tracked_env(self.env_file)
         env = load_env_file(root)
         env.update(os.environ if environ is None else environ)
         self.root = root
@@ -255,7 +303,7 @@ def make_transport(settings: Settings) -> Transport:
         return LocalTransport(Path(settings.local_root), settings.fake_processes, settings.fake_utc_offset)
     if not settings.host:
         C.die(
-            f"DECK_HOST is not set (looked in the environment and {settings.root / '.env'}; "
+            f"DECK_HOST is not set (looked in the environment and {settings.env_file or settings.root / '.env'}; "
             "put it there, e.g. DECK_HOST=deck@mydeck.local)",
             C.USAGE,
         )
@@ -438,7 +486,8 @@ def cmd_status(args: argparse.Namespace) -> int:
             for module in r["addons"][1:]:
                 print(f"{'':25} {module['name']}: {_version_label(module['version'])}")
 
-    C.emit({"addon": dev.addon, "addons": dev.addons, "flavors": rows}, args.json, _text)
+    env_file = str(dev.s.env_file) if dev.s.env_file else None
+    C.emit({"addon": dev.addon, "addons": dev.addons, "envFile": env_file, "flavors": rows}, args.json, _text)
     return C.OK
 
 
@@ -491,6 +540,7 @@ def collect_results(dev: Device, flavor: dict, path: str) -> dict | None:
             continue
         out[name] = {
             "time": entry.get("time"),
+            "timestamp": entry.get("timestamp"),
             "addonVersion": entry.get("addonVersion"),
             "interface": entry.get("interface"),
             "successes": entry.get("successes"),
@@ -824,15 +874,27 @@ def built_from(version: str, sha: str) -> bool:
     return f"-g{sha[:7].lower()}" in version.lower()
 
 
-def grade_suite(saved: dict | None, installed: str | None, sha: str, finishes: bool) -> dict:
-    """One saved suite; *finishes* means it must end with counts, as a verify run does."""
+def saved_before(saved: dict, since: float, offset: timedelta) -> bool:
+    """Whether a suite's run is not known to have started at or after *since*. ``timestamp`` is
+    epoch seconds; without it ``time`` is the device's local time."""
+    when = entry_time(saved["timestamp"], offset)
+    if when is None:
+        when = entry_time(saved["time"], offset)
+    return when is None or when < since
+
+
+def grade_suite(
+    saved: dict | None, installed: str | None, sha: str, finishes: bool, early: bool = False
+) -> dict:
+    """One saved suite; *finishes* means it must end with counts, as a verify run does, and
+    *early* that it was saved before this run."""
     if saved is None:
         return {
             "status": "missing", "successes": None, "failures": None,
             "running": False, "stale": False, "selection": None,
         }  # fmt: skip
     version = saved["addonVersion"]
-    stale = not isinstance(version, str) or version != installed or not built_from(version, sha)
+    stale = early or not isinstance(version, str) or version != installed or not built_from(version, sha)
     if saved["running"] or (finishes and saved["successes"] is None):
         status = "partial"
     elif stale:
@@ -911,12 +973,15 @@ def grade_flavor(
     saved = collect_results(dev, flavor, path)
     if saved is None and names:
         reasons.append("no saved variables (reload the game first)")
+    offset = dev.t.utc_offset() if since is not None else timedelta()
     for suite_name in names:
         entry = (saved or {}).get(suite_name)
-        suite = grade_suite(entry, version, sha, suite_name in main or suite_name in graded)
+        early = entry is not None and since is not None and saved_before(entry, since, offset)
+        suite = grade_suite(entry, version, sha, suite_name in main or suite_name in graded, early)
         row["suites"][suite_name] = suite
         if suite["status"] != "pass":
-            reasons.append(f"suite {suite_name}: {suite['status']}")
+            when = " (not saved since --since)" if early else ""
+            reasons.append(f"suite {suite_name}: {suite['status']}{when}")
         if suite["stale"]:
             row["fresh"] = False
 
@@ -1183,7 +1248,9 @@ def main() -> int:
     p.add_argument("--plan", type=Path, required=True, help="plan JSON, as verify.py extract prints it")
     p.add_argument("--flavors", help="default: the flavors the plan requires")
     p.add_argument("--expect-sha", help="commit the build must come from (default: the plan's sha)")
-    p.add_argument("--since", help="only count errors at or after this ISO time (UTC when no zone)")
+    p.add_argument(
+        "--since", help="only suites and errors saved at or after this ISO time (UTC when no zone)"
+    )
     p.add_argument("--path", default=RESULTS_PATH)
     p = add("companions", cmd_companions, "copy BugGrabber/BugSack from one flavor into others")
     p.add_argument("--from", dest="source", required=True)
