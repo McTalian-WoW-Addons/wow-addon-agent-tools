@@ -8,7 +8,7 @@ config between flavors.
 The device is any SSH host that keeps the game under ``<home>/<DECK_WOW_DIR>/<flavor
 folder>/`` (a Steam Deck in the usual case). Settings come from ``<repo>/.env`` and the
 environment, which wins. A linked worktree without a ``.env`` reads the main checkout's. A ``.env``
-that git tracks is refused: it would let a branch choose the host.
+that git tracks, or that links to a tracked file, is refused: it would let a branch choose the host.
 
   DECK_HOST           ssh target, e.g. deck@mydeck.local (required)
   DECK_WOW_DIR        game root relative to the remote home (default: World of Warcraft)
@@ -100,13 +100,21 @@ def load_env_file(root: Path) -> dict[str, str]:
     return out
 
 
-def refuse_tracked_env(root: Path) -> None:
-    """Stop before anything is read from a ``.env`` that came with the checked-out commit."""
-    if not os.path.lexists(root / ".env"):
+def is_tracked(path: Path) -> bool:
+    """Whether the repository holding *path*, if any, tracks it."""
+    if not path.parent.is_dir():
+        return False
+    command = ["git", "--literal-pathspecs", "ls-files", "--error-unmatch", "--", path.name]
+    return C.run(command, cwd=path.parent).returncode == 0
+
+
+def refuse_tracked_env(path: Path) -> None:
+    """Stop before anything is read from a ``.env`` that is, or links to, a committed file."""
+    if not os.path.lexists(path):
         return
-    if C.run(["git", "ls-files", "--error-unmatch", "--", ".env"], cwd=root).returncode == 0:
+    if is_tracked(path) or is_tracked(Path(os.path.realpath(path))):
         C.die(
-            f"{root / '.env'} is tracked by git, so a branch could choose the device; "
+            f"{path} is, or links to, a file git tracks, so a branch could choose the device; "
             "keep .env untracked and ignored",
             C.USAGE,
         )
@@ -114,8 +122,11 @@ def refuse_tracked_env(root: Path) -> None:
 
 class Settings:
     def __init__(self, root: Path, environ: dict[str, str] | None = None) -> None:
-        refuse_tracked_env(root)
+        # The root's own even when it leads nowhere, then the file that will be read.
+        refuse_tracked_env(root / ".env")
         self.env_file = find_env_file(root)
+        if self.env_file is not None:
+            refuse_tracked_env(self.env_file)
         env = load_env_file(root)
         env.update(os.environ if environ is None else environ)
         self.root = root

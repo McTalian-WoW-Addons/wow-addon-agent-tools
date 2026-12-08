@@ -199,19 +199,19 @@ class TestEnvFile(DeckTestCase):
 class TestTrackedEnvFile(DeckTestCase):
     """A committed ``.env`` would choose the host for whoever checks the branch out."""
 
-    def status_over_ssh(self) -> tuple[subprocess.CompletedProcess, Path]:
+    def status_over_ssh(self, cwd: Path | None = None) -> tuple[subprocess.CompletedProcess, Path]:
         calls = self.device / "ssh-calls"
         bin_dir = self.device / "bin"
         _helpers.shim(bin_dir, "ssh", f'echo "$*" >> "{calls}"\nexit 1')
         env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
-        return _helpers.run_script("deck.py", "status", cwd=self.repo, env=env), calls
+        return _helpers.run_script("deck.py", "status", cwd=cwd or self.repo, env=env), calls
 
     def commit_env(self) -> None:
         for args in (["add", "-f", ".env"], ["commit", "-m", "chore: env"]):
             subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
 
-    def assert_refused(self) -> None:
-        cp, calls = self.status_over_ssh()
+    def assert_refused(self, cwd: Path | None = None) -> None:
+        cp, calls = self.status_over_ssh(cwd)
         self.assertEqual(cp.returncode, 2, cp.stdout + cp.stderr)
         self.assertIn("tracked", cp.stderr)
         self.assertFalse(calls.exists(), "connected to the host the tracked file names")
@@ -226,6 +226,30 @@ class TestTrackedEnvFile(DeckTestCase):
         (self.repo / ".env").symlink_to("deck.env")
         self.commit_env()
         self.assert_refused()
+
+    def test_the_main_checkouts_tracked_file_is_refused_from_a_linked_worktree(self):
+        parent = Path(tempfile.mkdtemp(prefix="deck-linked-"))
+        self.addCleanup(shutil.rmtree, parent, ignore_errors=True)
+        tree = parent / "tree"
+        # The worktree's commit has the addon and no .env; the main checkout then commits one.
+        for args in (["add", "-A"], ["commit", "-m", "chore: addon"], ["worktree", "add", "--detach", str(tree)]):
+            subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
+        (self.repo / ".env").write_text("DECK_HOST=deck@committed.invalid\n", encoding="utf-8")
+        self.commit_env()
+        self.assert_refused(tree)
+
+    def test_an_untracked_symlink_to_a_tracked_file_is_refused(self):
+        (self.repo / "deck.env").write_text("DECK_HOST=deck@committed.invalid\n", encoding="utf-8")
+        for args in (["add", "deck.env"], ["commit", "-m", "chore: env"]):
+            subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
+        (self.repo / ".env").symlink_to("deck.env")
+        self.assert_refused()
+
+    def test_a_symlink_to_an_untracked_file_is_used(self):
+        (self.device / "own.env").write_text("DECK_HOST=deck@own.invalid\n", encoding="utf-8")
+        (self.repo / ".env").symlink_to(self.device / "own.env")
+        _, calls = self.status_over_ssh()
+        self.assertIn("deck@own.invalid", calls.read_text(encoding="utf-8"))
 
     def test_an_untracked_file_is_used(self):
         (self.repo / ".env").write_text("DECK_HOST=deck@own.invalid\n", encoding="utf-8")

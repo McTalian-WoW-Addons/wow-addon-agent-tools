@@ -27,7 +27,7 @@ Reuse `SHA`, `MAIN`, `TREE`, `START` and file paths as literal values. Write fil
 
    Before any `deck.py` call: if `<TREE>/.env` exists, even as a broken symlink, stop.
 
-4. **Deploy**: run every `deck.py` call with `TREE` as the working directory. `deck.py status --json` first: show `envFile`; stop if `DECK_HOST` is unset. Then `deck.py deploy`; stop if `<TREE>/.env` exists now. Set `START` from `date -u +%Y-%m-%dT%H:%M:%SZ`.
+4. **Deploy**: run every `deck.py` call in `TREE`. `deck.py status --json` first: show `envFile`; stop if `DECK_HOST` is unset. Then `deck.py deploy`; stop if `<TREE>/.env` exists now. Set `START` from `date -u +%Y-%m-%dT%H:%M:%SZ`.
 5. **Each flavor** the plan requires (or each one named in the arguments), one at a time:
    - Not installed on the device: say it is not verified and run only the `check`.
    - Give the user, in one message: log in or `/reload` first; the exact chat line `<command.base> <flavor words>`; the end action (click **Reload**, or type `/reload` when `endsWith` is `reload-typed`); the `steps` or `suggestedStep` of every scenario for this flavor that is not `scripted`, then `/reload` again after doing them. With `command` null: log in or `/reload`, do the steps, `/reload`. Wait for "done".
@@ -37,7 +37,7 @@ Reuse `SHA`, `MAIN`, `TREE`, `START` and file paths as literal values. Write fil
      deck.py check --plan <PLAN> --flavors <f> --expect-sha <SHA> --since <START> --json > <dir>/check-<f>-<n-th>.json
      ```
 
-   - Not `ok`: show its `reasons` and failed cases, and offer a retry of this flavor.
+   - Not `ok`: show its `reasons` and failed cases, and offer a retry of this flavor. A `stale` suite: read `REFERENCE.md` first.
    - Ask about every scenario of this flavor that is not `scripted` with AskUserQuestion: pass / fail / not checked, keeping any note. Never fill in an answer the user did not give.
 6. **Record**: write `<ANSWERS>` as `{"pr":<n>,"sha":"<SHA>","answers":[{"scenario":"<id>","flavor":"<f>","answer":"pass|fail|not-checked","note":""}]}`, one row per scenario and flavor. Pass every check file, oldest first; leave out `--eyeball` when there are no answers. Run it on failures too.
 
@@ -45,7 +45,7 @@ Reuse `SHA`, `MAIN`, `TREE`, `START` and file paths as literal values. Write fil
    verify.py record --pr <n> --sha <SHA> --plan <PLAN> --check <file> --check <file> --eyeball <ANSWERS>
    ```
 
-   Report `commentUrl` and `state`, and name each required flavor that is not verified. Refused for a moved head: ask before adding `--allow-old`.
+   Report `commentUrl`, `state` and each required flavor not verified. Refused for a moved head: ask before adding `--allow-old`.
 7. **Teardown**, also after any stop once `TREE` exists: `git -C <MAIN> worktree remove <TREE>`. Never `--force`; when git refuses, report why and keep it.
 
 A flavor is verified only by an `ok` `deck.py check` of this run at `SHA`.
@@ -58,7 +58,7 @@ deck.py status
 deck.py deploy
 ```
 
-Keep `START`; every later read filters errors to times after it. Name any flavor that is not installed: it cannot be verified from the device.
+Keep `START`; every later read filters errors to times after it. Name any flavor that is not installed: it cannot be verified.
 
 ## 2. Per flavor, with the user
 
@@ -81,7 +81,7 @@ deck.py bugs --flavor <name> --since "$START"
 
 A suite whose `addonVersion` differs from the `deck.py status` version is stale: have the user run that flavor again. `results` and `matrix` do not flag it.
 
-Exit 1 from `results` means a suite has failures; from `bugs`, an error naming a repo addon since `START`. Print the `FAILED:` lines and each error message in full. For skipped results, the addon's own log and failures, read `${CLAUDE_PLUGIN_ROOT}/skills/flavor-verify/REFERENCE.md`.
+Exit 1 from `results` means a suite has failures; from `bugs`, an error naming a repo addon since `START`. Print the `FAILED:` lines and each error message in full. For stale or skipped results, the addon's own log and failures, read `${CLAUDE_PLUGIN_ROOT}/skills/flavor-verify/REFERENCE.md`.
 
 ## 4. When every flavor is done
 
