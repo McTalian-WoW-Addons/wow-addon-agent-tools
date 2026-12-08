@@ -24,6 +24,9 @@ OK: int = 0
 FAIL: int = 1
 USAGE: int = 2
 
+# A check that a missing command stopped: neither passed nor failed.
+CHECK_NOT_RUN: str = "NOT RUN"
+
 PUBLISHING_TYPES: tuple[str, ...] = ("feat", "fix", "perf", "locale", "toc")
 DEV_TYPES: tuple[str, ...] = ("build", "chore", "ci", "docs", "refactor", "style", "test")
 ALL_TYPES: tuple[str, ...] = PUBLISHING_TYPES + DEV_TYPES + ("revert",)

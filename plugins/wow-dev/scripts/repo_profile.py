@@ -213,9 +213,9 @@ def _load_verify(root: Path, verify: object) -> dict:
     }
 
 
-def _trunk_cmd(root: Path) -> str:
+def trunk_launcher(root: Path) -> str:
     """Repo-local launcher when present, else the global CLI."""
-    return "./trunk check --no-fix" if (root / "trunk").is_file() else "trunk check --no-fix"
+    return "./trunk" if (root / "trunk").is_file() else "trunk"
 
 
 def _build_checks(root: Path, kind: str, make_targets: list[str], has: dict) -> list[dict]:
@@ -233,7 +233,7 @@ def _build_checks(root: Path, kind: str, make_targets: list[str], has: dict) -> 
         if "check_untracked_files" in make_targets:
             checks.append({"name": "untracked", "cmd": "make check_untracked_files"})
     if has["trunk"]:
-        checks.append({"name": "trunk", "cmd": _trunk_cmd(root)})
+        checks.append({"name": "trunk", "cmd": f"{trunk_launcher(root)} check --no-fix"})
     return checks
 
 

@@ -210,7 +210,6 @@ class EnvTests(RepoTestCase):
         result = self.env(self.root, WOW_UI_SOURCE=str(self.root / "missing"))
         self.assertFalse(result["wowUiSource"]["present"])
         self.assertEqual(set(result["wowUiSource"]["refs"].values()), {False})
-        self.assertFalse(result["trunk"])
         self.assertFalse(result["deckConfigured"])
 
     def test_wow_ui_source_refs(self):

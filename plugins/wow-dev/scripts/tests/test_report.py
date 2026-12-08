@@ -42,10 +42,19 @@ def found(problem: str, line: int = 1, severity: str = "must", reviewer: str = "
 
 class LimitNoteTests(unittest.TestCase):
     def test_a_run_with_no_process_limit_is_named_in_the_report(self) -> None:
-        env = {key: True for key in ("busted", "wbt", "trunk", "deckConfigured")}
+        env = {key: True for key in ("busted", "wbt", "deckConfigured")}
         env["wowUiSource"] = {"present": True, "refs": {}}
-        self.assertIn("time limit only", " ".join(report._toolchain(env, [], "time only")))
-        self.assertEqual(report._toolchain(env, [], "systemd scope"), [])
+        self.assertIn("time limit only", " ".join(report._toolchain(env, [], [], "time only")))
+        self.assertEqual(report._toolchain(env, [], [], "systemd scope"), [])
+
+
+class ToolchainNoteTests(unittest.TestCase):
+    def test_a_check_that_passed_gets_no_note_that_it_cannot_run(self) -> None:
+        env = {key: False for key in ("busted", "wbt")} | {"deckConfigured": True}
+        env["wowUiSource"] = {"present": True, "refs": {}}
+        checks = [{"name": n, "cmd": f"make {n}", "status": "PASS"} for n in ("test", "toc", "trunk")]
+        self.assertEqual(report._toolchain(env, [], checks), [])
+        self.assertEqual(len(report._toolchain(env, [], [])), 2)
 
 
 class RoundTestCase(unittest.TestCase):
@@ -123,6 +132,17 @@ class RoundTestCase(unittest.TestCase):
         self.write("fanout-1.json", result)
         self.plan()
         return self.render()
+
+
+class MissingCommandTests(RoundTestCase):
+    def test_it_is_no_finding_and_no_pass(self):
+        self.head = commit(self.root, "Makefile", "test:\n\tno-such-tool-124\n")
+        result, body = self.first_round(fanout())
+        self.assertEqual((result["verdict"], result["findings"]), ("incomplete", []))
+        self.assertEqual(result["didNotRun"], ["test check"])
+        self.assertIn("| test | NOT RUN — command not found |", body)
+        self.assertIn("did not run: test check", body.split("\n")[1])
+        self.assertIn("the test check did not run: `make test`", body)
 
 
 class ScopeTests(RoundTestCase):

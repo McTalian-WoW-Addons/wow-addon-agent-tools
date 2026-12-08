@@ -281,6 +281,58 @@ class TestRunCapped(unittest.TestCase):
         self.assertEqual(set(seen), {signal.SIG_IGN})
 
 
+class TestMissingCommand(unittest.TestCase):
+    MAKEFILE = (
+        "direct:\n\tno-such-tool-124\n"
+        "script:\n\t@sh -c 'exit 127'\n"
+        "nested:\n\t@$(MAKE) direct\n"
+        "ignored:\n\t-no-such-tool-124\n\t@exit 1\n"
+        "mixed: direct broken\n"
+        "broken:\n\t@exit 1\n"
+    )
+
+    def run_check(self, cmd, *flags):
+        root = _helpers.fixture_repo("addon_full", commits=ADDON_FULL_COMMITS)
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        _helpers._write_file(root, "Makefile", self.MAKEFILE)
+        _helpers._write_file(root, ".claude/repo.json", json.dumps({"checks": [{"name": "one", "cmd": cmd}]}))
+        cp = _helpers.run_script("checks.py", "--root", str(root), "--json", *flags, cwd=root)
+        return root, cp.returncode, _helpers.json_out(cp)
+
+    def test_a_missing_command_is_not_run_and_never_ok(self):
+        for cmd in ("no-such-tool-124", "make direct", "make script", "make nested"):
+            with self.subTest(cmd=cmd):
+                root, code, out = self.run_check(cmd)
+                self.assertEqual((out["checks"][0]["status"], out["ok"], code), (C.CHECK_NOT_RUN, False, C.FAIL))
+                self.assertFalse(json.loads(_record_path(root).read_text(encoding="utf-8"))["ok"])
+
+    def test_a_capped_run_sees_it_too(self):
+        _, _, out = self.run_check("make direct", "--capped")
+        self.assertEqual(out["checks"][0]["status"], C.CHECK_NOT_RUN)
+
+    def test_a_check_that_also_fails_stays_failed(self):
+        for cmd in ("exit 1", "make broken", "make ignored", "make -k mixed"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.run_check(cmd)[2]["checks"][0]["status"], "FAIL")
+
+
+class TestFmtLauncher(unittest.TestCase):
+    def test_fmt_uses_the_trunk_on_path_without_a_local_one(self):
+        root = _helpers.fixture_repo("addon_full", commits=ADDON_FULL_COMMITS)
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        (root / "trunk").unlink()
+        _helpers._write_file(root, ".trunk/trunk.yaml", "version: 0.1\n")
+        with tempfile.TemporaryDirectory() as bin_dir:
+            tool = Path(bin_dir) / "trunk"
+            tool.write_text('#!/bin/sh\necho "$@" >> trunk-calls\n', encoding="utf-8")
+            tool.chmod(0o755)
+            env = _env_with(PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+            args = ("--root", str(root), "--only", "trunk", "--fmt", "--json")
+            cp = _helpers.run_script("checks.py", *args, cwd=root, env=env)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertEqual((root / "trunk-calls").read_text(encoding="utf-8"), "fmt\ncheck --no-fix\n")
+
+
 class TestJsonShape(unittest.TestCase):
     def test_json_shape(self):
         root = _helpers.fixture_repo("addon_full", commits=ADDON_FULL_COMMITS)

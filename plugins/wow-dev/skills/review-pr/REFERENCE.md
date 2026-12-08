@@ -47,13 +47,13 @@ Only comments by the authenticated user count. Label: `wow-dev:reviewing`. Verdi
 | Verdict | When | `wow-dev/review` |
 | --- | --- | --- |
 | Changes needed | any `must` or `should` finding; a `false` claim is one | failure |
-| Incomplete | no such finding, but a selected reviewer or the claim sweep did not run, or the checks of a fork PR | error |
+| Incomplete | no such finding, but a selected reviewer or the claim sweep did not run, or a check was `NOT RUN` | error |
 | Clean — needs in-game check | neither, and a flavor is required | success |
 | Clean | neither, and none is | success |
 
 A failed CI check on the head is a `must` finding. A pending one blocks no verdict: the report's first line says it is pending, and on a clean verdict the `wow-dev/review` description adds `; CI pending`. A newer check run of the same app, workflow and name replaces the older one; rows that then share a name are merged into one with the worst status. The `wow-dev` statuses are left out. `render` reads CI each time it runs.
 
-A round where something did not run is marked `complete=no`, whatever its verdict, so the next round is full. To finish an Incomplete one, run the review again. A fork PR's review cannot be Clean: its checks never run here.
+A round where a reviewer or the claim sweep did not run is marked `complete=no`, whatever its verdict, so the next round is full. To finish an Incomplete one, run the review again. A fork PR's review cannot be Clean: its checks never run here.
 
 ## Fork PRs
 
