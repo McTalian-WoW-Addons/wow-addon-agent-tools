@@ -262,13 +262,15 @@ def head(number: int, expect: str) -> dict:
 # checkout, build-tree
 # --------------------------------------------------------------------------
 
-# uv runs the interpreter these name, from any directory it is started in.
-_NEVER_ON_DISK = (".venv", ".python-version", ".python-versions", "uv.toml")
+# uv takes an interpreter or settings from the first four in the directory it starts
+# in. Without a HEAD file no directory is a repository with a configuration of its own.
+_NEVER_ON_DISK = (".venv", ".python-version", ".python-versions", "uv.toml", "HEAD", "pyproject.toml")
 
 
-def _fork_clone(root: Path, tree: Path, share: bool = True) -> None:
+def _fork_clone(root: Path, tree: Path, share: bool = True, keep: tuple[str, ...] = ()) -> None:
     """An empty repository at *tree* with none of *root*'s configuration, marked
-    before any of the fork's content reaches it. ``share`` borrows *root*'s objects."""
+    before any of the fork's content reaches it. ``share`` borrows *root*'s objects;
+    ``keep`` names files of ``_NEVER_ON_DISK`` to write after all."""
     if tree.resolve().is_relative_to(root.resolve()):
         C.die(f"a fork PR's tree must be outside {root}: {tree}", C.USAGE)
     if tree.exists():
@@ -286,7 +288,8 @@ def _fork_clone(root: Path, tree: Path, share: bool = True) -> None:
     for key, value in (("core.hooksPath", os.devnull), ("core.symlinks", "false"),
                        ("core.sparseCheckout", "true"), ("core.sparseCheckoutCone", "false")):  # fmt: skip
         _git(tree, "config", key, value)
-    patterns = ["/*", *(f"!{name}{end}" for name in _NEVER_ON_DISK for end in ("", "/"))]
+    left_off = [name for name in _NEVER_ON_DISK if name not in keep]
+    patterns = ["/*", *(f"!{name}{end}" for name in left_off for end in ("", "/"))]
     (git_dir / "info").mkdir(exist_ok=True)
     (git_dir / "info" / "sparse-checkout").write_text("\n".join(patterns) + "\n", encoding="utf-8")
     _git(tree, "remote", "add", "origin", url)
@@ -332,7 +335,8 @@ def build_tree(root: Path, number: int, sha: str, path: Path, approved_fork: boo
         _git(root, "worktree", "add", "--detach", str(path), sha)
         return {"tree": str(path), "sha": sha, "fork": False}
     # Its own objects and the tags: the build tool reads both for the version.
-    _fork_clone(root, path, share=False)
+    # A build may need its pyproject.toml, and the owner has said it may run.
+    _fork_clone(root, path, share=False, keep=("pyproject.toml",))
     _git(path, "fetch", "--quiet", "--tags", "--no-recurse-submodules", "origin", f"refs/pull/{number}/head")
     _git(path, "checkout", "--quiet", "--detach", sha)
     main = _git(root, "worktree", "list", "--porcelain").split("\n", 1)[0].removeprefix("worktree ")

@@ -51,6 +51,14 @@ class ForkCase(unittest.TestCase):
             "sub/.venv/bin/python": script,
             ".python-version": "./.venv/bin/python3\n",
             "uv.toml": "\n",
+            "pyproject.toml": "[tool.uv]\n",
+            "sub/pyproject.toml": "[tool.uv]\n",
+            # The layout git takes for a repository of its own.
+            "nested/HEAD": "ref: refs/heads/main\n",
+            "nested/config": "[core]\n\tbare = true\n",
+            "nested/objects/keep": "",
+            "nested/refs/keep": "",
+            "A/locale/enUS.lua": "local L = {}\n--#region 1.0.0\n--#endregion\n",
             "one.lua": "one\n",
             "A/A.toc": "## Interface: 120000\n## SavedVariables: ADB\n",
             # The branch's own profile can name any shell command as a check.
@@ -148,6 +156,55 @@ class ForkTests(ForkCase):
                 self.assertIn("No findings.", body)
                 self.assertFalse(self.ran.exists(), "the fork PR's code ran")
 
+    def test_a_review_tree_holds_no_pyproject(self):
+        self.checkout()
+        for name in ("pyproject.toml", "sub/pyproject.toml"):
+            self.assertFalse((self.tree / name).exists(), name)
+        self.assertEqual(git(self.tree, "show", "HEAD:pyproject.toml").strip(), "[tool.uv]")
+
+    def test_no_directory_of_the_tree_is_a_repository_of_its_own(self):
+        self.checkout()
+        found = git(self.tree / "nested", "rev-parse", "--absolute-git-dir").strip()
+        self.assertEqual(found, str(self.tree / ".git"))
+
+    def test_scripts_refuse_when_git_cannot_say_what_the_tree_is(self):
+        self.checkout()
+        (self.tree / ".git" / "config").write_text("[broken\n", encoding="utf-8")
+        proc = self.script("checks.py", "--root", str(self.tree))
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("never executed", proc.stderr)
+        self.assertFalse(self.ran.exists(), "the fork PR's code ran")
+
+    def test_i18n_add_writes_nothing_in_the_tree(self):
+        self.checkout()
+        proc = self.script("i18n.py", "add", "--key", "K", "--text", "t", cwd=self.tree)
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(git(self.tree, "status", "--porcelain"), "")
+
+    def test_the_proposer_is_told_not_to_execute(self):
+        self.checkout()
+        scope = self.ok("report.py", "scope", "--pr", "7", "--work", str(self.work), "--root", str(self.tree))
+        self.assertEqual(scope["proposer"]["execution"], "forbidden")
+
+    def test_a_later_pass_stays_a_fork_for_the_reviewers(self):
+        self.checkout()
+        at = ["--pr", "7", "--work", str(self.work), "--root", str(self.tree)]
+        self.ok("report.py", "scope", *at)
+        # A new head, reported this time as from this repository.
+        git(self.root, "fetch", "-q", "origin", "refs/pull/7/head")
+        git(self.root, "-c", "core.hooksPath=/dev/null", "switch", "-q", "--detach", "FETCH_HEAD")
+        (self.root / "two.lua").write_text("two\n", encoding="utf-8")
+        git(self.root, "-c", "core.hooksPath=/dev/null", "add", "-f", "two.lua")
+        git(self.root, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "feat: more")
+        self.sha = git(self.root, "rev-parse", "HEAD").strip()
+        git(self.root, "-c", "core.hooksPath=/dev/null", "push", "-q", "origin", "HEAD:refs/pull/7/head")
+        self.fork = False
+        self.gh()
+        self.ok("review.py", "checkout", "--pr", "7", "--work", str(self.work), "--root", str(self.tree), "--json")
+        scope = self.ok("report.py", "scope", *at, "--rescope")
+        self.assertIs(scope["workflowArgs"]["fork"], True)
+        self.assertEqual(scope["proposer"]["execution"], "forbidden")
+
     def test_the_scripts_that_run_targets_refuse_the_tree(self):
         self.checkout()
         for argv in (
@@ -198,6 +255,9 @@ class ForkTests(ForkCase):
         for name in (".venv", ".python-version", "uv.toml"):
             self.assertFalse((self.tree / name).exists(), name)
         self.assertFalse((self.tree / "link").is_symlink())
+        # The approved build may need it; uv is started with --no-config.
+        self.assertTrue((self.tree / "pyproject.toml").is_file())
+        self.assertFalse((self.tree / "nested" / "HEAD").exists())
         self.assertFalse(self.ran.exists(), "making the tree ran the fork PR's code")
         for argv in (("checks.py",), ("i18n.py", "check")):
             self.assertIn("never executed", self.script(*argv, cwd=self.tree).stderr)

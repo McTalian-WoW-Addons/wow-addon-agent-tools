@@ -21,7 +21,7 @@ gh issue view <issue-number> --json title,body,labels,comments
 ```
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/repo_profile.py" --json
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/repo_profile.py" --json
 ```
 
 Batch every blocking question into one `AskUserQuestion` call. Record `ASKED=true` if any
@@ -76,7 +76,7 @@ Loop findings back to the owner once, then continue.
 Run in `TREE`:
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/checks.py" --json
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/checks.py" --json
 ```
 
 `ok:false` stops the pipeline. Do not retry with `--only`.
@@ -97,13 +97,13 @@ until fixed and re-reviewed.
 Run in `TREE`:
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" touches-packaged --staged
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" touches-packaged --staged
 ```
 
 Commit using the type from the previous command's output.
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" lint-commits origin/main..HEAD
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" lint-commits origin/main..HEAD
 ```
 
 If `ASKED=true` or `--manual-check`: **Hard stop.** Show the commit log, the diff stat,
@@ -122,14 +122,14 @@ git push -u origin HEAD
 ```
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" create --title "<title>" --body-file <file>
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" create --title "<title>" --body-file <file>
 ```
 
 The PR body includes `Closes #N` and no test results CI enforces
 (`${CLAUDE_PLUGIN_ROOT}/skills/git-workflow/SKILL.md` §Open PR).
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" labels <pr-number>
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" labels <pr-number>
 ```
 
 If the diff added keys under `--#region next`, run `/wow-dev:git-workflow` §Resolve the

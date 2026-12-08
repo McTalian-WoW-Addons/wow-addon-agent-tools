@@ -9,7 +9,7 @@ disable-model-invocation: true
 ## 1. Profile
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/repo_profile.py" --json
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/repo_profile.py" --json
 ```
 
 Use `kind`, `addonDir`, `addons`, `has.*`, and `makeTargets` from the output for every later step.
@@ -83,7 +83,7 @@ Append these two lines to `.gitignore` before any check runs and writes a record
 ## 7. Verify
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/doclint.py" --root "${CLAUDE_PROJECT_DIR}"
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/doclint.py" --root "${CLAUDE_PROJECT_DIR}"
 wc -c CLAUDE.md
 ```
 

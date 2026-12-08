@@ -14,15 +14,15 @@ effort: low
 ## Procedure
 1. Check freshness:
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/wow_api.py" branches
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/wow_api.py" branches
 ```
 2. Per symbol:
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/wow_api.py" find <Symbol> --repo-flavors --usages 5
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/wow_api.py" find <Symbol> --repo-flavors --usages 5
 ```
 3. For each flavor where the symbol is present and arity differs:
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/wow_api.py" show <Symbol> --flavor <name>
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/wow_api.py" show <Symbol> --flavor <name>
 ```
 4. Read 1-2 returned usage sites to confirm the calling pattern.
 5. Build the output table, one row per symbol.

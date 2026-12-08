@@ -18,13 +18,13 @@ For a string used by another `addons` entry (`repo_profile.py`), append `--addon
 ## Add a new key
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/i18n.py" add --key "<Key>" --text "<text>"
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/i18n.py" add --key "<Key>" --text "<text>"
 ```
 
 Then verify:
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/i18n.py" check
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/i18n.py" check
 ```
 
 Pass `--version X.Y.Z` only to force a versioned region (backfills); never for new work.
@@ -34,7 +34,7 @@ Pass `--version X.Y.Z` only to force a versioned region (backfills); never for n
 Before editing any `L["Key"]` value in `enUS.lua`, look for translations:
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/i18n.py" translations --key "<Key>"
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/i18n.py" translations --key "<Key>"
 ```
 
 | Exit | Meaning | Action |

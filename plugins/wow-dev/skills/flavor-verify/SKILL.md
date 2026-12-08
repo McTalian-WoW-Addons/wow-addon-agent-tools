@@ -9,7 +9,7 @@ disable-model-invocation: true
 
 Needs `/wow-dev:deck-setup` done and in-game suites that save to `<DB>.global.testResults`.
 
-Run every `deck.py <args>` and `verify.py <args>` below as `uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/<script>" <args>`.
+Run every `deck.py <args>` and `verify.py <args>` below as `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/<script>" <args>`.
 
 With `--pr <n>`, follow only `## With --pr` and `## Never`. Otherwise start at `## 1. Start`.
 
@@ -22,7 +22,7 @@ Reuse `SHA`, `MAIN`, `TREE`, `START` and paths literally. Write files under one 
 3. **Tree**: `MAIN` is the path on the first line of `git worktree list --porcelain`; `TREE` is `<MAIN>/.claude/worktrees/verify-pr-<n>`. No `<MAIN>/.git` (bare, submodule, separate git dir): stop. `TREE` exists: remove it as in step 7, and stop if git refuses.
 
    ```bash
-   uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/review.py" build-tree --pr <n> --sha <SHA> --path <TREE>
+   uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/review.py" build-tree --pr <n> --sha <SHA> --path <TREE>
    ```
 
    A fork is refused: building runs its code on this machine. Read `REFERENCE.md` §Fork PRs; only the user's explicit yes goes on.
@@ -60,7 +60,7 @@ deck.py status
 deck.py deploy
 ```
 
-Keep `START`; every later read filters errors to times after it. Name any flavor that is not installed: it cannot be verified.
+Keep `START`; later reads filter errors to after it. Name any uninstalled flavor: it cannot be verified.
 
 ## 2. Per flavor, with the user
 

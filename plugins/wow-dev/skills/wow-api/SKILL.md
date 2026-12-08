@@ -11,25 +11,25 @@ argument-hint: <Symbol> [flavor]
 Presence, deprecation, and usage sites across the current repo's flavors:
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/wow_api.py" find <Symbol> --repo-flavors --usages 5
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/wow_api.py" find <Symbol> --repo-flavors --usages 5
 ```
 
 Full signature block for one flavor:
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/wow_api.py" show <Symbol> --flavor <name>
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/wow_api.py" show <Symbol> --flavor <name>
 ```
 
 Matching events:
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/wow_api.py" events <PATTERN>
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/wow_api.py" events <PATTERN>
 ```
 
 Branch/ref freshness:
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/wow_api.py" branches
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/wow_api.py" branches
 ```
 
 ## Flavor names

@@ -59,9 +59,10 @@ A PR is a fork unless GitHub's `isCrossRepository` is exactly false.
 
 | Layer | What it does |
 | --- | --- |
-| `review.py checkout` | a separate marked tree under `WORK`: no hooks, no symlinks, no `.venv`, `.python-version` or `uv.toml` |
+| `review.py checkout` | a separate marked tree under `WORK`: no hooks, no symlinks, no `.venv`, `.python-version`, `uv.toml`, `pyproject.toml` or `HEAD` files |
+| every `uv run` | `--no-config`; a fork's tree is passed with `--root`, never entered |
 | `report.py` | `scope` refuses another tree; `mechanical` runs no check; `render` says so and never says Clean |
-| `checks.py`, `i18n.py`, `deck.py deploy` | refuse in a marked tree; `deploy` alone runs in one the owner approved for `flavor-verify --pr` |
+| `checks.py`, `i18n.py`, `deck.py deploy` | refuse in a marked tree, or one git cannot read; `deploy` alone runs in one the owner approved for `flavor-verify --pr` |
 | prompts | reviewers, the sweep and refuters are told to read only: an instruction, not a sandbox |
 
 ## Private paths

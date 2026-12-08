@@ -247,13 +247,13 @@ def _commits(root: Path, merge_base: str) -> list[str]:
     return [entry.strip() for entry in log.split("\0") if entry.strip()]
 
 
-def _workflow_args(root: Path, info: dict, ranges: dict, selected: list[dict]) -> dict:
+def _workflow_args(root: Path, info: dict, fork: bool, ranges: dict, selected: list[dict]) -> dict:
     incremental = ranges["incrementalRange"]
     args = {
         "tree": str(root),
         "base": info["baseRef"],
         "pr": info["number"],
-        "fork": info["isFork"],
+        "fork": fork,
         "reviewedSha": info["headSha"],
         "mergeBaseRange": ranges["mergeBaseRange"],
         "incrementalRange": incremental,
@@ -324,7 +324,7 @@ def scope(root: Path, number: int, work: Path, rescope: bool) -> dict:
     profile = C.load_profile(root)
     out["files"] = ranges["files"]
     # Once a fork, a fork for the whole round.
-    out["fork"] = out.get("fork", False) or info["isFork"]
+    out["fork"] = out.get("fork", False) or info["isFork"] or C.is_fork_tree(root)
     out.update(sha=sha, ownPr=info["ownPr"], isDraft=info["isDraft"], workflowArgs=None)
     if not unchanged:
         rows = review.parse_reviewers(review.ROSTER_PATH.read_text(encoding="utf-8"))
@@ -334,7 +334,7 @@ def scope(root: Path, number: int, work: Path, rescope: bool) -> dict:
             ranges["files"],
             ranges["incrementalFiles"] if ranges["incrementalRange"] else None,
         )
-        out["workflowArgs"] = _workflow_args(root, info, ranges, chosen["reviewers"])
+        out["workflowArgs"] = _workflow_args(root, info, out["fork"], ranges, chosen["reviewers"])
         out["passes"] += 1
         out["passShas"].append(sha)
         whole = [r["name"] for r in chosen["reviewers"] if r["surface"] == "merge-base"]
@@ -358,6 +358,8 @@ def scope(root: Path, number: int, work: Path, rescope: bool) -> dict:
         "flavors": profile["flavors"],
         "verify": profile["verify"],
     }
+    if out["fork"]:
+        out["proposer"]["execution"] = "forbidden"
     C.write_json(work / "scope.json", out)
     if rescope:
         mechanical(root, number, work)

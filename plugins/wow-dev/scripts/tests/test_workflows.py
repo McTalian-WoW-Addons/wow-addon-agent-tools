@@ -205,6 +205,8 @@ class FanoutTests(unittest.TestCase):
                 self.assertEqual(len(prompts), 5)
                 forbidden = {label for label, p in prompts.items() if "Execution: forbidden" in p}
                 self.assertEqual(forbidden, set() if overrides.get("fork") is False else set(prompts))
+                stay_out = {label for label, p in prompts.items() if "Never cd into TREE" in p}
+                self.assertEqual(stay_out, forbidden)
 
     def test_correctness_findings_off_the_changed_lines_are_adjudicated(self) -> None:
         """A removed guard leaves no new-side hunk, and a broken caller is unchanged."""

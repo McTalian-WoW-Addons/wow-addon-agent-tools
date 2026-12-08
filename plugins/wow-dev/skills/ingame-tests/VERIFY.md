@@ -146,5 +146,5 @@ Any other sub-key is an error.
 3. Run, expecting the `verify` object in the output:
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/repo_profile.py" --json
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/repo_profile.py" --json
 ```

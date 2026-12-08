@@ -9,7 +9,7 @@ disable-model-invocation: true
 All commands below run from the addon repo root. `deck.py` is the single entry point:
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/deck.py" --help
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/deck.py" --help
 ```
 
 ## 1. Settings
@@ -33,7 +33,7 @@ A failure means the key is not installed. Stop and tell the user to run `ssh-cop
 ## 3. See what is installed
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/deck.py" status
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/deck.py" status
 ```
 
 One line per flavor: installed or not, running or closed, core addon version, companion addons; each further addon folder gets its own version line. Flavor folders: `forever=_forever_`, `classic_era=_classic_era_`, `tbc_anniversary=_anniversary_`, `mop_classic=_classic_`, `retail=_retail_`; `deck.py flavors` prints the table.
@@ -43,7 +43,7 @@ One line per flavor: installed or not, running or closed, core addon version, co
 A flavor listed without `!BugGrabber, BugSack` cannot report Lua errors. Copy them from one that has them:
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/deck.py" companions --from retail --to classic_era,tbc_anniversary,mop_classic
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/deck.py" companions --from retail --to classic_era,tbc_anniversary,mop_classic
 ```
 
 Both addons list every flavor's interface version, so one copy serves all. In a new install the user must tick them in the AddOns list at character select.
@@ -51,8 +51,8 @@ Both addons list every flavor's interface version, so one copy serves all. In a 
 ## 5. First deploy
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/deck.py" deploy --dry-run
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/deck.py" deploy
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/deck.py" deploy --dry-run
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/deck.py" deploy
 ```
 
 `deploy` runs `make <DECK_BUILD_TARGET>`, then syncs `.release/<AddonDir>/` of every addon folder into each installed flavor's `Interface/AddOns/`; a missing build output stops it before anything syncs. `--flavors a,b` limits it; `--no-build` reuses the last build. A flavor not installed is skipped.
