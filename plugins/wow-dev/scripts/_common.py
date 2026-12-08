@@ -9,10 +9,10 @@ directly. See docs/contract.md for the schema this module underpins.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -102,27 +102,33 @@ done < "/sys/fs/cgroup${group#0::}/pids.events"
 """
 
 
-# Run by `timeout`, which leads the group. `timeout -s KILL` cannot be trusted to
-# kill it: the one in uutils reaches only its direct child.
-_KILL_GROUP = """
-import os, signal, subprocess, sys
+def _run_group(cmd: str, cwd: Path, timeout: int, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """``run`` in a new session, whose process group is killed at the time limit."""
+    if os.name != "posix":
+        return run(cmd, cwd=cwd, timeout=timeout, env=env)
+    proc = subprocess.Popen(
+        ["sh", "-c", cmd], cwd=str(cwd), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace", start_new_session=True,
+    )  # fmt: skip
 
-def stop(*_):
+    def kill() -> None:
+        # Until the shell is reaped, no other group can have its pid.
+        if proc.returncode is None:
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+
     try:
-        os.killpg(os.getppid(), signal.SIGKILL)
-    except OSError:
-        child.kill()
-
-child = subprocess.Popen(sys.argv[1:])
-signal.signal(signal.SIGTERM, stop)
-code = child.wait()
-sys.exit(code if code >= 0 else 128 - code)
-"""
-
-
-def _bounded(seconds: int, argv: list[str]) -> list[str]:
-    """*argv* under coreutils `timeout`, which ends its process group."""
-    return ["timeout", str(seconds), sys.executable, "-I", "-c", _KILL_GROUP, *argv]
+        out, err = proc.communicate(timeout=timeout)
+        return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+    except subprocess.TimeoutExpired:
+        kill()
+        out = err = ""
+        # A child that left the group can still hold the pipes.
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            out, err = proc.communicate(timeout=5)
+        return subprocess.CompletedProcess(cmd, 124, out, f"{err}\ntimeout after {timeout}s")
+    finally:
+        kill()
 
 
 def run_capped(cmd: str, cwd: Path, timeout: int = 600) -> tuple[subprocess.CompletedProcess[str], str]:
@@ -139,16 +145,7 @@ def run_capped(cmd: str, cwd: Path, timeout: int = 600) -> tuple[subprocess.Comp
 
     def time_only(why: object) -> tuple[subprocess.CompletedProcess[str], str]:
         print(f"no process limit here, time limit only: {why}", file=sys.stderr)
-        # Windows has an unrelated `timeout`.
-        if os.name != "posix" or not shutil.which("timeout"):
-            return run(cmd, cwd=cwd, timeout=timeout, env=env), TIME_ONLY
-        # The outer shell is what `run` may kill, so `timeout` outlives this script.
-        argv = ["sh", "-c", '"$@"; exit $?', "sh", *_bounded(timeout, ["sh", "-c", cmd])]
-        started = time.monotonic()
-        done = run(argv, cwd=cwd, timeout=timeout + 5, env=env)
-        if time.monotonic() - started >= timeout:
-            done.returncode, done.stderr = 124, f"{done.stderr}\ntimeout after {timeout}s"
-        return done, TIME_ONLY
+        return _run_group(cmd, cwd, timeout, env), TIME_ONLY
 
     try:
         import probe  # Unix only
@@ -158,9 +155,6 @@ def run_capped(cmd: str, cwd: Path, timeout: int = 600) -> tuple[subprocess.Comp
     systemd = probe.has_systemd_scope()
     script = f'cd "$0" || exit; sh -c "$1"; code=$?{_LIMIT_HIT if systemd else ""}\nexit $code'
     argv = ["sh", "-c", script, str(cwd), cmd]
-    # With no scope, only this ends the command if we are killed outright.
-    if not systemd and shutil.which("timeout"):
-        argv = _bounded(timeout + 5, argv)
 
     stops = [s for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT) if signal.getsignal(s) != signal.SIG_IGN]
 

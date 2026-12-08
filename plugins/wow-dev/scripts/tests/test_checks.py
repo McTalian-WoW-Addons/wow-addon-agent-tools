@@ -7,7 +7,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -162,27 +161,6 @@ class TestOnlyAndRecording(unittest.TestCase):
 SYSTEMD = probe.has_systemd_scope()
 
 
-# uutils' timeout leads its group, but with `-s KILL` only its child is signalled.
-UUTILS_TIMEOUT = f"""#!{sys.executable}
-import os, signal, subprocess, sys
-args, sig = sys.argv[1:], signal.SIGTERM
-if args[0] == "-s":
-    sig, args = signal.Signals["SIG" + args[1]], args[2:]
-os.setpgid(0, 0)
-child = subprocess.Popen(args[1:])
-try:
-    code = child.wait(float(args[0]))
-except subprocess.TimeoutExpired:
-    child.send_signal(sig)
-    if sig != signal.SIGKILL:
-        signal.signal(sig, signal.SIG_IGN)
-        os.killpg(0, sig)
-    child.wait()
-    code = 124
-sys.exit(code if code >= 0 else 128 - code)
-"""
-
-
 def _capped(cmd, **kwargs):
     with contextlib.redirect_stderr(io.StringIO()):
         return C.run_capped(cmd, cwd=Path.cwd(), **kwargs)
@@ -271,44 +249,16 @@ class TestRunCapped(unittest.TestCase):
             done, limit = _capped('echo "${XDG_RUNTIME_DIR:-unset}"')
         self.assertEqual((done.stdout, limit), ("unset\n", C.TIME_ONLY))
 
-    @unittest.skipUnless(shutil.which("timeout"), "needs coreutils timeout")
-    def test_time_only_kills_the_process_group_at_the_limit(self):
-        # The second child ignores TERM, which is what `timeout` sends.
-        cmd = "sleep 30 >/dev/null 2>&1 & echo $!; sh -c 'trap \\\"\\\" TERM; exec sleep 30' & echo $!; sleep 30"
-        with tempfile.TemporaryDirectory() as bin_dir:
-            shim = Path(bin_dir) / "timeout"
-            shim.write_text(UUTILS_TIMEOUT)
-            shim.chmod(0o755)
-            for path in (os.environ["PATH"], bin_dir + os.pathsep + os.environ["PATH"]):
-                with self.subTest(uutils=path.startswith(bin_dir)):
-                    with mock.patch.dict(sys.modules, {"probe": None}), mock.patch.dict(os.environ, PATH=path):
-                        done, _ = _capped(cmd, timeout=2)
-                    self.assertEqual(done.returncode, 124)
-                    self.assertIn("timeout after 2s", done.stderr)
-                    pids = done.stdout.split()
-                    self.assertEqual(len(pids), 2, done.stderr)
-                    for pid in pids:
-                        self.assertTrue(gone(int(pid)))
-
-    @unittest.skipUnless(shutil.which("timeout"), "needs coreutils timeout")
-    def test_time_only_still_has_a_limit_after_the_script_is_killed(self):
-        driver = (
-            "import sys; sys.modules['probe'] = None; sys.path.insert(0, sys.argv[1]); import _common as C; "
-            "from pathlib import Path; C.run_capped('echo $$ > pid; exec sleep 30', cwd=Path(sys.argv[2]), timeout=2)"
-        )
-        with tempfile.TemporaryDirectory() as where:
-            scripts = str(Path(C.__file__).parent)
-            proc = subprocess.Popen([sys.executable, "-c", driver, scripts, where], stderr=subprocess.DEVNULL)
-            pid_file = Path(where) / "pid"
-            try:
-                for _ in range(100):
-                    if pid_file.is_file() and pid_file.read_text().strip():
-                        break
-                    time.sleep(0.05)
-            finally:
-                proc.kill()
-                proc.wait()
-            self.assertTrue(gone(int(pid_file.read_text())))
+    @unittest.skipUnless(os.name == "posix", "needs process groups")
+    def test_time_only_kills_the_group_at_the_limit_and_keeps_the_output(self):
+        with mock.patch.dict(sys.modules, {"probe": None}):
+            done, _ = _capped("sleep 30 >/dev/null 2>&1 & echo $!; sleep 30 & echo $!; wait", timeout=2)
+        self.assertEqual(done.returncode, 124)
+        self.assertIn("timeout after 2s", done.stderr)
+        pids = done.stdout.split()
+        self.assertEqual(len(pids), 2, done.stderr)
+        for pid in pids:
+            self.assertTrue(gone(int(pid)))
 
     def test_an_rlimit_that_lets_nothing_start_is_not_used(self):
         refused = subprocess.CompletedProcess([], 2, "", "")
