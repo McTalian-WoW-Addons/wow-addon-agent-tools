@@ -191,19 +191,38 @@ class RenderTests(RoundTestCase):
         self.write("fanout-1.json", fanout())
         self.assertEqual(self.render()[0]["unchecked"], [line])
 
+    def next_round(self, body: str) -> list[str]:
+        self.post(body)
+        scope = self.new_round()
+        self.mechanical()
+        if not scope["zeroAgent"]:
+            self.plan()
+            self.write("fanout-1.json", fanout())
+        return self.render()[0]["unchecked"]
+
     def test_a_skipped_correctness_reviewer_names_the_files_it_left(self):
         gone = [{"name": "code-correctness-reviewer", "why": "agent returned nothing"}]
         result, body = self.first_round(fanout(reviewersSkipped=gone))
         self.assertEqual(result["verdict"], "incomplete")
-        self.assertEqual(
-            result["unchecked"], ["correctness — code-correctness-reviewer did not review: one.lua"]
-        )
-        self.post(body)
-        self.new_round()
-        self.mechanical()
-        self.plan()
-        self.write("fanout-1.json", fanout())
-        self.assertEqual(self.render()[0]["unchecked"], [])
+        self.assertEqual(result["unchecked"], ["code-correctness-reviewer — did not review: one.lua"])
+        # The next round is full, so the reviewer reads the whole PR again.
+        self.assertEqual(self.next_round(body), [])
+
+    def test_a_did_not_review_line_outlives_zero_agent_and_docs_only_rounds(self):
+        own = [{"name": "code-correctness-reviewer", "why": "nothing here was mine"}]
+        result, body = self.first_round(fanout(reviewersSkipped=own))
+        line = "code-correctness-reviewer — did not review: one.lua"
+        self.assertEqual((result["verdict"], result["unchecked"]), ("clean", [line]))
+        self.assertEqual(self.next_round(body), [line])
+        self.head = commit(self.root, "notes.md", "x\n")
+        self.assertEqual(self.next_round((self.work / "report.md").read_text(encoding="utf-8")), [line])
+
+    def test_every_unreviewed_file_but_docs_is_named(self):
+        other = ["Makefile", "tool", "ui.xml", ".github/workflows/ci.yml", "a.java", "b.PY"]
+        other += [f"data/{n:02}.json" for n in range(40)]
+        docs = ["README.md", "docs/x.rst", "LICENSE"]
+        lines = report._no_logic_review(["m.py", *other, *docs], [])
+        self.assertEqual(lines, [f"correctness — no reviewer for the logic of: {', '.join(other)}"])
 
     def test_a_reviewer_that_did_not_run_never_reads_as_clean(self):
         gone = [{"name": "claim-evidence-reviewer", "why": "agent returned nothing"}]

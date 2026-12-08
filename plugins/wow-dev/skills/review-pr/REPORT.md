@@ -24,7 +24,7 @@ Commit lint: rebaseValid <true \| false> · releaseType <minor \| patch \| none>
 ### Unchecked
 
 - <reviewer> — <what was not checked, for example a flavor with no ref>
-- correctness — <code files nothing reviewed for logic>
+- correctness — <changed files, docs aside, that nothing reviewed for logic>
 
 ### In-game verification — plan for <sha7>
 

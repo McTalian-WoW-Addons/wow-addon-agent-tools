@@ -33,7 +33,8 @@ const STAND = A.standOnUnsettled || ['code-correctness-reviewer', 'flavor-compat
 // Literals, so the registration tests can resolve every agentType.
 const REVIEWERS = {
   'lua-convention-reviewer': { agentType: 'wow-dev:lua-convention-reviewer' },
-  'code-correctness-reviewer': { agentType: 'wow-dev:code-correctness-reviewer' },
+  // A removed guard or a broken caller has no changed line to name.
+  'code-correctness-reviewer': { agentType: 'wow-dev:code-correctness-reviewer', anyLine: true },
   'flavor-compat-reviewer': { agentType: 'wow-dev:flavor-compat-reviewer' },
   'localization-reviewer': { agentType: 'wow-dev:localization-reviewer' },
   // Findings name a commit, not a changed line.
@@ -131,7 +132,7 @@ const reviewPrompt = (r) => {
     treeRules(range) + execution(r.name),
     kind.commits
       ? `BASE: ${BASE}\n${A.pr ? `PR: ${A.pr}\n` : ''}Report per-commit findings only for commits in the range. Title, label and release-type checks cover the whole PR.`
-      : `BASE: ${startOf(range)}\nReport problems on lines this range changes.`,
+      : `BASE: ${startOf(range)}\n${kind.anyLine ? 'Report problems this range introduces, wherever they show: removed lines and unchanged callers count.' : 'Report problems on lines this range changes.'}`,
     `Changed files in the PR:\n${A.files.join('\n')}`,
     'Merge conflicts are not your finding.',
   ]
@@ -156,7 +157,7 @@ ${data('Finding', JSON.stringify(group.map(({ file, line, severity, problem, why
 
 - refuted:true only when you showed it is wrong at every site listed. If any site holds, refuted:false.
 - A refutation needs a positive control: run the same probe on a case known to contain the problem. Set controlFired:true only if you ran it and it found the problem, and describe it in positiveControl. Otherwise the finding stands.
-- unsettled:true when your probes cannot decide either way (for example it needs a live client).`
+- unsettled:true when your probes cannot decide either way (for example it needs a live client).${REVIEWERS[r.name].anyLine ? `\n- It must be a problem this range introduces: one that happens the same way at ${startOf(rangeOf(r))} is refuted.` : ''}`
 
 const normPath = (p) => {
   let path = String(p || '').replace(/^\.\//, '')
@@ -221,7 +222,8 @@ const review = async (r) => {
   const groups = new Map()
   for (const raw of res.findings) {
     const f = { ...raw, file: normPath(raw.file), reviewer: r.name }
-    if (!REVIEWERS[r.name].commits && !inHunks(hunksOf(r), f)) {
+    const { commits, anyLine } = REVIEWERS[r.name]
+    if (!commits && !(anyLine && f.severity !== 'info') && !inHunks(hunksOf(r), f)) {
       outOfRange.push(f)
       continue
     }

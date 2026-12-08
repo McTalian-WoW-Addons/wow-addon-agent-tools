@@ -20,7 +20,8 @@ effort: high
    - **Reproduce** (only when execution is allowed): a throwaway script in a new `mktemp -d`, outside `TREE`, that calls the changed code with made-up input. Run it as `env -i PATH="$PATH" HOME=<that dir> <python3 -B | lua | luajit> <script>`. Never run code that would reach the network, write outside that dir or read private files: cite instead.
    - **Cite**: the `path:line` of each step from a reachable input to the wrong outcome.
 6. Run the same probe on an input that behaves correctly, to show the probe is not what fails.
-7. Sort findings by path then line; print.
+7. Report what the range introduces, at the line where it shows, changed or not.
+8. Sort findings by path then line; print.
 
 ## Output
 One line per finding:
