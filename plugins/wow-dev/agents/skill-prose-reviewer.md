@@ -12,7 +12,7 @@ effort: medium
 - changed-file list under `.claude/**`, `docs/agent/**`, `CLAUDE.md`, or a `wow-dev` plugin checkout.
 
 ## Procedure
-1. `cd "$TREE"` then `uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/doclint.py" --root "${CLAUDE_PROJECT_DIR}"` — take every `doclint.py` finding as-is.
+1. `cd "$TREE"` then `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/doclint.py" --root "${CLAUDE_PROJECT_DIR}"` — take every `doclint.py` finding as-is.
 2. `git diff "$BASE" -- <changed files>` — read each touched doc in full, not just the hunk.
 3. Apply, to lines `doclint.py` does not flag, each rule below:
    - R1 rationale or history stated inline with no `decisions.md`/`decisions/`/`REFERENCE.md` pointer. Trigger: a sentence explains why or when something changed. Non-trigger: a line naming `decisions.md`, `decisions/` or `REFERENCE.md`. Severity: ⚠️, or ⛔ inside `CLAUDE.md`.

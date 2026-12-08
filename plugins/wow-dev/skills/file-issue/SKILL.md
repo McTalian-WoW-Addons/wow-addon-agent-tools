@@ -10,7 +10,7 @@ disable-model-invocation: true
 `issues.py` is the single entry point for creating and linking:
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/issues.py" --help
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/issues.py" --help
 ```
 
 Run the stages in order. Each one stops on a gap: ask, and do not continue until it is filled.
@@ -48,7 +48,7 @@ Show the final title, repo, labels (marking new ones), parent, blockers and body
 ## 6. Create
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/issues.py" create --repo O/R --title "<title>" --body-file <file> \
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/issues.py" create --repo O/R --title "<title>" --body-file <file> \
   --label <label> --parent O/R#N --blocked-by O/R#N --json
 ```
 
@@ -64,13 +64,13 @@ Repeat `--label` and `--blocked-by` as needed; leave out the flags that do not a
 Report the issue URL, then each failed link with its `error`. Retry a failed link only when the owner asks:
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/issues.py" link --issue O/R#N --blocked-by O/R#M
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/issues.py" link --issue O/R#N --blocked-by O/R#M
 ```
 
 `link` takes `--parent` or `--blocked-by`, one per call. To read a tracker's sub-issues and their blockers:
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/issues.py" tree --issue O/R#N
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/issues.py" tree --issue O/R#N
 ```
 
 ## Never

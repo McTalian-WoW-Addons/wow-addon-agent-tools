@@ -15,10 +15,10 @@ git fetch origin && git switch -c <type>/<issue>-<slug> origin/main
 
 ## Commit type
 
-Check whether this change touches a packaged addon directory (any `addons[].dir`):
+Does this change touch a packaged addon directory (any `addons[].dir`)?
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" touches-packaged --staged
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" touches-packaged --staged
 ```
 
 | Type | Release |
@@ -50,7 +50,7 @@ Rules:
 `type: description` — one line, lowercase first letter, ≤72 chars.
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" lint-title "<title>"
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" lint-title "<title>"
 ```
 
 A commit authored by Claude ends with this trailer:
@@ -61,16 +61,15 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
 
 ## Squash vs rebase
 
-Decide before the first commit — it decides which messages must parse.
+Decide before the first commit: it sets which messages must parse.
 
 - Default to rebase merge for a multi-commit branch. Every commit in the range must pass:
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" lint-commits origin/main..HEAD
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" lint-commits origin/main..HEAD
 ```
 
-- On squash-merge branches only the PR title must pass `lint-title`; branch commits can
-  be scrappy.
+- Squash-merge branches: only the PR title must pass `lint-title`.
 - Before pushing a rebase branch, autosquash any `fixup!`/`wip` commits:
 
 ```bash
@@ -80,7 +79,7 @@ git rebase -i --autosquash origin/main
 ## Open PR
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" create --title "<title>" --body-file <file>
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" create --title "<title>" --body-file <file>
 ```
 
 - PRs open as drafts (`create` adds `--draft`; `--ready` opts out).
@@ -101,7 +100,7 @@ Only when the diff adds keys under `--#region next` in any addon's `enUS.lua`. N
 1. Read the label:
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" labels <pr-number>
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" labels <pr-number>
 ```
 
 2. `release` is `minor`, `patch` or `major` → resolve (the next version is the latest tag plus
@@ -137,7 +136,7 @@ Hooks and CI do not block a leftover `next` in every repo: REFERENCE.md §Locale
 ## Before merging
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" labels <pr-number>
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" labels <pr-number>
 ```
 
 - `rebaseValid:false` → squash merge only.
@@ -148,7 +147,7 @@ uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" labels <pr-number>
 ## Stale worktrees
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/worktrees.py" sweep
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/worktrees.py" sweep
 ```
 
 - Dry run; read each row's reason (REFERENCE.md §worktree-sweep).

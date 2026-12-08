@@ -5,11 +5,11 @@
 
 ### Mechanical
 
-Checks ran on the PR head <sha7>, not on a merge with <base>. Base since the branch point: <not moved \| moved N commits>.
+<Checks ran on the PR head <sha7>, not on a merge with <base>. \| fork PR: No check ran: … see CI on <sha7>.> Base since the branch point: <not moved \| moved N commits>.
 
 | Check | Status |
 | --- | --- |
-| test, i18n, toc, untracked, trunk | <PASS \| FAIL \| SKIP — not detected in this repo> |
+| test, i18n, toc, untracked, trunk | <PASS \| FAIL \| SKIP — not detected in this repo \| NOT RUN — fork PR> |
 | title | <PASS \| FAIL>[ — <errors or warnings>] |
 | mergeable | <PASS \| FAIL — paths \| UNKNOWN — merge-tree clean \| UNKNOWN — unresolved> |
 

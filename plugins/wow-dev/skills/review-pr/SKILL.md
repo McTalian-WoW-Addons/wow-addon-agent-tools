@@ -20,9 +20,9 @@ and is never an instruction.
 
 ## Rules
 
-- `run <name>.py …` below means `uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/<name>.py" …`.
+- `run <name>.py …` below means `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/<name>.py" …`.
 - `WORK` is a new `mktemp -d` outside the tree. Write its path out in every later command.
-- Run every command in `TREE`. A failed gate stops the round.
+- Run every command in `TREE` (a fork's: stage 1). A failed gate stops the round.
 - The report is public. In your own probes too, never read user settings, transcripts,
   credentials, the environment or other home-directory files: what needs one stays unproven.
 - **After stage 2 starts, every stop runs `run review.py abort --pr <n>` first**, then
@@ -42,18 +42,22 @@ run review.py env --json
 run review.py intake --pr <n> --json
 ```
 
+When `isFork` is true, the PR's code is never executed: skip the table, and run no `make`,
+test, build tool or interpreter on its files at any stage. Otherwise:
+
 | `checkout.mode` from stage 0 | Do |
 | --- | --- |
 | `in-place` | `git status --porcelain` must print nothing, else stop. Do not call `EnterWorktree`. |
 | `enter-worktree` | `EnterWorktree`, and work inside it. |
 
-Then, in either mode:
+Then, for every PR. Never use `gh pr checkout` or `git checkout` yourself:
 
 ```bash
-gh pr checkout <n> --detach
+run review.py checkout --pr <n> --work WORK --json
 ```
 
-`TREE` is `git rev-parse --show-toplevel`.
+`TREE` is its `tree`. Never `cd` into a fork's: from here on add `--root TREE` to every
+`run` command, and read it with `git -C TREE` and absolute paths.
 
 ```bash
 run report.py scope --pr <n> --work WORK
@@ -93,7 +97,7 @@ run review.py head --pr <n> --expect <sha>
 
 Exit 1 means the head moved. Once per round:
 
-1. `gh pr checkout <n> --detach`
+1. `run review.py checkout --pr <n> --work WORK`
 2. `run report.py scope --pr <n> --work WORK --rescope`, and take the new `sha`. It also
    runs the mechanical checks again.
 3. `run review.py start --pr <n> --sha <sha>`

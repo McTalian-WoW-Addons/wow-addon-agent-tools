@@ -48,6 +48,9 @@ ROW_FIELDS = {
     "unadjudicated": ("reviewer", "problem"),
     "unchecked": ("reviewer", "note"),
 }
+NOT_RUN = "NOT RUN — fork PR"
+# What the verdict names when the checks of a fork PR were not run.
+FORK_CHECKS = "checks (fork PR)"
 CLAIMS_REVIEWER = "claim-evidence-reviewer"
 CORRECTNESS_REVIEWER = "code-correctness-reviewer"
 # Starts the Unchecked line that is worked out again each round.
@@ -244,13 +247,13 @@ def _commits(root: Path, merge_base: str) -> list[str]:
     return [entry.strip() for entry in log.split("\0") if entry.strip()]
 
 
-def _workflow_args(root: Path, info: dict, ranges: dict, selected: list[dict]) -> dict:
+def _workflow_args(root: Path, info: dict, fork: bool, ranges: dict, selected: list[dict]) -> dict:
     incremental = ranges["incrementalRange"]
     args = {
         "tree": str(root),
         "base": info["baseRef"],
         "pr": info["number"],
-        "fork": info["isFork"],
+        "fork": fork,
         "reviewedSha": info["headSha"],
         "mergeBaseRange": ranges["mergeBaseRange"],
         "incrementalRange": incremental,
@@ -270,6 +273,8 @@ def scope(root: Path, number: int, work: Path, rescope: bool) -> dict:
     while the round was running, and measures the new head again."""
     info = review.intake(number)
     sha = info["headSha"]
+    if info["isFork"] and not C.is_fork_tree(root):
+        C.die(f"PR #{number} is from a fork: check it out with `review.py checkout` and run in its tree", C.FAIL)
     if review._git(root, "rev-parse", "HEAD").strip() != sha:
         C.die(f"HEAD is not the PR head {sha}: check the PR out first", C.FAIL)
     review._git(root, "fetch", "--quiet", "origin", info["baseRef"])
@@ -318,6 +323,8 @@ def scope(root: Path, number: int, work: Path, rescope: bool) -> dict:
         }
     profile = C.load_profile(root)
     out["files"] = ranges["files"]
+    # Once a fork, a fork for the whole round.
+    out["fork"] = out.get("fork", False) or info["isFork"] or C.is_fork_tree(root)
     out.update(sha=sha, ownPr=info["ownPr"], isDraft=info["isDraft"], workflowArgs=None)
     if not unchanged:
         rows = review.parse_reviewers(review.ROSTER_PATH.read_text(encoding="utf-8"))
@@ -327,7 +334,7 @@ def scope(root: Path, number: int, work: Path, rescope: bool) -> dict:
             ranges["files"],
             ranges["incrementalFiles"] if ranges["incrementalRange"] else None,
         )
-        out["workflowArgs"] = _workflow_args(root, info, ranges, chosen["reviewers"])
+        out["workflowArgs"] = _workflow_args(root, info, out["fork"], ranges, chosen["reviewers"])
         out["passes"] += 1
         out["passShas"].append(sha)
         whole = [r["name"] for r in chosen["reviewers"] if r["surface"] == "merge-base"]
@@ -351,6 +358,8 @@ def scope(root: Path, number: int, work: Path, rescope: bool) -> dict:
         "flavors": profile["flavors"],
         "verify": profile["verify"],
     }
+    if out["fork"]:
+        out["proposer"]["execution"] = "forbidden"
     C.write_json(work / "scope.json", out)
     if rescope:
         mechanical(root, number, work)
@@ -398,10 +407,17 @@ def mechanical(root: Path, number: int, work: Path) -> dict:
         C.die(f"HEAD is not the round's commit {scope_['sha']}: check it out first", C.FAIL)
     info = review.intake(number)
     flags = ["--root", str(root), "--json"]
-    checks = _script_json(root, "checks.py", *flags, "--keep-going", "--no-record")
+    fork = info["isFork"] or scope_.get("fork") is not False or C.is_fork_tree(root)
+    if fork:
+        # The branch writes these: only listed, never run.
+        listed = C.load_profile(root)["checks"]
+        checks = {"checks": [{"name": c["name"], "cmd": c["cmd"], "status": NOT_RUN} for c in listed]}
+    else:
+        checks = _script_json(root, "checks.py", *flags, "--keep-going", "--no-record")
     commits = _script_json(root, "pr.py", "lint-commits", *flags, f"origin/{base}..HEAD")
     result = {
         "sha": sha,
+        "fork": fork,
         "checks": [
             {"name": c["name"], "cmd": c["cmd"], "status": c["status"]} for c in checks["checks"]
         ],
@@ -441,7 +457,7 @@ def _mechanical_findings(mech: dict, base: str) -> list[dict]:
     out = [
         _finding(MECHANICAL, "must", "-", f"the {c['name']} check fails", f"make `{c['cmd']}` pass")
         for c in mech["checks"]
-        if c["status"] != "PASS"
+        if c["status"] not in ("PASS", NOT_RUN)
     ]
     if not mech["title"]["ok"]:
         errors = "; ".join(mech["title"]["errors"])
@@ -667,7 +683,10 @@ def _mechanical_section(mech: dict, scope_: dict) -> list[str]:
     moved = "not moved" if not behind else f"moved {behind} commits"
     by_name = {c["name"]: c["status"] for c in mech["checks"]}
     names = _sorted_union(list(CHECK_NAMES), list(by_name))
-    rows = [[cell(n), by_name.get(n, "SKIP — not detected in this repo")] for n in names]
+    fork = mech.get("fork", False)
+    # A fork chooses what is detected, so a missing check was not run either.
+    absent = NOT_RUN if fork else "SKIP — not detected in this repo"
+    rows = [[cell(n), by_name.get(n, absent)] for n in names]
     title = mech["title"]
     warning = f" — {cell('; '.join(title['errors']))}" if title["errors"] else ""
     rows.append(["title", ("PASS" if title["ok"] else "FAIL") + warning])
@@ -679,8 +698,14 @@ def _mechanical_section(mech: dict, scope_: dict) -> list[str]:
     if labels["release"]:
         merge_labels.append(f"release:{labels['release']}")
     commits = mech["commits"]
+    ran = (
+        f"No check ran: this PR is from a fork or its origin is unknown, and its code is never executed. "
+        f"For test results see CI on {sha7}."
+        if fork
+        else f"Checks ran on the PR head {sha7}, not on a merge with {base}."
+    )
     return [
-        f"Checks ran on the PR head {sha7}, not on a merge with {base}. Base since the branch point: {moved}.",
+        f"{ran} Base since the branch point: {moved}.",
         "",
         *verify._table(["Check", "Status"], rows),
         "",
@@ -754,7 +779,9 @@ def render(work: Path) -> dict:
     skipped = fanout["reviewersSkipped"]
     stopped = [r for r in skipped if r["why"] in review._DID_NOT_RUN]
     did_not_run = list(dict.fromkeys(r["name"] for r in stopped))
-    result = review.verdict(findings, plan, did_not_run)
+    # Not a reviewer: it leaves the digest and what was covered alone.
+    unrun = [FORK_CHECKS] if mech.get("fork") else []
+    result = review.verdict(findings, plan, did_not_run + unrun)
 
     sha, since, zero = scope_["sha"], scope_["since"], scope_["zeroAgent"]
     cell = verify._cell
@@ -784,8 +811,8 @@ def render(work: Path) -> dict:
         f"reviewed {sha}",
         scope_["mode"] if since is None else f"incremental since {since[:7]}",
     ]
-    if did_not_run:
-        box.append(f"did not run: {cell(', '.join(did_not_run))}")
+    if did_not_run or unrun:
+        box.append(f"did not run: {cell(', '.join(did_not_run + unrun))}")
     if unchecked:
         box.append(f"{len(unchecked)} unchecked")
     if false_claims:
@@ -883,7 +910,7 @@ def render(work: Path) -> dict:
         "verdict": result["verdict"],
         "sha": sha,
         "report": str(work / "report.md"),
-        "didNotRun": did_not_run,
+        "didNotRun": did_not_run + unrun,
         "unchecked": unchecked,
         "findings": [{k: f[k] for k in ("id", "severity", "where", "problem", "reviewer")} for f in findings],
     }

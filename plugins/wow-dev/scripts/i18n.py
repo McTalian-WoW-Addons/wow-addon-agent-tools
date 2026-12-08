@@ -100,6 +100,7 @@ def _target_version(args) -> str:
 
 
 def cmd_add(args, root: Path) -> int:
+    C.refuse_in_fork_tree(root, "i18n add")
     profile = C.load_profile(root)
     path = _locale_file(root, profile, args.addon)
     text = path.read_text(encoding="utf-8")
@@ -153,6 +154,7 @@ def cmd_add(args, root: Path) -> int:
 
 
 def cmd_check(args, root: Path) -> int:
+    C.refuse_in_fork_tree(root, "the i18n check")
     profile = C.load_profile(root)
     make_targets = profile.get("makeTargets") or []
     cmd = ["make", "all_checks"] if "all_checks" in make_targets else ["make", "i18n_check"]

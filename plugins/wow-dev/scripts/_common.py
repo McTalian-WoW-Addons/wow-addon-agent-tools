@@ -27,6 +27,10 @@ ALL_TYPES: tuple[str, ...] = PUBLISHING_TYPES + DEV_TYPES + ("revert",)
 
 RECORD_REL: str = ".claude/.last-checks.json"
 PROFILE_REL: str = ".claude/repo.json"
+# In the git dir of a tree that holds a fork PR's code; a branch cannot write there.
+FORK_MARKER: str = "wow-dev-fork-tree"
+# Beside it, when the owner said yes to building that tree.
+BUILD_APPROVAL: str = "wow-dev-build-approved"
 
 
 def run(
@@ -108,6 +112,35 @@ def repo_root(start: Path | None = None) -> Path:
     if proc.returncode != 0:
         die(f"not inside a git repository: {start}", USAGE)
     return Path(proc.stdout.strip()).resolve()
+
+
+def is_fork_tree(root: Path) -> bool:
+    """Whether *root* is a tree ``review.py checkout`` made for a fork PR."""
+    git_dir = git("rev-parse", "--absolute-git-dir", cwd=root)
+    return bool(git_dir) and (Path(git_dir) / FORK_MARKER).exists()
+
+
+def refuse_in_fork_tree(root: Path, what: str) -> None:
+    """Exit FAIL before anything from a fork PR's tree is run, and also from a
+    repository git cannot describe: it could be one."""
+    root = Path(root).resolve()
+    unreadable = not git("rev-parse", "--absolute-git-dir", cwd=root) and any(
+        (folder / ".git").exists() for folder in (root, *root.parents)
+    )
+    if unreadable:
+        die(f"{what} not run: git cannot read {root}, and a fork PR's code is never executed", FAIL)
+    if is_fork_tree(root):
+        die(f"{what} not run: {root} holds a fork PR's code, which is never executed", FAIL)
+
+
+def build_approval(root: Path) -> dict | None:
+    """``{sha,main}`` when the owner approved building the fork tree *root* at the
+    commit it holds now, else None."""
+    git_dir = git("rev-parse", "--absolute-git-dir", cwd=root)
+    data = read_json(Path(git_dir) / BUILD_APPROVAL) if git_dir else None
+    if not data or data.get("sha") != git("rev-parse", "HEAD", cwd=root):
+        return None
+    return data
 
 
 def _band(lo: int, hi: int) -> Callable[[int], bool]:

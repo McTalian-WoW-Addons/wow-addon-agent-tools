@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 # /wow-dev:sv-config-sync — carry settings between flavors
 
-Run every `deck.py <args>` below as `uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/deck.py" <args>`.
+Run every `deck.py <args>` below as `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/deck.py" <args>`.
 
 ## 1. Targets must be closed
 

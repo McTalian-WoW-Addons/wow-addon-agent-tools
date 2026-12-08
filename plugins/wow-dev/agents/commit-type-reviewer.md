@@ -13,10 +13,10 @@ effort: low
 
 ## Procedure
 1. `cd "$TREE"`
-2. `uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" lint-commits origin/"$BASE"..HEAD --json`
+2. `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" lint-commits origin/"$BASE"..HEAD --json`
 3. For each commit whose type is `feat`, `fix`, `perf`, `locale`, or `toc`: `git log --oneline origin/main -- <files>` plus the latest tag, to judge whether the touched lines already shipped.
-4. `uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" touches-packaged --staged` — confirm each type matches the packaged/dev-only split.
-5. When `PR` is set: `uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" labels "$PR"` — compare `squashValid`/`rebaseValid`/`release` against the per-commit verdicts.
+4. `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" touches-packaged --staged` — confirm each type matches the packaged/dev-only split.
+5. When `PR` is set: `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" labels "$PR"` — compare `squashValid`/`rebaseValid`/`release` against the per-commit verdicts.
 6. Emit one finding per sha that disagrees with its type or with the labels; state the release type the whole range implies.
 
 ## Output

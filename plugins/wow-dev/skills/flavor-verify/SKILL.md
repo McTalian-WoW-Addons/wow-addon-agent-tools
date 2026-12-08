@@ -9,21 +9,23 @@ disable-model-invocation: true
 
 Needs `/wow-dev:deck-setup` done and in-game suites that save to `<DB>.global.testResults`.
 
-Run every `deck.py <args>` and `verify.py <args>` below as `uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/<script>" <args>`.
+Run every `deck.py <args>` and `verify.py <args>` below as `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/<script>" <args>`.
 
 With `--pr <n>`, follow only `## With --pr` and `## Never`. Otherwise start at `## 1. Start`.
 
 ## With `--pr`
 
-Reuse `SHA`, `MAIN`, `TREE`, `START` and file paths as literal values. Write files under one `mktemp -d` directory, never inside `TREE`.
+Reuse `SHA`, `MAIN`, `TREE`, `START` and paths literally. Write files under one `mktemp -d` directory, never inside `TREE`.
 
 1. **Plan**: `verify.py extract --pr <n> > <PLAN>`. It fails: stop, show why, and say to run `/wow-dev:review-pr <n>` first. A plan with no scenarios: report its `reason` and stop. `SHA` is the plan's `sha`.
-2. **Head**: `gh pr view <n> --json headRefOid,isCrossRepository,author`. `headRefOid` differs from `SHA`: stop and ask for a new review round. `isCrossRepository`: the build runs the PR's own Makefile here; name the author and ask before going on.
+2. **Head**: `gh pr view <n> --json headRefOid`. It differs from `SHA`: stop and ask for a new review round.
 3. **Tree**: `MAIN` is the path on the first line of `git worktree list --porcelain`; `TREE` is `<MAIN>/.claude/worktrees/verify-pr-<n>`. No `<MAIN>/.git` (bare, submodule, separate git dir): stop. `TREE` exists: remove it as in step 7, and stop if git refuses.
 
    ```bash
-   git fetch origin pull/<n>/head && git worktree add --detach <TREE> <SHA>
+   uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/review.py" build-tree --pr <n> --sha <SHA> --path <TREE>
    ```
+
+   A fork is refused: building runs its code on this machine. Read `REFERENCE.md` §Fork PRs; only the user's explicit yes goes on.
 
    Before any `deck.py` call: if `<TREE>/.env` exists, even as a broken symlink, stop.
 
@@ -58,7 +60,7 @@ deck.py status
 deck.py deploy
 ```
 
-Keep `START`; every later read filters errors to times after it. Name any flavor that is not installed: it cannot be verified.
+Keep `START`; later reads filter errors to after it. Name any uninstalled flavor: it cannot be verified.
 
 ## 2. Per flavor, with the user
 
@@ -70,7 +72,7 @@ Otherwise ask the user to do these on one flavor, then say which flavor it was:
 3. Run the integration check and any extra checks the repo has.
 4. `/reload` once more. Saved variables reach the disk only on a reload or logout.
 
-Never ask for copied chat text; read the saved file.
+Read the saved file; never ask for chat text.
 
 ## 3. Read it
 

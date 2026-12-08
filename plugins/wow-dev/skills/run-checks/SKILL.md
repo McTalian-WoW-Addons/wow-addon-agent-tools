@@ -10,25 +10,25 @@ description: Run the repo's full local check sequence (tests, i18n, toc, untrack
 Default run, records result for the commit hook:
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/checks.py" --json
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/checks.py" --json
 ```
 
 Format first, then run everything:
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/checks.py" --json --fmt
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/checks.py" --json --fmt
 ```
 
 Run one named check only (does not record):
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/checks.py" --json --only test
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/checks.py" --json --only test
 ```
 
 Run every check even after a failure:
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/checks.py" --json --keep-going
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/checks.py" --json --keep-going
 ```
 
 ## Read the result
@@ -66,5 +66,5 @@ make test-pattern PATTERN="<text>"
 - Never hand-list the check sequence in prose; `repo_profile.py --text` shows it:
 
 ```bash
-uv run --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/repo_profile.py" --text
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/repo_profile.py" --text
 ```

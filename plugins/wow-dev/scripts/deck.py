@@ -64,7 +64,11 @@ CASE_RANK = ("fail", "not-run", "missing", "skipped", "pass")
 
 
 def main_checkout(root: Path) -> Path | None:
-    """The main checkout when *root* is a linked worktree, else None."""
+    """The main checkout when *root* is a linked worktree or an approved fork
+    build tree, else None."""
+    approval = C.build_approval(root)
+    if approval is not None:
+        return Path(approval["main"])
     dirs = C.run(["git", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], cwd=root)
     lines = dirs.stdout.splitlines()
     if dirs.returncode != 0 or len(lines) != 2 or lines[0] == lines[1]:
@@ -492,6 +496,10 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def cmd_deploy(args: argparse.Namespace) -> int:
+    # With --no-build too: the game would run what a fork committed.
+    here = C.repo_root(Path.cwd())
+    if C.build_approval(here) is None:
+        C.refuse_in_fork_tree(here, "deploy")
     dev = device_for(args)
     root = dev.s.root
     if not args.no_build:
