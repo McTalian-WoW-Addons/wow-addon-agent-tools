@@ -12,11 +12,14 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import signal
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -42,6 +45,46 @@ child = subprocess.Popen(
     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=sys.argv[1] == "own-session",
 )
 print(child.pid, flush=True)
+"""
+
+
+# Runs probe.main with a second signal arriving just as the cleanup is about to
+# kill: through systemctl for a scope, through killpg for the rlimit.
+SIGNALLED_TWICE = """
+import os, signal, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import probe
+
+systemd, signum = sys.argv[2] == "True", int(sys.argv[3])
+probe.has_systemd_scope = lambda: systemd
+real_run, real_killpg = subprocess.run, os.killpg
+
+def run(argv, *args, **kwargs):
+    if argv[:3] == ["systemctl", "--user", "kill"]:
+        os.kill(os.getpid(), signum)
+    return real_run(argv, *args, **kwargs)
+
+def killpg(*args):
+    if not systemd:
+        os.kill(os.getpid(), signum)
+    real_killpg(*args)
+
+subprocess.run, os.killpg = run, killpg
+sys.exit(probe.main(sys.argv[4:]))
+"""
+# Reports its pid through a file, then waits to be killed.
+SLEEPER = """
+import os, pathlib, sys, time
+pathlib.Path(sys.argv[1] + ".part").write_text(str(os.getpid()))
+os.rename(sys.argv[1] + ".part", sys.argv[1])
+time.sleep(30)
+"""
+# Names itself with the first two bytes of a three-byte character.
+CUT_NAME = """
+import pathlib, time
+pathlib.Path("/proc/self/comm").write_bytes(bytes([0xE2, 0x82]))
+print(flush=True)
+time.sleep(30)
 """
 
 
@@ -106,6 +149,49 @@ class LimitTests(unittest.TestCase):
                 self.assertNotIn("DBUS_SESSION_BUS_ADDRESS", done.stdout)
 
 
+class SignalTests(unittest.TestCase):
+    @unittest.skipUnless(Path("/proc/self/stat").exists(), "needs /proc")
+    def test_a_second_signal_does_not_stop_the_cleanup(self) -> None:
+        scripts = str(Path(probe.__file__).parent)
+        for systemd in MODES:
+            for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+                with self.subTest(systemd=systemd, signal=signum.name), tempfile.TemporaryDirectory() as home:
+                    pid_file = Path(home) / "pid"
+                    # No pipes: a command left running would hold them open.
+                    driver = subprocess.Popen(
+                        [sys.executable, "-c", SIGNALLED_TWICE, scripts, str(systemd), str(int(signum)),
+                         "--home", home, "--timeout", "30", "--", sys.executable, "-c", SLEEPER, str(pid_file)],
+                    )  # fmt: skip
+                    try:
+                        for _ in range(200):
+                            if pid_file.exists() or driver.poll() is not None:
+                                break
+                            time.sleep(0.05)
+                        self.assertTrue(pid_file.exists(), "the command did not start")
+                        driver.send_signal(signum)
+                        self.assertEqual(driver.wait(timeout=20), 128 + signum)
+                        self.assertTrue(gone(int(pid_file.read_text())), "the command is still running")
+                    finally:
+                        if driver.poll() is None:
+                            driver.kill()
+                            driver.wait()
+                        if pid_file.exists() and alive(int(pid_file.read_text())):
+                            os.kill(int(pid_file.read_text()), signal.SIGKILL)
+
+
+@unittest.skipUnless(Path("/proc/self/comm").exists(), "needs /proc")
+class TaskCountTests(unittest.TestCase):
+    def test_a_name_cut_mid_character_is_still_counted(self) -> None:
+        child = subprocess.Popen([sys.executable, "-c", CUT_NAME], stdout=subprocess.PIPE)
+        try:
+            child.stdout.readline()
+            self.assertIn(bytes([0xE2, 0x82]), Path(f"/proc/{child.pid}/status").read_bytes())
+            self.assertGreater(probe._user_tasks(), 0)
+        finally:
+            child.kill()
+            child.communicate()
+
+
 class EnvironmentTests(unittest.TestCase):
     def test_only_path_home_and_shim_roots(self) -> None:
         with tempfile.TemporaryDirectory() as real:
@@ -115,6 +201,13 @@ class EnvironmentTests(unittest.TestCase):
                 probe.isolated_env("/tmp/h", base),
                 {"PATH": "/bin", "HOME": "/tmp/h", "VOLTA_HOME": f"{real}/.volta", "PYENV_ROOT": "/opt/pyenv"},
             )
+
+    def test_the_venv_this_script_runs_in_leaves_path(self) -> None:
+        base = {"PATH": os.pathsep.join(["/tmp/venv/bin", "/opt/bin", "/bin"])}
+        with mock.patch.multiple(sys, prefix="/tmp/venv", base_prefix="/usr"):
+            self.assertEqual(probe.isolated_env("/tmp/h", base)["PATH"], os.pathsep.join(["/opt/bin", "/bin"]))
+        with mock.patch.multiple(sys, prefix="/tmp/venv", base_prefix="/tmp/venv"):
+            self.assertEqual(probe.isolated_env("/tmp/h", base)["PATH"], base["PATH"])
 
     def test_usage_errors_run_nothing(self) -> None:
         for argv in (["--home", "/no/such/dir", "--", "true"], ["--home", "/tmp", "--timeout", "0", "--", "true"]):
