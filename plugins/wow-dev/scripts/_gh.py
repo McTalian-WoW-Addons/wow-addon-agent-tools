@@ -239,10 +239,18 @@ def check_runs(sha: str, repo: str | None = None) -> list[dict]:
             "conclusion": r.get("conclusion"),
             "id": r["id"],
             "app": (r.get("app") or {}).get("slug", ""),
+            "suite": (r.get("check_suite") or {}).get("id"),
         }
         for page in pages
         for r in page.get("check_runs") or []
     ]
+
+
+def suite_workflows(sha: str, repo: str | None = None) -> dict[int, int]:
+    """``{check suite id: workflow id}`` for the Actions runs on *sha*."""
+    path = _path(f"actions/runs?head_sha={sha}&per_page=100", repo)
+    pages = _documents(["gh", "api", "--paginate", path])
+    return {r["check_suite_id"]: r["workflow_id"] for page in pages for r in page.get("workflow_runs") or []}
 
 
 def mark_ready(n: int, repo: str | None = None) -> None:

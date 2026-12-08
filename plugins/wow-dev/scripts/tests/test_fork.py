@@ -98,6 +98,7 @@ class ForkCase(unittest.TestCase):
 "pr view"*) echo {shlex.quote(json.dumps(data))} ;;
 "pr checkout"*) git fetch -q origin refs/pull/7/head && git -c core.hooksPath=/dev/null checkout -q --detach FETCH_HEAD ;;
 "api user"*) echo me ;;
+*/check-runs|*/status) echo '{{}}' ;;
 *) echo '[]' ;;
 esac""",
         )

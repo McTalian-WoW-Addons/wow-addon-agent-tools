@@ -1,5 +1,5 @@
 <!-- wow-dev:review-pr -->
-> **<Changes needed \| Incomplete \| Clean \| Clean — needs in-game check>** · <n> ⛔ · <n> ⚠️ · reviewed <sha40> · <full \| incremental since sha7>[ · did not run: <names>][ · <n> unchecked][ · <n> false claims]
+> **<Changes needed \| Incomplete \| Clean \| Clean — needs in-game check>** · <n> ⛔ · <n> ⚠️ · reviewed <sha40> · <full \| incremental since sha7>[ · did not run: <names>][ · <n> unchecked][ · CI pending: <names>][ · <n> false claims]
 
 <!-- wow-dev:reviewed sha=<sha40> mode=<full|incremental> since=<sha40|-> last=<n>[ complete=no] -->
 
@@ -12,6 +12,8 @@
 | test, i18n, toc, untracked, trunk | <PASS \| FAIL \| SKIP — not detected in this repo \| NOT RUN — fork PR> |
 | title | <PASS \| FAIL>[ — <errors or warnings>] |
 | mergeable | <PASS \| FAIL — paths \| UNKNOWN — merge-tree clean \| UNKNOWN — unresolved> |
+| CI: <name>, one row per check on the head | <PASS \| FAIL \| PENDING \| SKIP> |
+| CI, when the head has none | NONE — nothing reported on <sha7> |
 
 Commit lint: rebaseValid <true \| false> · releaseType <minor \| patch \| none> · merge labels <labels>
 

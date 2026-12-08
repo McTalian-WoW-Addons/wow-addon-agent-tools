@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from _helpers import SCRIPTS_DIR, make_temp_repo, shim
-from test_review import commit, comment, git
+from test_review import check, commit, comment, git
 import _gh
 import report
 import review
@@ -307,6 +307,51 @@ class RenderTests(RoundTestCase):
         self.assertEqual([f["reviewer"] for f in result["findings"]], ["mechanical", "mechanical"])
         self.assertIn("| test | FAIL |", body)
         self.assertIn("| toc | SKIP — not detected in this repo |", body)
+
+    def ci_round(self, runs: list[dict] = [], statuses: list[dict] = []) -> tuple[dict, str]:
+        with (
+            mock.patch.object(_gh, "check_runs", return_value=runs),
+            mock.patch.object(_gh, "statuses", return_value=statuses),
+        ):
+            return self.first_round(fanout())
+
+    def test_a_failed_ci_check_is_never_clean(self):
+        for runs, statuses in (
+            ([check("unit", "failure") | {"app": "ci"}], []),
+            ([], [{"context": "unit", "state": "error"}]),
+        ):
+            result, body = self.ci_round(runs, statuses)
+            self.assertEqual(result["verdict"], "changes")
+            self.assertIn("| CI: unit | FAIL |", body)
+            self.assertIn("the CI check unit fails", body)
+
+    def test_a_pending_ci_check_is_named_with_the_verdict(self):
+        result, body = self.ci_round([check("unit", None) | {"app": "ci"}])
+        self.assertEqual(result["verdict"], "clean")
+        self.assertIn("CI pending: unit", body.split("\n")[1])
+        self.assertIn("| CI: unit | PENDING |", body)
+        verdict = review.read_verdict(self.work / "verdict.json", 7, self.head)
+        self.assertEqual(verdict["statuses"][0]["description"], "no must or should findings; CI pending")
+
+    def test_no_ci_is_said_and_wow_dev_statuses_are_not_ci(self):
+        result, body = self.ci_round(statuses=[{"context": review.REVIEW_CONTEXT, "state": "failure"}])
+        self.assertEqual(result["verdict"], "clean")
+        self.assertIn(f"| CI | NONE — nothing reported on {self.head[:7]} |", body)
+
+    def test_only_the_same_workflow_replaces_a_job(self):
+        old = check("unit", "failure", run_id=1) | {"app": "ci", "suite": 10}
+        new = check("unit", run_id=2) | {"app": "ci", "suite": 20}
+        for workflows, verdict in (({10: 1, 20: 2}, "changes"), ({10: 1, 20: 1}, "clean")):
+            with mock.patch.object(_gh, "suite_workflows", return_value=workflows):
+                self.assertEqual(self.ci_round([old, new])[0]["verdict"], verdict)
+
+    def test_a_shared_name_is_one_row_and_keeps_its_id(self):
+        runs = [check("unit", "failure") | {"app": "ci"}]
+        statuses = [{"context": "unit", "state": "success"}, {"context": "unit", "state": "failure"}]
+        result, body = self.ci_round(runs, statuses)
+        self.assertEqual(body.count("| CI: unit |"), 1)
+        self.assertIn("| CI: unit | FAIL |", body)
+        self.assertEqual([f["id"] for f in result["findings"]], ["F1"])
 
     def test_a_long_report_drops_the_least_needed_sections(self):
         _, body = self.first_round(fanout(outOfRange=[found("x" * 400, line=n) for n in range(300)]))
