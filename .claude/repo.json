@@ -1,0 +1,9 @@
+{
+  "kind": "lib",
+  "checks": [
+    { "name": "test", "cmd": "make test" },
+    { "name": "lint", "cmd": "make lint" },
+    { "name": "validate", "cmd": "make validate" }
+  ],
+  "guardPaths": ["plugins/wow-dev/"]
+}
