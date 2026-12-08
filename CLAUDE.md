@@ -11,6 +11,7 @@ Claude Code plugin marketplace for McTalian WoW addon repos: `wow-dev` — check
 - Use `feat`/`fix`/`perf` for any `plugins/wow-dev/` change consumers should receive.
 - Never edit `version` in `plugin.json`; the release workflow owns it.
 - Keep rationale out of hot-path files; add it under `docs/decisions/`.
+Full list: `docs/agent/conventions.md`.
 
 ## Docs
 - docs/contract.md — before changing scripts or what a consuming repo provides
