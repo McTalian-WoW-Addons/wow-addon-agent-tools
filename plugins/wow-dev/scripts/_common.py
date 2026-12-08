@@ -107,22 +107,32 @@ def run_capped(cmd: str, cwd: Path, timeout: int = 600) -> tuple[subprocess.Comp
 
     Returns the result and the limit that held: "systemd scope" (all it started
     is killed), "process rlimit" (its process group is killed) or ``TIME_ONLY``.
-    A command that reached the time limit, or in a scope the process limit,
-    never returns 0.
+    A command that reached the time limit never returns 0, nor does one in a
+    scope that was refused a fork before its own shell exited.
     """
+    # Without the user bus, a probe inside the command cannot open a scope that
+    # would escape this one.
+    env = {k: v for k, v in os.environ.items() if k not in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")}
 
     def time_only(why: object) -> tuple[subprocess.CompletedProcess[str], str]:
         print(f"no process limit here, time limit only: {why}", file=sys.stderr)
-        return run(cmd, cwd=cwd, timeout=timeout), TIME_ONLY
+        # Windows has an unrelated `timeout`.
+        if os.name != "posix" or not shutil.which("timeout"):
+            return run(cmd, cwd=cwd, timeout=timeout, env=env), TIME_ONLY
+        # `timeout` kills its process group at the limit. The outer shell is
+        # what `run` may kill, so `timeout` outlives this script.
+        argv = ["sh", "-c", 'timeout -s KILL "$0" sh -c "$1"; exit $?', str(timeout), cmd]
+        started = time.monotonic()
+        done = run(argv, cwd=cwd, timeout=timeout + 5, env=env)
+        if time.monotonic() - started >= timeout:
+            done.returncode, done.stderr = 124, f"{done.stderr}\ntimeout after {timeout}s"
+        return done, TIME_ONLY
 
     try:
         import probe  # Unix only
     except ImportError as err:
         return time_only(err)
 
-    # Without the user bus, a probe inside the command cannot open a scope that
-    # would escape this one.
-    env = {name: value for name, value in os.environ.items() if name not in probe._BUS_VARS}
     systemd = probe.has_systemd_scope()
     script = f'cd "$0" || exit; sh -c "$1"; code=$?{_LIMIT_HIT if systemd else ""}\nexit $code'
     argv = ["sh", "-c", script, str(cwd), cmd]

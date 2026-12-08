@@ -7,12 +7,14 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 import _helpers
 import _common as C
+import checks
 import probe
 from test_probe import gone
 
@@ -188,6 +190,19 @@ class TestOptIn(unittest.TestCase):
         self.assertTrue(gone(int(out["checks"][0]["tail"])))
 
 
+class TestMixedLimits(unittest.TestCase):
+    def test_the_weakest_limit_is_reported(self):
+        root = _helpers.fixture_repo("addon_full", commits=ADDON_FULL_COMMITS)
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        held = ["systemd scope", "process rlimit"]
+        done = subprocess.CompletedProcess([], 0, "", "")
+        argv = ["checks.py", "--root", str(root), "--only", "test,i18n", "--capped", "--json"]
+        with mock.patch.object(C, "run_capped", side_effect=[(done, w) for w in held]):
+            with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()) as out:
+                checks.main()
+        self.assertEqual(json.loads(out.getvalue())["limit"], "process rlimit")
+
+
 class TestRunCapped(unittest.TestCase):
     def test_the_command_runs_in_cwd_and_keeps_its_exit_code(self):
         with tempfile.TemporaryDirectory(prefix="a b ") as where:
@@ -229,6 +244,39 @@ class TestRunCapped(unittest.TestCase):
             with patch:
                 done, limit = _capped("echo ran")
             self.assertEqual((done.stdout, limit), ("ran\n", C.TIME_ONLY))
+
+    def test_time_only_gets_no_user_bus_either(self):
+        with mock.patch.dict(sys.modules, {"probe": None}), mock.patch.dict(os.environ, XDG_RUNTIME_DIR="/x"):
+            done, limit = _capped('echo "${XDG_RUNTIME_DIR:-unset}"')
+        self.assertEqual((done.stdout, limit), ("unset\n", C.TIME_ONLY))
+
+    @unittest.skipUnless(shutil.which("timeout"), "needs coreutils timeout")
+    def test_time_only_kills_the_process_group_at_the_limit(self):
+        with mock.patch.dict(sys.modules, {"probe": None}):
+            done, _ = _capped("sleep 30 >/dev/null 2>&1 & echo $!; sleep 30", timeout=2)
+        self.assertEqual(done.returncode, 124)
+        self.assertIn("timeout after 2s", done.stderr)
+        self.assertTrue(gone(int(done.stdout)))
+
+    @unittest.skipUnless(shutil.which("timeout"), "needs coreutils timeout")
+    def test_time_only_still_has_a_limit_after_the_script_is_killed(self):
+        driver = (
+            "import sys; sys.modules['probe'] = None; sys.path.insert(0, sys.argv[1]); import _common as C; "
+            "from pathlib import Path; C.run_capped('echo $$ > pid; exec sleep 30', cwd=Path(sys.argv[2]), timeout=2)"
+        )
+        with tempfile.TemporaryDirectory() as where:
+            scripts = str(Path(C.__file__).parent)
+            proc = subprocess.Popen([sys.executable, "-c", driver, scripts, where], stderr=subprocess.DEVNULL)
+            pid_file = Path(where) / "pid"
+            try:
+                for _ in range(100):
+                    if pid_file.is_file() and pid_file.read_text().strip():
+                        break
+                    time.sleep(0.05)
+            finally:
+                proc.kill()
+                proc.wait()
+            self.assertTrue(gone(int(pid_file.read_text())))
 
     def test_an_rlimit_that_lets_nothing_start_is_not_used(self):
         refused = subprocess.CompletedProcess([], 2, "", "")

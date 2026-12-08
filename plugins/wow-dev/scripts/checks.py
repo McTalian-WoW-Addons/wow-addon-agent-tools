@@ -120,7 +120,7 @@ def main() -> int:
     obj = {"ok": ok, "checks": results, "recorded": recorded}
     if limits:
         # The weakest one that held in this run.
-        obj["limit"] = C.TIME_ONLY if C.TIME_ONLY in limits else limits[0]
+        obj["limit"] = next(w for w in (C.TIME_ONLY, "process rlimit", "systemd scope") if w in limits)
         if not args.json:
             print(f"limit: {obj['limit']}")
     C.emit(obj, args.json, lambda _o: None)
