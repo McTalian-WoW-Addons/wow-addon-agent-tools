@@ -40,6 +40,14 @@ def found(problem: str, line: int = 1, severity: str = "must", reviewer: str = "
     }
 
 
+class LimitNoteTests(unittest.TestCase):
+    def test_a_run_with_no_process_limit_is_named_in_the_report(self) -> None:
+        env = {key: True for key in ("busted", "wbt", "trunk", "deckConfigured")}
+        env["wowUiSource"] = {"present": True, "refs": {}}
+        self.assertIn("time limit only", " ".join(report._toolchain(env, [], "time only")))
+        self.assertEqual(report._toolchain(env, [], "systemd scope"), [])
+
+
 class RoundTestCase(unittest.TestCase):
     def setUp(self):
         self.root = make_temp_repo({"base.txt": "base\n"}, commits=[{"files": {"base.txt": "1\n"}}]).resolve()

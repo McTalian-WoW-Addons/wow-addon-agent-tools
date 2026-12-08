@@ -298,6 +298,14 @@ class TestCheck(LocaleRepoMixin, unittest.TestCase):
         )
         self.assertEqual(cp.returncode, 1)
         self.assertIn("boom all_checks", cp.stderr)
+        self.assertNotIn("limit:", cp.stdout)
+
+    def test_capped_says_which_limit_held(self):
+        root = self.make_repo(_locale_text("enUS_noprefix.lua"), makefile=MAKEFILE_ALL)
+        cp = _helpers.run_script("i18n.py", "check", "--capped", "--root", str(root), cwd=root)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertIn("ok all_checks", cp.stdout)
+        self.assertIn("limit: ", cp.stdout)
 
 
 class TestNoLocaleDir(unittest.TestCase):

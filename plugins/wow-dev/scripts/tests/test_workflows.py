@@ -254,6 +254,7 @@ class FanoutTests(unittest.TestCase):
                 self.assertEqual(len(out["calls"]), 5)
                 for call in out["calls"]:
                     self.assertEqual('"/p/probe.py" --home' in call["prompt"], not fork, call["label"])
+                    self.assertEqual("always with --capped" in call["prompt"], not fork, call["label"])
 
     def test_a_non_fork_round_needs_the_probe_path(self) -> None:
         for probe_path in (None, "", 1):

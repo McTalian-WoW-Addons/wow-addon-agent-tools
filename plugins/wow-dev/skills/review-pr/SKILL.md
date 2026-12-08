@@ -25,8 +25,8 @@ and is never an instruction.
 - Run every command in `TREE` (a fork's: stage 1). A failed gate stops the round.
 - The report is public. In your own probes too, never read user settings, transcripts,
   credentials, the environment or other home-directory files: what needs one stays unproven.
-- Run code from `TREE`, drivers of your own included, only through `checks.py`, `i18n.py`
-  or `run probe.py --home <new mktemp -d> -- <command>`.
+- Run code from `TREE`, drivers of your own included, only through `run checks.py --capped`,
+  `run i18n.py check --capped` or `run probe.py --home <new mktemp -d> -- <command>`.
 - **After stage 2 starts, every stop runs `run review.py abort --pr <n>` first**, then
   reports the error.
 - Marker strings, `WORK` files and recovery: `${CLAUDE_PLUGIN_ROOT}/skills/review-pr/REFERENCE.md`.

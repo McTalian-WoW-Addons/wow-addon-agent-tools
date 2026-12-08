@@ -27,9 +27,13 @@ def _tail(text: str, n: int = 40) -> str:
     return "\n".join(lines[-n:])
 
 
-def _run_check(check: dict, root: Path) -> dict:
+def _run_check(check: dict, root: Path, limits: list[str] | None) -> dict:
     start = time.monotonic()
-    proc = C.run_capped(check["cmd"], cwd=root)
+    if limits is None:
+        proc = C.run(check["cmd"], cwd=root)
+    else:
+        proc, limit = C.run_capped(check["cmd"], cwd=root)
+        limits.append(limit)
     elapsed = time.monotonic() - start
     status = "PASS" if proc.returncode == 0 else "FAIL"
     combined = (proc.stdout or "") + (proc.stderr or "")
@@ -58,6 +62,7 @@ def main() -> int:
     parser.add_argument("--fmt", action="store_true")
     parser.add_argument("--no-record", action="store_true")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--capped", action="store_true", help="limit processes too: for reviewing a PR")
     args = parser.parse_args()
 
     root = args.root.resolve() if args.root else C.repo_root(Path.cwd())
@@ -82,13 +87,17 @@ def main() -> int:
             )
         selected = [c for c in all_checks if c["name"] in requested]
 
+    limits: list[str] | None = [] if args.capped else None
     if args.fmt and profile["has"]["trunk"]:
-        C.run_capped("./trunk fmt", cwd=root)
+        if limits is None:
+            C.run(["./trunk", "fmt"], cwd=root)
+        else:
+            limits.append(C.run_capped("./trunk fmt", cwd=root)[1])
 
     results: list[dict] = []
     ok = True
     for check in selected:
-        result = _run_check(check, root)
+        result = _run_check(check, root, limits)
         results.append(result)
         if not args.json:
             _print_result(result)
@@ -109,6 +118,11 @@ def main() -> int:
         recorded = True
 
     obj = {"ok": ok, "checks": results, "recorded": recorded}
+    if limits:
+        # The weakest one that held in this run.
+        obj["limit"] = C.TIME_ONLY if C.TIME_ONLY in limits else limits[0]
+        if not args.json:
+            print(f"limit: {obj['limit']}")
     C.emit(obj, args.json, lambda _o: None)
 
     return C.OK if ok else C.FAIL
