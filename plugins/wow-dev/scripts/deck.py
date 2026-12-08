@@ -7,7 +7,8 @@ config between flavors.
 
 The device is any SSH host that keeps the game under ``<home>/<DECK_WOW_DIR>/<flavor
 folder>/`` (a Steam Deck in the usual case). Settings come from ``<repo>/.env`` and the
-environment, which wins. A linked worktree without a ``.env`` reads the main checkout's.
+environment, which wins. A linked worktree without a ``.env`` reads the main checkout's. A ``.env``
+that git tracks is refused: it would let a branch choose the host.
 
   DECK_HOST           ssh target, e.g. deck@mydeck.local (required)
   DECK_WOW_DIR        game root relative to the remote home (default: World of Warcraft)
@@ -99,8 +100,21 @@ def load_env_file(root: Path) -> dict[str, str]:
     return out
 
 
+def refuse_tracked_env(root: Path) -> None:
+    """Stop before anything is read from a ``.env`` that came with the checked-out commit."""
+    if not os.path.lexists(root / ".env"):
+        return
+    if C.run(["git", "ls-files", "--error-unmatch", "--", ".env"], cwd=root).returncode == 0:
+        C.die(
+            f"{root / '.env'} is tracked by git, so a branch could choose the device; "
+            "keep .env untracked and ignored",
+            C.USAGE,
+        )
+
+
 class Settings:
     def __init__(self, root: Path, environ: dict[str, str] | None = None) -> None:
+        refuse_tracked_env(root)
         self.env_file = find_env_file(root)
         env = load_env_file(root)
         env.update(os.environ if environ is None else environ)
@@ -515,6 +529,7 @@ def collect_results(dev: Device, flavor: dict, path: str) -> dict | None:
             continue
         out[name] = {
             "time": entry.get("time"),
+            "timestamp": entry.get("timestamp"),
             "addonVersion": entry.get("addonVersion"),
             "interface": entry.get("interface"),
             "successes": entry.get("successes"),
@@ -848,15 +863,27 @@ def built_from(version: str, sha: str) -> bool:
     return f"-g{sha[:7].lower()}" in version.lower()
 
 
-def grade_suite(saved: dict | None, installed: str | None, sha: str, finishes: bool) -> dict:
-    """One saved suite; *finishes* means it must end with counts, as a verify run does."""
+def saved_before(saved: dict, since: float, offset: timedelta) -> bool:
+    """Whether a suite's run is not known to have started at or after *since*. ``timestamp`` is
+    epoch seconds; without it ``time`` is the device's local time."""
+    when = entry_time(saved["timestamp"], offset)
+    if when is None:
+        when = entry_time(saved["time"], offset)
+    return when is None or when < since
+
+
+def grade_suite(
+    saved: dict | None, installed: str | None, sha: str, finishes: bool, early: bool = False
+) -> dict:
+    """One saved suite; *finishes* means it must end with counts, as a verify run does, and
+    *early* that it was saved before this run."""
     if saved is None:
         return {
             "status": "missing", "successes": None, "failures": None,
             "running": False, "stale": False, "selection": None,
         }  # fmt: skip
     version = saved["addonVersion"]
-    stale = not isinstance(version, str) or version != installed or not built_from(version, sha)
+    stale = early or not isinstance(version, str) or version != installed or not built_from(version, sha)
     if saved["running"] or (finishes and saved["successes"] is None):
         status = "partial"
     elif stale:
@@ -935,12 +962,15 @@ def grade_flavor(
     saved = collect_results(dev, flavor, path)
     if saved is None and names:
         reasons.append("no saved variables (reload the game first)")
+    offset = dev.t.utc_offset() if since is not None else timedelta()
     for suite_name in names:
         entry = (saved or {}).get(suite_name)
-        suite = grade_suite(entry, version, sha, suite_name in main or suite_name in graded)
+        early = entry is not None and since is not None and saved_before(entry, since, offset)
+        suite = grade_suite(entry, version, sha, suite_name in main or suite_name in graded, early)
         row["suites"][suite_name] = suite
         if suite["status"] != "pass":
-            reasons.append(f"suite {suite_name}: {suite['status']}")
+            when = " (not saved since --since)" if early else ""
+            reasons.append(f"suite {suite_name}: {suite['status']}{when}")
         if suite["stale"]:
             row["fresh"] = False
 
@@ -1207,7 +1237,9 @@ def main() -> int:
     p.add_argument("--plan", type=Path, required=True, help="plan JSON, as verify.py extract prints it")
     p.add_argument("--flavors", help="default: the flavors the plan requires")
     p.add_argument("--expect-sha", help="commit the build must come from (default: the plan's sha)")
-    p.add_argument("--since", help="only count errors at or after this ISO time (UTC when no zone)")
+    p.add_argument(
+        "--since", help="only suites and errors saved at or after this ISO time (UTC when no zone)"
+    )
     p.add_argument("--path", default=RESULTS_PATH)
     p = add("companions", cmd_companions, "copy BugGrabber/BugSack from one flavor into others")
     p.add_argument("--from", dest="source", required=True)

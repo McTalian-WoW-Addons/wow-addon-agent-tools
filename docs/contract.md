@@ -96,7 +96,7 @@ Results of a PR's plan are recorded on the PR by `/wow-dev:flavor-verify --pr <n
 
 ## Device contract (`deck.py`)
 
-Settings come from `<repo>/.env` and the environment, which wins; a linked worktree without a `.env` reads the main checkout's, and `status --json` names the file read as `envFile`. The keys: `DECK_HOST` (ssh target, required), `DECK_WOW_DIR` (game root relative to the remote home, default `World of Warcraft`), `DECK_ACCOUNT` (WTF account folder; detected when exactly one exists), `DECK_BUILD_TARGET` (make target that builds the addon, default `dev`), `DECK_LOG_PATH` (see Saved addon log; no default). `DECK_LOCAL_ROOT` replaces ssh with a local directory and is for tests.
+Settings come from `<repo>/.env` and the environment, which wins; a linked worktree without a `.env` reads the main checkout's, and `status --json` names the file read as `envFile`. A `.env` that git tracks is refused before anything connects. The keys: `DECK_HOST` (ssh target, required), `DECK_WOW_DIR` (game root relative to the remote home, default `World of Warcraft`), `DECK_ACCOUNT` (WTF account folder; detected when exactly one exists), `DECK_BUILD_TARGET` (make target that builds the addon, default `dev`), `DECK_LOG_PATH` (see Saved addon log; no default). `DECK_LOCAL_ROOT` replaces ssh with a local directory and is for tests.
 
 Saved test results live at `<DB>.global.testResults[<suite>]`, where `<DB>` is the first `## SavedVariables:` name in the core addon TOC. `deploy` builds once, requires `.release/<Name>/` for every `addons` entry before syncing any, and syncs each; `status` reports every addon's installed version:
 
@@ -123,7 +123,7 @@ A flavor is ok when `reasons` is empty:
 
 - the installed version carries `-g<sha7>` of the expected commit;
 - when the plan requires it, at least one scenario lists it;
-- the plan's suite, its `alsoRead` suites and each scripted scenario's suite have status `pass`. Others: `missing`; `partial` (still `running`, or a verify or scripted suite with no counts); `stale` (saved by a version other than the installed one, or not of the commit); `fail` (`failures > 0`);
+- the plan's suite, its `alsoRead` suites and each scripted scenario's suite have status `pass`. Others: `missing`; `partial` (still `running`, or a verify or scripted suite with no counts); `stale` (saved by a version other than the installed one, or not of the commit, or with `--since` its run did not start since then: `timestamp`, else `time` as the device's local time, and neither readable counts as stale); `fail` (`failures > 0`);
 - every `scripted` scenario is `pass`; `skipped` is also accepted on a flavor the plan does not require;
 - BugGrabber's saved variables are readable and hold no error naming a repo addon since `--since` (without it, every saved error counts).
 

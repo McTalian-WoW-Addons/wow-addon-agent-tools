@@ -196,6 +196,43 @@ class TestEnvFile(DeckTestCase):
         self.assertEqual(self.status(tree)["flavors"][0]["addonVersion"], "from-tree")
 
 
+class TestTrackedEnvFile(DeckTestCase):
+    """A committed ``.env`` would choose the host for whoever checks the branch out."""
+
+    def status_over_ssh(self) -> tuple[subprocess.CompletedProcess, Path]:
+        calls = self.device / "ssh-calls"
+        bin_dir = self.device / "bin"
+        _helpers.shim(bin_dir, "ssh", f'echo "$*" >> "{calls}"\nexit 1')
+        env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+        return _helpers.run_script("deck.py", "status", cwd=self.repo, env=env), calls
+
+    def commit_env(self) -> None:
+        for args in (["add", "-f", ".env"], ["commit", "-m", "chore: env"]):
+            subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
+
+    def assert_refused(self) -> None:
+        cp, calls = self.status_over_ssh()
+        self.assertEqual(cp.returncode, 2, cp.stdout + cp.stderr)
+        self.assertIn("tracked", cp.stderr)
+        self.assertFalse(calls.exists(), "connected to the host the tracked file names")
+
+    def test_refused_before_any_connection(self):
+        (self.repo / ".env").write_text("DECK_HOST=deck@committed.invalid\n", encoding="utf-8")
+        self.commit_env()
+        self.assert_refused()
+
+    def test_a_tracked_symlink_is_refused(self):
+        (self.repo / "deck.env").write_text("DECK_HOST=deck@committed.invalid\n", encoding="utf-8")
+        (self.repo / ".env").symlink_to("deck.env")
+        self.commit_env()
+        self.assert_refused()
+
+    def test_an_untracked_file_is_used(self):
+        (self.repo / ".env").write_text("DECK_HOST=deck@own.invalid\n", encoding="utf-8")
+        _, calls = self.status_over_ssh()
+        self.assertIn("deck@own.invalid", calls.read_text(encoding="utf-8"))
+
+
 class TestResults(DeckTestCase):
     def test_reads_suites_and_fails_when_one_has_failures(self):
         self.install("_retail_", sv=SAVED)
@@ -504,6 +541,8 @@ class TestMatrix(DeckTestCase):
 SHA = "abc1234" + "0" * 33
 BUILD = "v1.2.0-4-gabc1234"
 OLD_BUILD = "v1.2.0-3-g9999999"
+RUN_AT = 1_800_000_000  # 2027, after every --since used here
+EARLIER = 1_600_000_000  # 2020
 CASES = ["Items: arrow shown", "Items: name shown"]
 
 
@@ -540,6 +579,7 @@ def saved_run(version=BUILD, cases=None, tags=("items",), not_run=(), **over) ->
         "successes": sum(c.get("ok") is True for c in cases),
         "failures": sum(c.get("ok") is False for c in cases),
         "addonVersion": version,
+        "timestamp": RUN_AT,
         "cases": lua_list(*cases),
         "selection": {
             "words": lua_list(*tags), "tags": lua_list(*tags), "ran": lua_list("Item rows"),
@@ -551,8 +591,8 @@ def saved_run(version=BUILD, cases=None, tags=("items",), not_run=(), **over) ->
 
 
 class TestCheck(DeckTestCase):
-    def device_run(self, run=None, folder="_retail_", installed=BUILD, bugs=None, smoke=BUILD):
-        suites = {"Smoke Test": {"successes": 3, "failures": 0, "addonVersion": smoke}}
+    def device_run(self, run=None, folder="_retail_", installed=BUILD, bugs=None, smoke=BUILD, smoke_at=RUN_AT):
+        suites = {"Smoke Test": {"successes": 3, "failures": 0, "addonVersion": smoke, "timestamp": smoke_at}}
         suites["Verify"] = saved_run() if run is None else run
         sv = {"AddonDB": {"global": {"testResults": suites}}}
         base = self.install(folder, sv=sv, bugs=bug_db() if bugs is None else bugs)
@@ -659,6 +699,39 @@ class TestCheck(DeckTestCase):
         row = self.graded()
         self.assertEqual(row["suites"]["Verify"]["status"], "missing")
         self.assertEqual(self.statuses(row)["S1"], "missing")
+
+    SINCE = ("--since", "2026-01-01T11:00:00Z")
+
+    def test_an_earlier_run_of_the_same_build_does_not_pass(self):
+        self.device_run(saved_run(timestamp=EARLIER), smoke_at=EARLIER)
+        row = self.graded(*self.SINCE)
+        self.assertEqual({n: s["status"] for n, s in row["suites"].items()}, {"Verify": "stale", "Smoke Test": "stale"})
+        self.assertEqual(self.statuses(row)["S1"], "missing")
+        the_plan = plan()
+        answers = {("S2", "retail"): {"answer": "pass"}}
+        graded = verify.grade_row(the_plan, row, the_plan["sha"], self.SINCE[1], answers)
+        self.assertEqual(graded["result"], "unverified", graded)
+        # With no start time there is nothing to compare with.
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_an_earlier_login_suite_does_not_pass(self):
+        self.device_run(smoke_at=EARLIER)
+        row = self.graded(*self.SINCE)
+        self.assertEqual(row["suites"]["Smoke Test"]["status"], "stale")
+        self.assertEqual(row["suites"]["Verify"]["status"], "pass")
+
+    def test_a_time_without_a_timestamp_is_the_device_local_time(self):
+        saved = "2026-01-01 05:00:00"  # 12:00Z at -07:00
+        self.device_run(saved_run(timestamp=None, time=saved))
+        path = self.device / "plan.json"
+        path.write_text(json.dumps(plan()), encoding="utf-8")
+        for offset, code in (("-0700", 0), ("+0000", 1)):
+            cp = self.run_deck("check", "--plan", str(path), *self.SINCE, DECK_FAKE_UTC_OFFSET=offset)
+            self.assertEqual(cp.returncode, code, offset + cp.stdout + cp.stderr)
+
+    def test_a_suite_with_no_readable_time_does_not_pass_a_since(self):
+        self.device_run(saved_run(timestamp=None))
+        self.assertEqual(self.graded(*self.SINCE)["suites"]["Verify"]["status"], "stale")
 
     def test_addon_errors_since(self):
         self.device_run(bugs=bug_db({"message": "Addon: boom", "time": 1_700_000_000, "counter": 1}))
