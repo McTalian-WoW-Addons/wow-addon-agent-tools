@@ -338,6 +338,21 @@ class RenderTests(RoundTestCase):
         self.assertEqual(result["verdict"], "clean")
         self.assertIn(f"| CI | NONE — nothing reported on {self.head[:7]} |", body)
 
+    def test_only_the_same_workflow_replaces_a_job(self):
+        old = check("unit", "failure", run_id=1) | {"app": "ci", "suite": 10}
+        new = check("unit", run_id=2) | {"app": "ci", "suite": 20}
+        for workflows, verdict in (({10: 1, 20: 2}, "changes"), ({10: 1, 20: 1}, "clean")):
+            with mock.patch.object(_gh, "suite_workflows", return_value=workflows):
+                self.assertEqual(self.ci_round([old, new])[0]["verdict"], verdict)
+
+    def test_a_shared_name_is_one_row_and_keeps_its_id(self):
+        runs = [check("unit", "failure") | {"app": "ci"}]
+        statuses = [{"context": "unit", "state": "success"}, {"context": "unit", "state": "failure"}]
+        result, body = self.ci_round(runs, statuses)
+        self.assertEqual(body.count("| CI: unit |"), 1)
+        self.assertIn("| CI: unit | FAIL |", body)
+        self.assertEqual([f["id"] for f in result["findings"]], ["F1"])
+
     def test_a_long_report_drops_the_least_needed_sections(self):
         _, body = self.first_round(fanout(outOfRange=[found("x" * 400, line=n) for n in range(300)]))
         self.assertLess(len(body), review._COMMENT_CAP)

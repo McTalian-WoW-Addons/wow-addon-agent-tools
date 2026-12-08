@@ -710,14 +710,17 @@ def act(number: int, sha: str, result: dict) -> dict:
 
 
 def _newest_runs(sha: str) -> list[dict]:
-    """The newest check run per app and name; a re-run replaces what came before."""
-    newest = {(r["app"], r["name"]): r for r in sorted(_gh.check_runs(sha), key=lambda r: r["id"])}
+    """The newest check run per app, workflow and name; a re-run replaces what
+    came before."""
+    runs = sorted(_gh.check_runs(sha), key=lambda r: r["id"])
+    workflows = _gh.suite_workflows(sha) if runs else {}
+    newest = {(r["app"], workflows.get(r.get("suite")), r["name"]): r for r in runs}
     return list(newest.values())
 
 
 def ci_checks(sha: str) -> list[dict]:
-    """``{name,status}`` for each check run and commit status on *sha*, the
-    wow-dev statuses aside."""
+    """``{name,status}``, one per name, from the check runs and commit statuses
+    on *sha*, the wow-dev statuses aside. A shared name keeps its worst status."""
     rows = []
     for r in _newest_runs(sha):
         if r["status"] != "completed":
@@ -732,7 +735,9 @@ def ci_checks(sha: str) -> list[dict]:
         for s in _gh.statuses(sha)
         if s["context"] not in (REVIEW_CONTEXT, IN_GAME_CONTEXT)
     ]
-    return sorted(rows, key=lambda r: r["name"])
+    rank = ("SKIP", "PASS", "PENDING", "FAIL")
+    worst = {r["name"]: r for r in sorted(rows, key=lambda r: rank.index(r["status"]))}
+    return [worst[name] for name in sorted(worst)]
 
 
 def _check_blockers(runs: list[dict], statuses: list[dict]) -> list[str]:

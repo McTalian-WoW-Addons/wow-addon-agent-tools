@@ -164,10 +164,18 @@ class ReadTests(GhTestCase):
 
     def test_check_runs(self):
         run = {"name": "n", "status": "completed", "conclusion": "failure"}
-        runner = self.fake({"check_runs": [run | {"id": 3, "app": {"slug": "ci"}}]})
-        self.assertEqual(_gh.check_runs("abc"), [run | {"id": 3, "app": "ci"}])
+        raw = run | {"id": 3, "app": {"slug": "ci"}, "check_suite": {"id": 9}}
+        runner = self.fake({"check_runs": [raw]})
+        self.assertEqual(_gh.check_runs("abc"), [run | {"id": 3, "app": "ci", "suite": 9}])
         self.assertEqual(
             runner.calls, [["gh", "api", "--paginate", f"{REPO_PATH}/commits/abc/check-runs"]]
+        )
+
+    def test_suite_workflows(self):
+        runner = self.fake({"workflow_runs": [{"check_suite_id": 9, "workflow_id": 4}]})
+        self.assertEqual(_gh.suite_workflows("abc"), {9: 4})
+        self.assertEqual(
+            runner.calls, [["gh", "api", "--paginate", f"{REPO_PATH}/actions/runs?head_sha=abc&per_page=100"]]
         )
 
 

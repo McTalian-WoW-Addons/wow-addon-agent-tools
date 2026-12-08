@@ -947,6 +947,8 @@ class VerdictGitHub(FakeGitHub):
             out = json.dumps({"statuses": list(self.status_rows.values())})
         elif argv[:3] == ["gh", "api", "--paginate"] and path.endswith(f"{SHA_A}/check-runs"):
             out = json.dumps({"check_runs": self.check_rows})
+        elif argv[:3] == ["gh", "api", "--paginate"] and "/actions/runs?" in path:
+            out = json.dumps({"workflow_runs": []})
         elif argv[:4] == ["gh", "api", "-X", "POST"] and f"/statuses/{SHA_A}" in argv[4]:
             fields = dict(a.split("=", 1) for a in argv[6::2])
             self.targets.add(fields.pop("target_url"))
