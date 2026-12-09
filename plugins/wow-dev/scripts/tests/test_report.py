@@ -156,6 +156,8 @@ class ScopeTests(RoundTestCase):
         self.assertIs(args["fork"], False)
         self.assertNotIn("mergeBaseHunks", args)
         self.assertTrue(Path(args["probe"]).is_file(), args["probe"])
+        self.assertTrue(Path(args["home"]).is_file(), args["home"])
+        self.assertTrue(args["work"])
         self.assertIn("commit-type-reviewer", [r["name"] for r in args["reviewers"]])
         self.assertTrue(args["commits"][0].endswith("chore: one.lua"))
         self.assertTrue(scope["fanoutResult"].endswith("fanout-1.json"))

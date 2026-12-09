@@ -248,7 +248,7 @@ def _commits(root: Path, merge_base: str) -> list[str]:
     return [entry.strip() for entry in log.split("\0") if entry.strip()]
 
 
-def _workflow_args(root: Path, info: dict, fork: bool, ranges: dict, selected: list[dict]) -> dict:
+def _workflow_args(root: Path, info: dict, fork: bool, ranges: dict, selected: list[dict], work: Path) -> dict:
     incremental = ranges["incrementalRange"]
     args = {
         "tree": str(root),
@@ -256,6 +256,8 @@ def _workflow_args(root: Path, info: dict, fork: bool, ranges: dict, selected: l
         "pr": info["number"],
         "fork": fork,
         "probe": str(Path(__file__).resolve().parent / "probe.py"),
+        "home": str(Path(__file__).resolve().parent / "review.py"),
+        "work": str(work),
         "reviewedSha": info["headSha"],
         "mergeBaseRange": ranges["mergeBaseRange"],
         "incrementalRange": incremental,
@@ -336,7 +338,7 @@ def scope(root: Path, number: int, work: Path, rescope: bool) -> dict:
             ranges["files"],
             ranges["incrementalFiles"] if ranges["incrementalRange"] else None,
         )
-        out["workflowArgs"] = _workflow_args(root, info, out["fork"], ranges, chosen["reviewers"])
+        out["workflowArgs"] = _workflow_args(root, info, out["fork"], ranges, chosen["reviewers"], work)
         out["passes"] += 1
         out["passShas"].append(sha)
         whole = [r["name"] for r in chosen["reviewers"] if r["surface"] == "merge-base"]

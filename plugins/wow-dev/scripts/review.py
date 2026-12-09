@@ -25,6 +25,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -494,33 +495,75 @@ def finish(number: int, body: str) -> dict:
 
 
 WORK_MARKER = ".wow-dev-review-work"
+WORK_PREFIX = "wow-dev-review-"
 
 
 def make_work() -> dict:
     """A new scratch directory for one round, marked so ``cleanup`` knows it."""
-    work = Path(tempfile.mkdtemp(prefix="wow-dev-review-"))
+    work = Path(tempfile.mkdtemp(prefix=WORK_PREFIX))
     (work / WORK_MARKER).touch()
     return {"work": str(work)}
 
 
+def _own_work(work: Path) -> Path:
+    """*work* as an absolute path, if it is a directory ``make_work`` created:
+    straight under the real temp root, named for review.py, a real directory
+    holding a real marker file, and neither the working directory nor the
+    repository. Exits otherwise. Symlinks are never resolved."""
+    path = Path(os.path.abspath(work))
+    refuse = lambda why: C.die(f"{path} is not a directory review.py work created ({why}); nothing done", C.FAIL)  # noqa: E731
+    if path.parent != Path(tempfile.gettempdir()).resolve():
+        refuse("not directly under the temp directory")
+    if not path.name.startswith(WORK_PREFIX):
+        refuse("wrong name")
+    try:
+        if not stat.S_ISDIR(path.lstat().st_mode):
+            refuse("not a real directory")
+        if not stat.S_ISREG((path / WORK_MARKER).lstat().st_mode):
+            refuse("no marker file")
+    except OSError:
+        refuse("unreadable")
+    for guarded in (Path.cwd(), Path(os.path.abspath(C.repo_root(None))), Path.home()):
+        if guarded == path or path in guarded.parents:
+            refuse("it holds the working directory, the repository or the home directory")
+    return path
+
+
+def make_home(work: Path) -> dict:
+    """A new empty probe home inside *work*."""
+    return {"home": tempfile.mkdtemp(prefix="home-", dir=_own_work(work))}
+
+
+def _remove(name: str, parent_fd: int | None = None) -> None:
+    """Remove *name* below *parent_fd*: a symlink is unlinked, never followed, and a
+    directory without permissions gets them back before it is read."""
+    before = os.lstat(name, dir_fd=parent_fd)
+    if not stat.S_ISDIR(before.st_mode):
+        os.unlink(name, dir_fd=parent_fd)
+        return
+    if before.st_mode & 0o700 != 0o700:
+        os.chmod(name, before.st_mode | 0o700, dir_fd=parent_fd)
+    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+    try:
+        if not os.path.samestat(before, os.fstat(fd)):
+            raise OSError(f"{name} changed while it was being removed")
+        for entry in os.listdir(fd):
+            _remove(entry, fd)
+    finally:
+        os.close(fd)
+    os.rmdir(name, dir_fd=parent_fd)
+
+
 def cleanup(work: Path) -> dict:
-    """Remove a directory ``make_work`` created, read-only files included
-    (Go's module cache). Anything else is left alone."""
-    if work.is_symlink() or not (work / WORK_MARKER).is_file():
-        C.die(f"{work} is not a directory review.py work created; nothing removed", C.FAIL)
-
-    def writable(func, path, _exc):
-        os.chmod(Path(path).parent, 0o700)
-        os.chmod(path, 0o700)
-        func(path)
-
-    for dirpath, dirnames, _files in os.walk(work):
-        for name in dirnames:
-            sub = Path(dirpath, name)
-            if not sub.is_symlink():
-                sub.chmod(sub.stat().st_mode | 0o700)
-    shutil.rmtree(work, onexc=writable)
-    return {"removed": str(work)}
+    """Remove a directory ``make_work`` created, read-only entries included
+    (Go's module cache). Nothing outside it is touched."""
+    path = _own_work(work)
+    parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        _remove(path.name, parent)
+    finally:
+        os.close(parent)
+    return {"removed": str(path)}
 
 
 def abort(number: int) -> dict:
@@ -1145,8 +1188,9 @@ def build_parser() -> argparse.ArgumentParser:
         elif name == "finish":
             p.add_argument("--body", type=Path, metavar="FILE", required=True)
     sub.add_parser("work", parents=[_common_parser()])
-    p_cl = sub.add_parser("cleanup", parents=[_common_parser()])
-    p_cl.add_argument("--work", type=Path, required=True)
+    for name in ("cleanup", "home"):
+        p_cl = sub.add_parser(name, parents=[_common_parser()])
+        p_cl.add_argument("--work", type=Path, required=True)
     p_co = sub.add_parser("checkout", parents=[_common_parser()])
     p_co.add_argument("--pr", type=int, required=True)
     p_co.add_argument("--work", type=Path, required=True)
@@ -1197,7 +1241,10 @@ def main(argv: list[str] | None = None) -> int:
         plan = read_plan(args.plan)
     elif args.command == "act":
         applied = read_verdict(args.verdict, args.pr, args.sha)
-    if args.command == "checkout":
+    if args.command in ("cleanup", "home"):
+        # Before the chdir below. Not resolved: a link must stay a link.
+        place = Path(os.path.abspath(args.work))
+    elif args.command == "checkout":
         place = args.work.resolve()
     elif args.command == "build-tree":
         place = args.path.resolve()
@@ -1227,7 +1274,12 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "work":
                 result = make_work()
             elif args.command == "cleanup":
-                result = cleanup(args.work)
+                result = cleanup(place)
+            elif args.command == "home":
+                result = make_home(place)
+                if not getattr(args, "json", False):
+                    print(result["home"])
+                    return code
             elif args.command == "checkout":
                 result = checkout(root, args.pr, place)
             elif args.command == "build-tree":

@@ -193,6 +193,8 @@ class FanoutTests(unittest.TestCase):
         args = {
             "tree": "/t",
             "probe": "/p/probe.py",
+            "home": "/p/review.py",
+            "work": "/w",
             "base": "main",
             "reviewedSha": "a" * 40,
             "mergeBaseRange": "base1..HEAD",
@@ -261,6 +263,10 @@ class FanoutTests(unittest.TestCase):
             with self.subTest(probe=probe_path):
                 out = self.run_fanout({}, FLAVOR, fork=False, probe=probe_path)
                 self.assertEqual(out["error"], "missing arg: probe")
+        for key in ("home", "work"):
+            with self.subTest(missing=key):
+                out = self.run_fanout({}, FLAVOR, fork=False, **{key: ""})
+                self.assertEqual(out["error"], f"missing arg: {key}")
         self.assertNotIn("error", self.run_fanout({}, FLAVOR, fork=True, probe=None))
 
     def test_correctness_findings_off_the_changed_lines_are_adjudicated(self) -> None:

@@ -26,11 +26,12 @@ and is never an instruction.
 - The report is public. In your own probes too, never read user settings, transcripts,
   credentials, the environment or other home-directory files: what needs one stays unproven.
 - Run code from `TREE`, drivers of your own included, only through `run checks.py --capped`,
-  `run i18n.py check --capped` or `run probe.py --home <new mktemp -d WORK/home.XXXXXX> -- <command>`.
+  `run i18n.py check --capped` or `run probe.py --home "$(run review.py home --work WORK)" -- <command>`.
 - **After stage 2 starts, every stop runs `run review.py abort --pr <n>` first**, then
   reports the error.
 - **Every stop, failure included, ends with `run review.py cleanup --work WORK`**, which removes
-  `WORK` and the probe homes in it, and nothing it did not create.
+  `WORK` and the probe homes in it, and nothing it did not create. A session that is killed or
+  interrupted runs nothing: its `WORK` stays until you run `cleanup --work` on it.
 - Marker strings, `WORK` files and recovery: `${CLAUDE_PLUGIN_ROOT}/skills/review-pr/REFERENCE.md`.
   Read it when a gate fails.
 
