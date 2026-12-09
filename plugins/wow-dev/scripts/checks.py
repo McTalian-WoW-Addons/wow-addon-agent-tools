@@ -19,8 +19,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _common as C
 import repo_profile
 
-# GNU make's report of a failed recipe; "(ignored)" ones do not match.
-_MAKE_ERROR_RE = re.compile(r"^g?make(?:\[\d+\])?: \*\*\* \[.*\] Error (\d+)$", re.M)
+# GNU make's report of a recipe that exited 127.
+_MAKE_127_RE = re.compile(r"g?make(?:\[\d+\])?: \*\*\* \[.*\] Error 127")
 
 
 def _now_iso() -> str:
@@ -33,11 +33,12 @@ def _tail(text: str, n: int = 40) -> str:
 
 
 def _command_not_found(code: int, stderr: str) -> bool:
-    """Whether the shell, or a ``make`` recipe, exited 127."""
-    if code == 127:
-        return True
-    # A parent make reports 2 for the make below it.
-    return code == 2 and set(_MAKE_ERROR_RE.findall(stderr)) - {"2"} == {"127"}
+    """Whether the shell, or every failure ``make`` reports, is an exit 127."""
+    # A parent make's "Error 2" reads like a recipe's own, so it counts as a failure.
+    failures = [line for line in stderr.splitlines() if "***" in line]
+    if not all(_MAKE_127_RE.fullmatch(line) for line in failures):
+        return False
+    return code == 127 or (code == 2 and bool(failures))
 
 
 def _run_check(check: dict, root: Path, limits: list[str] | None) -> dict:
@@ -109,9 +110,12 @@ def main() -> int:
     if args.fmt and profile["has"]["trunk"]:
         fmt = f"{repo_profile.trunk_launcher(root)} fmt"
         if limits is None:
-            C.run(fmt, cwd=root)
+            proc = C.run(fmt, cwd=root)
         else:
-            limits.append(C.run_capped(fmt, cwd=root)[1])
+            proc, limit = C.run_capped(fmt, cwd=root)
+            limits.append(limit)
+        if proc.returncode == 127:
+            print(f"nothing formatted: `{fmt}` exited 127 (usually a command not found)", file=sys.stderr)
 
     results: list[dict] = []
     ok = True

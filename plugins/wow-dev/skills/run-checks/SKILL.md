@@ -34,8 +34,8 @@ uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/checks.py" --json
 ## Read the result
 
 `ok:false` is a stop. Print the failing check's `tail` and fix that check before doing
-anything else. `NOT RUN` means a command was not found, so the check has not passed:
-read `tail` and say which command is missing. Never re-run with `--only` on just the failing check to make the overall
+anything else. `NOT RUN` means exit 127 (usually a command not found), and the check
+has not passed: read `tail` and say what stopped it. Never re-run with `--only` on just the failing check to make the overall
 run look green — a `--only` run does not record and does not satisfy the commit hook.
 `--fmt` mutates files; after it finishes, run:
 

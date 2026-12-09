@@ -49,7 +49,7 @@ ROW_FIELDS = {
     "unchecked": ("reviewer", "note"),
 }
 NOT_RUN = "NOT RUN — fork PR"
-NOT_FOUND = f"{C.CHECK_NOT_RUN} — command not found"
+EXIT_127 = f"{C.CHECK_NOT_RUN} — exit 127"
 # What the verdict names when the checks of a fork PR were not run.
 FORK_CHECKS = "checks (fork PR)"
 CLAIMS_REVIEWER = "claim-evidence-reviewer"
@@ -690,7 +690,7 @@ def _mechanical_section(mech: dict, scope_: dict) -> list[str]:
     sha7, base, behind = scope_["sha"][:7], scope_["base"], mech["behind"]
     moved = "not moved" if not behind else f"moved {behind} commits"
     by_name = {
-        c["name"]: NOT_FOUND if c["status"] == C.CHECK_NOT_RUN else c["status"] for c in mech["checks"]
+        c["name"]: EXIT_127 if c["status"] == C.CHECK_NOT_RUN else c["status"] for c in mech["checks"]
     }
     names = _sorted_union(list(CHECK_NAMES), list(by_name))
     fork = mech.get("fork", False)
@@ -740,8 +740,8 @@ def _toolchain(env: dict, flavors: list[dict], checks: list[dict], limit: str | 
         if not env[key] and check not in passed
     ]
     out += [
-        f"the {verify._cell(c['name'])} check did not run: `{verify._cell(c['cmd'])}` met a command that "
-        "was not found (exit 127)"
+        f"the {verify._cell(c['name'])} check counts as not run: `{verify._cell(c['cmd'])}` ended in "
+        "exit 127 (usually a command not found)"
         for c in checks
         if c["status"] == C.CHECK_NOT_RUN
     ]

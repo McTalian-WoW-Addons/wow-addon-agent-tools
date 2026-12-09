@@ -4,7 +4,7 @@ Consumers: **S** = plugin scripts, **M** = model via skills/agents.
 
 | File | Required | Reader | Content |
 |---|---|---|---|
-| `Makefile` | yes (addon/lib/go-tool) | S | Target names are the capability signal: `test`, `all_checks`, `i18n_check`, `toc_check`, `check_untracked_files`, `build`, `dev`. Only targets that exist are run. A check is `NOT RUN`, not `FAIL`, when its command exits 127 or a `make` recipe reports `Error 127`; a script that tests for its own tools exits 127 to be read that way. |
+| `Makefile` | yes (addon/lib/go-tool) | S | Target names are the capability signal: `test`, `all_checks`, `i18n_check`, `toc_check`, `check_untracked_files`, `build`, `dev`. Only targets that exist are run. A check is `NOT RUN`, not `FAIL`, when its command exits 127, or `make` exits 2 and reports `Error 127`; any other `***` line on stderr, a parent make's `Error 2` included, keeps it `FAIL`; a script that tests for its own tools exits 127 to be read that way. |
 | `<Addon>/<Addon>.toc` | addon kind | S | `## Interface:` → flavors. Dir name → `addonDir`. Every top-level `<Name>/` holding `<Name>/<Name>.toc` is an addon; see Several addon folders. |
 | `.busted` | if tests | S | `has.tests` = `.busted` exists **or** (a top-level `*_spec/` directory exists and the Makefile has a `test` target). The first `*_spec/` directory found (sorted) also supplies `specDir` when no addon-specific spec dir applies. |
 | `<Addon>/locale/enUS.lua` | if i18n | S | presence in any addon folder → `has.i18n`; `--#region` blocks → `i18n.py` |

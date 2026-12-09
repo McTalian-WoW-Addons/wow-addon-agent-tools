@@ -140,9 +140,9 @@ class MissingCommandTests(RoundTestCase):
         result, body = self.first_round(fanout())
         self.assertEqual((result["verdict"], result["findings"]), ("incomplete", []))
         self.assertEqual(result["didNotRun"], ["test check"])
-        self.assertIn("| test | NOT RUN — command not found |", body)
+        self.assertIn("| test | NOT RUN — exit 127 |", body)
         self.assertIn("did not run: test check", body.split("\n")[1])
-        self.assertIn("the test check did not run: `make test`", body)
+        self.assertIn("the test check counts as not run: `make test`", body)
 
 
 class ScopeTests(RoundTestCase):

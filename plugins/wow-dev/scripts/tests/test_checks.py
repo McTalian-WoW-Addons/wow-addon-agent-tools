@@ -289,6 +289,8 @@ class TestMissingCommand(unittest.TestCase):
         "ignored:\n\t-no-such-tool-124\n\t@exit 1\n"
         "mixed: direct broken\n"
         "broken:\n\t@exit 1\n"
+        "two:\n\t@exit 2\n"
+        "killed:\n\t@kill -9 $$$$\n"
     )
 
     def run_check(self, cmd, *flags):
@@ -300,7 +302,7 @@ class TestMissingCommand(unittest.TestCase):
         return root, cp.returncode, _helpers.json_out(cp)
 
     def test_a_missing_command_is_not_run_and_never_ok(self):
-        for cmd in ("no-such-tool-124", "make direct", "make script", "make nested"):
+        for cmd in ("no-such-tool-124", "make direct", "make script"):
             with self.subTest(cmd=cmd):
                 root, code, out = self.run_check(cmd)
                 self.assertEqual((out["checks"][0]["status"], out["ok"], code), (C.CHECK_NOT_RUN, False, C.FAIL))
@@ -311,12 +313,22 @@ class TestMissingCommand(unittest.TestCase):
         self.assertEqual(out["checks"][0]["status"], C.CHECK_NOT_RUN)
 
     def test_a_check_that_also_fails_stays_failed(self):
-        for cmd in ("exit 1", "make broken", "make ignored", "make -k mixed"):
+        beside = [f"make -k direct {other}" for other in ("two", "killed", "no-such-target")]
+        for cmd in ("exit 1", "make broken", "make ignored", "make -k mixed", "make nested", *beside):
             with self.subTest(cmd=cmd):
                 self.assertEqual(self.run_check(cmd)[2]["checks"][0]["status"], "FAIL")
 
 
 class TestFmtLauncher(unittest.TestCase):
+    def test_fmt_says_when_trunk_exits_127(self):
+        root = _helpers.fixture_repo("addon_full", commits=ADDON_FULL_COMMITS)
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        (root / "trunk").write_text("#!/bin/sh\nexit 127\n", encoding="utf-8")
+        args = ("--root", str(root), "--only", "test", "--fmt", "--json")
+        cp = _helpers.run_script("checks.py", *args, cwd=root)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertIn("nothing formatted: `./trunk fmt` exited 127", cp.stderr)
+
     def test_fmt_uses_the_trunk_on_path_without_a_local_one(self):
         root = _helpers.fixture_repo("addon_full", commits=ADDON_FULL_COMMITS)
         self.addCleanup(shutil.rmtree, root, ignore_errors=True)
