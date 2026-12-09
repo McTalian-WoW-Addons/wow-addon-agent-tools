@@ -15,10 +15,10 @@ With `--pr <n>`, follow only `## With --pr` and `## Never`. Otherwise start at `
 
 ## With `--pr`
 
-Reuse `SHA`, `MAIN`, `TREE`, `START` and paths literally. Write files under one `mktemp -d` directory, never inside `TREE`.
+Reuse `SHA`, `MAIN`, `TREE`, `START` and paths literally. Files go in one `review.py work` dir, not `TREE`; at the end `review.py cleanup --work <dir>`.
 
 1. **Plan**: `verify.py extract --pr <n> > <PLAN>`. It fails: stop, show why, and say to run `/wow-dev:review-pr <n>` first. A plan with no scenarios: report its `reason` and stop. `SHA` is the plan's `sha`.
-2. **Head**: `gh pr view <n> --json headRefOid`. It differs from `SHA`: stop and ask for a new review round.
+2. **Head**: `gh pr view <n> --json headRefOid`. It differs from `SHA`: stop; a new review round is needed.
 3. **Tree**: `MAIN` is the path on the first line of `git worktree list --porcelain`; `TREE` is `<MAIN>/.claude/worktrees/verify-pr-<n>`. No `<MAIN>/.git` (bare, submodule, separate git dir): stop. `TREE` exists: remove it as in step 7, and stop if git refuses.
 
    ```bash
@@ -40,14 +40,14 @@ Reuse `SHA`, `MAIN`, `TREE`, `START` and paths literally. Write files under one 
      ```
 
    - Not `ok`: show its `reasons` and failed cases, and offer a retry of this flavor. A `stale` suite: read `REFERENCE.md` first.
-   - Ask about every scenario of this flavor that is not `scripted` with AskUserQuestion: pass / fail / not checked, keeping any note. Never fill in an answer the user did not give.
+   - Ask about every scenario of this flavor that is not `scripted` with AskUserQuestion: pass / fail / not checked, keeping any note. Never invent an answer.
 6. **Record**: write `<ANSWERS>` as `{"pr":<n>,"sha":"<SHA>","answers":[{"scenario":"<id>","flavor":"<f>","answer":"pass|fail|not-checked","note":""}]}`, one row per scenario and flavor. Pass every check file, oldest first; leave out `--eyeball` when there are no answers. Run it on failures too.
 
    ```bash
    verify.py record --pr <n> --sha <SHA> --plan <PLAN> --check <file> --check <file> --eyeball <ANSWERS>
    ```
 
-   Report `commentUrl`, `state` and each required flavor not verified. Refused for a moved head: ask before adding `--allow-old`.
+   Report `commentUrl`, `state`, unverified required flavors. Refused for a moved head: ask before adding `--allow-old`.
 7. **Teardown**, also after any stop once `TREE` exists: `git -C <MAIN> worktree remove <TREE>`. Never `--force`; when git refuses, report why and keep it.
 
 A flavor is verified only by an `ok` `deck.py check` of this run at `SHA`.

@@ -915,6 +915,178 @@ class AbortTests(PostingTestCase):
         self.assertEqual(fake.writes, [])
 
 
+class WorkCleanupTests(unittest.TestCase):
+    """Every directory these tests delete is made inside their own temp directory."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="review-test-")).resolve()
+        self.addCleanup(self._remove_tmp)
+        patch = mock.patch.object(tempfile, "tempdir", str(self.tmp))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def _remove_tmp(self):
+        for dirpath, dirnames, _ in os.walk(self.tmp):
+            for name in dirnames:
+                sub = Path(dirpath, name)
+                if not sub.is_symlink():
+                    sub.chmod(0o700)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def work(self) -> Path:
+        return Path(review.make_work()["work"])
+
+    def refused(self, path):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            review.cleanup(Path(path))
+
+    def test_removes_its_directory_with_read_only_files(self):
+        work = self.work()
+        mod = Path(review.make_home(work)["home"]) / "go" / "pkg" / "mod" / "x@v1"
+        mod.mkdir(parents=True)
+        (mod / "f.go").write_text("package x")
+        (mod / "f.go").chmod(0o444)
+        mod.chmod(0o555)
+        mod.parent.chmod(0o555)
+        review.cleanup(work)
+        self.assertFalse(work.exists())
+
+    def test_removes_a_directory_with_no_permissions(self):
+        work = self.work()
+        locked = work / "locked"
+        (locked / "inner").mkdir(parents=True)
+        (locked / "inner" / "f").write_text("x")
+        locked.chmod(0)
+        review.cleanup(work)
+        self.assertFalse(work.exists())
+
+    def test_symlinks_inside_are_removed_and_never_followed(self):
+        outside = self.tmp / "outside"
+        (outside / "sub").mkdir(parents=True)
+        (outside / "sub" / "keep").write_text("x")
+        outside.chmod(0o500)
+        (outside / "sub").chmod(0o500)
+        work = self.work()
+        (work / "dir-link").symlink_to(outside)
+        (work / "file-link").symlink_to(outside / "sub" / "keep")
+        (work / "dangling").symlink_to(self.tmp / "nowhere")
+        review.cleanup(work)
+        self.assertFalse(work.exists())
+        self.assertEqual((outside.stat().st_mode & 0o777, (outside / "sub").stat().st_mode & 0o777), (0o500, 0o500))
+        self.assertTrue((outside / "sub" / "keep").exists())
+
+    def test_an_unreadable_work_leaves_its_parent_alone(self):
+        work = self.work()
+        self.tmp.chmod(0o500)
+        self.addCleanup(self.tmp.chmod, 0o700)
+        work.chmod(0)
+        # Either it is removed or it fails, but the parent keeps its mode.
+        try:
+            review.cleanup(work)
+        except (OSError, SystemExit):
+            pass
+        self.assertEqual(self.tmp.stat().st_mode & 0o777, 0o500)
+
+    def test_a_round_interrupted_midway_can_be_cleaned_again(self):
+        work = self.work()
+        home = Path(review.make_home(work)["home"])
+        (home / "a").mkdir()
+        (home / "a" / "f").write_text("x")
+        real = os.unlink
+        with mock.patch.object(os, "unlink", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            review.cleanup(work)
+        self.assertTrue(work.exists())
+        review.cleanup(work)
+        self.assertFalse(work.exists())
+        self.assertIs(os.unlink, real)
+
+    def test_a_temp_directory_reached_through_a_symlink(self):
+        real = self.tmp / "real"
+        real.mkdir()
+        (self.tmp / "via-link").symlink_to(real)
+        with mock.patch.object(tempfile, "tempdir", str(self.tmp / "via-link")):
+            work = self.work()
+            home = Path(review.make_home(work)["home"])
+            self.assertTrue(home.is_dir())
+            review.cleanup(work)
+            self.assertFalse(work.exists())
+            link = self.tmp / "via-link" / "wow-dev-review-link"
+            link.symlink_to(real)
+            self.refused(link)
+
+    def test_refuses_what_it_did_not_create(self):
+        plain = self.tmp / "wow-dev-review-plain"
+        plain.mkdir()
+        (plain / "keep").write_text("x")
+        unmarked = self.tmp / "other"
+        unmarked.mkdir()
+        (unmarked / review.WORK_MARKER).touch()
+        nested = self.work() / "wow-dev-review-nested"
+        nested.mkdir()
+        (nested / review.WORK_MARKER).touch()
+        for path in (plain, unmarked, nested, self.tmp, Path.home(), self.tmp / "missing"):
+            with self.subTest(path=str(path)):
+                self.refused(path)
+        self.assertTrue((plain / "keep").exists() and unmarked.exists() and nested.exists())
+
+    def test_refuses_links_to_its_directory_and_marker(self):
+        work = self.work()
+        link = self.tmp / "wow-dev-review-link"
+        link.symlink_to(work)
+        self.refused(link)
+        forged = self.tmp / "wow-dev-review-forged"
+        forged.mkdir()
+        (forged / review.WORK_MARKER).symlink_to(work / review.WORK_MARKER)
+        self.refused(forged)
+        self.assertTrue((work / review.WORK_MARKER).exists())
+
+    def test_refuses_the_working_directory_and_the_repository(self):
+        work = self.work()
+        with contextlib.chdir(work):
+            self.refused(work)
+        self.assertTrue(work.exists())
+
+    def test_an_alias_through_a_symlinked_temp_directory_meets_the_same_guards(self):
+        real = self.tmp / "real"
+        real.mkdir()
+        alias = self.tmp / "alias"
+        alias.symlink_to(real)
+        with mock.patch.object(tempfile, "tempdir", str(real)):
+            work = self.work()
+        via = alias / work.name
+        for label, env_home, cwd in (("home", work, None), ("cwd", None, work), ("inside", None, work / "sub")):
+            with self.subTest(guard=label):
+                (work / "sub").mkdir(exist_ok=True)
+                with mock.patch.dict(os.environ, {"HOME": str(env_home or self.tmp)}), contextlib.chdir(cwd or self.tmp):
+                    for path in (work, via):
+                        self.refused(path)
+        self.assertTrue(work.exists())
+        with mock.patch.object(tempfile, "tempdir", str(real)):
+            review.cleanup(via)
+        self.assertFalse(work.exists())
+
+    def test_home_is_made_only_inside_its_own_directory(self):
+        work = self.work()
+        home = Path(review.make_home(work)["home"])
+        self.assertEqual(home.parent, work)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            review.make_home(self.tmp)
+
+
+class NoBareMktempTests(unittest.TestCase):
+    def test_probe_homes_always_come_from_review_py(self):
+        plugin = Path(__file__).resolve().parents[2]
+        for rel in (
+            "skills/review-pr/fanout.workflow.js",
+            "agents/code-correctness-reviewer.md",
+            "agents/claim-evidence-reviewer.md",
+            "skills/flavor-verify/SKILL.md",
+            "skills/review-pr/SKILL.md",
+        ):
+            with self.subTest(rel=rel):
+                self.assertNotIn("mktemp -d", (plugin / rel).read_text(encoding="utf-8"))
+
+
 def check(name: str, conclusion: str | None = "success", run_id: int = 1, app: str = "ci") -> dict:
     status = "completed" if conclusion else "in_progress"
     row = {"name": name, "status": status, "conclusion": conclusion}

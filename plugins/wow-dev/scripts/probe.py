@@ -56,7 +56,8 @@ def _path_outside_venv(path: str) -> str:
 
 def isolated_env(home: str, base: dict[str, str] | None = None) -> dict[str, str]:
     base = dict(os.environ) if base is None else base
-    env = {"PATH": _path_outside_venv(base.get("PATH", os.defpath)), "HOME": home}
+    # -modcacherw: Go makes its module cache read-only, which blocks removal.
+    env = {"PATH": _path_outside_venv(base.get("PATH", os.defpath)), "HOME": home, "GOFLAGS": "-modcacherw"}
     for name, default in SHIM_ROOTS.items():
         if base.get(name):
             env[name] = base[name]
