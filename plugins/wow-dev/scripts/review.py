@@ -27,6 +27,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -490,6 +491,36 @@ def finish(number: int, body: str) -> dict:
         "labelRemoved": label_removed,
         "verify": {"ownLiveReports": live, "exactlyOne": len(live) == 1},
     }
+
+
+WORK_MARKER = ".wow-dev-review-work"
+
+
+def make_work() -> dict:
+    """A new scratch directory for one round, marked so ``cleanup`` knows it."""
+    work = Path(tempfile.mkdtemp(prefix="wow-dev-review-"))
+    (work / WORK_MARKER).touch()
+    return {"work": str(work)}
+
+
+def cleanup(work: Path) -> dict:
+    """Remove a directory ``make_work`` created, read-only files included
+    (Go's module cache). Anything else is left alone."""
+    if work.is_symlink() or not (work / WORK_MARKER).is_file():
+        C.die(f"{work} is not a directory review.py work created; nothing removed", C.FAIL)
+
+    def writable(func, path, _exc):
+        os.chmod(Path(path).parent, 0o700)
+        os.chmod(path, 0o700)
+        func(path)
+
+    for dirpath, dirnames, _files in os.walk(work):
+        for name in dirnames:
+            sub = Path(dirpath, name)
+            if not sub.is_symlink():
+                sub.chmod(sub.stat().st_mode | 0o700)
+    shutil.rmtree(work, onexc=writable)
+    return {"removed": str(work)}
 
 
 def abort(number: int) -> dict:
@@ -1113,6 +1144,9 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--sha", type=_sha, required=True)
         elif name == "finish":
             p.add_argument("--body", type=Path, metavar="FILE", required=True)
+    sub.add_parser("work", parents=[_common_parser()])
+    p_cl = sub.add_parser("cleanup", parents=[_common_parser()])
+    p_cl.add_argument("--work", type=Path, required=True)
     p_co = sub.add_parser("checkout", parents=[_common_parser()])
     p_co.add_argument("--pr", type=int, required=True)
     p_co.add_argument("--work", type=Path, required=True)
@@ -1190,6 +1224,10 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "ready-check":
                 result = ready_check(args.pr, args.expect, args.apply)
                 code = C.FAIL if args.apply and not result["marked"] else C.OK
+            elif args.command == "work":
+                result = make_work()
+            elif args.command == "cleanup":
+                result = cleanup(args.work)
             elif args.command == "checkout":
                 result = checkout(root, args.pr, place)
             elif args.command == "build-tree":

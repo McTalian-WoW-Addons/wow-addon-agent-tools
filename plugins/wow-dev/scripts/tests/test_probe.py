@@ -199,7 +199,7 @@ class EnvironmentTests(unittest.TestCase):
             base = {"PATH": "/bin", "HOME": real, "PYENV_ROOT": "/opt/pyenv", "GH_TOKEN": "x"}
             self.assertEqual(
                 probe.isolated_env("/tmp/h", base),
-                {"PATH": "/bin", "HOME": "/tmp/h", "VOLTA_HOME": f"{real}/.volta", "PYENV_ROOT": "/opt/pyenv"},
+                {"PATH": "/bin", "HOME": "/tmp/h", "GOFLAGS": "-modcacherw", "VOLTA_HOME": f"{real}/.volta", "PYENV_ROOT": "/opt/pyenv"},
             )
 
     def test_the_venv_this_script_runs_in_leaves_path(self) -> None:

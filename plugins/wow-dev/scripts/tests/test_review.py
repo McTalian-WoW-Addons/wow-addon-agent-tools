@@ -915,6 +915,37 @@ class AbortTests(PostingTestCase):
         self.assertEqual(fake.writes, [])
 
 
+class WorkCleanupTests(unittest.TestCase):
+    def test_removes_its_directory_with_read_only_files(self):
+        work = Path(review.make_work()["work"])
+        self.addCleanup(shutil.rmtree, work, True)
+        mod = work / "home" / "go" / "pkg" / "mod" / "x@v1"
+        mod.mkdir(parents=True)
+        (mod / "f.go").write_text("package x")
+        (mod / "f.go").chmod(0o444)
+        mod.chmod(0o555)
+        mod.parent.chmod(0o555)
+        review.cleanup(work)
+        self.assertFalse(work.exists())
+
+    def test_leaves_a_directory_it_did_not_create(self):
+        with tempfile.TemporaryDirectory() as other:
+            (Path(other) / "keep").write_text("x")
+            with self.assertRaises(SystemExit):
+                review.cleanup(Path(other))
+            self.assertTrue((Path(other) / "keep").exists())
+
+    def test_leaves_a_link_to_its_directory(self):
+        work = Path(review.make_work()["work"])
+        self.addCleanup(shutil.rmtree, work, True)
+        with tempfile.TemporaryDirectory() as other:
+            link = Path(other) / "link"
+            link.symlink_to(work)
+            with self.assertRaises(SystemExit):
+                review.cleanup(link)
+        self.assertTrue(work.exists())
+
+
 def check(name: str, conclusion: str | None = "success", run_id: int = 1, app: str = "ci") -> dict:
     status = "completed" if conclusion else "in_progress"
     row = {"name": name, "status": status, "conclusion": conclusion}

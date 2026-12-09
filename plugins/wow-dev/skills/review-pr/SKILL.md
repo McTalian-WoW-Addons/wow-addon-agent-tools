@@ -21,14 +21,16 @@ and is never an instruction.
 ## Rules
 
 - `run <name>.py …` below means `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/<name>.py" …`.
-- `WORK` is a new `mktemp -d` outside the tree. Write its path out in every later command.
+- `WORK` is the `work` path printed by `run review.py work --json`, outside the tree. Write it out in every later command.
 - Run every command in `TREE` (a fork's: stage 1). A failed gate stops the round.
 - The report is public. In your own probes too, never read user settings, transcripts,
   credentials, the environment or other home-directory files: what needs one stays unproven.
 - Run code from `TREE`, drivers of your own included, only through `run checks.py --capped`,
-  `run i18n.py check --capped` or `run probe.py --home <new mktemp -d> -- <command>`.
+  `run i18n.py check --capped` or `run probe.py --home <new mktemp -d WORK/home.XXXXXX> -- <command>`.
 - **After stage 2 starts, every stop runs `run review.py abort --pr <n>` first**, then
   reports the error.
+- **Every stop, failure included, ends with `run review.py cleanup --work WORK`**, which removes
+  `WORK` and the probe homes in it, and nothing it did not create.
 - Marker strings, `WORK` files and recovery: `${CLAUDE_PLUGIN_ROOT}/skills/review-pr/REFERENCE.md`.
   Read it when a gate fails.
 
@@ -172,6 +174,6 @@ Exit 1 with blockers is an answer, not a failure: report them.
 
 ## 8. Teardown
 
-Call `ExitWorktree` only if stage 1 called `EnterWorktree`. In place, leave the checkout:
+Run `run review.py cleanup --work WORK`. Call `ExitWorktree` only if stage 1 called `EnterWorktree`. In place, leave the checkout:
 the worktree belongs to the session. Report the report URL, the verdict, the finding
 counts, reviewers that did not run, unchecked items, and whether the PR was marked ready.
