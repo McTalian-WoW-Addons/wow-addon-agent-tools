@@ -512,7 +512,7 @@ def _own_work(work: Path) -> Path:
     repository. Exits otherwise. Symlinks are never resolved."""
     path = Path(os.path.abspath(work))
     refuse = lambda why: C.die(f"{path} is not a directory review.py work created ({why}); nothing done", C.FAIL)  # noqa: E731
-    if path.parent != Path(tempfile.gettempdir()).resolve():
+    if path.parent.resolve() != Path(tempfile.gettempdir()).resolve():
         refuse("not directly under the temp directory")
     if not path.name.startswith(WORK_PREFIX):
         refuse("wrong name")

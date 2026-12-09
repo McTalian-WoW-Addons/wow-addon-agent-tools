@@ -1000,6 +1000,20 @@ class WorkCleanupTests(unittest.TestCase):
         self.assertFalse(work.exists())
         self.assertIs(os.unlink, real)
 
+    def test_a_temp_directory_reached_through_a_symlink(self):
+        real = self.tmp / "real"
+        real.mkdir()
+        (self.tmp / "via-link").symlink_to(real)
+        with mock.patch.object(tempfile, "tempdir", str(self.tmp / "via-link")):
+            work = self.work()
+            home = Path(review.make_home(work)["home"])
+            self.assertTrue(home.is_dir())
+            review.cleanup(work)
+            self.assertFalse(work.exists())
+            link = self.tmp / "via-link" / "wow-dev-review-link"
+            link.symlink_to(real)
+            self.refused(link)
+
     def test_refuses_what_it_did_not_create(self):
         plain = self.tmp / "wow-dev-review-plain"
         plain.mkdir()
