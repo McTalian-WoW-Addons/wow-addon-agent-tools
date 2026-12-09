@@ -1046,6 +1046,25 @@ class WorkCleanupTests(unittest.TestCase):
             self.refused(work)
         self.assertTrue(work.exists())
 
+    def test_an_alias_through_a_symlinked_temp_directory_meets_the_same_guards(self):
+        real = self.tmp / "real"
+        real.mkdir()
+        alias = self.tmp / "alias"
+        alias.symlink_to(real)
+        with mock.patch.object(tempfile, "tempdir", str(real)):
+            work = self.work()
+        via = alias / work.name
+        for label, env_home, cwd in (("home", work, None), ("cwd", None, work), ("inside", None, work / "sub")):
+            with self.subTest(guard=label):
+                (work / "sub").mkdir(exist_ok=True)
+                with mock.patch.dict(os.environ, {"HOME": str(env_home or self.tmp)}), contextlib.chdir(cwd or self.tmp):
+                    for path in (work, via):
+                        self.refused(path)
+        self.assertTrue(work.exists())
+        with mock.patch.object(tempfile, "tempdir", str(real)):
+            review.cleanup(via)
+        self.assertFalse(work.exists())
+
     def test_home_is_made_only_inside_its_own_directory(self):
         work = self.work()
         home = Path(review.make_home(work)["home"])

@@ -510,9 +510,12 @@ def _own_work(work: Path) -> Path:
     straight under the real temp root, named for review.py, a real directory
     holding a real marker file, and neither the working directory nor the
     repository. Exits otherwise. Symlinks are never resolved."""
-    path = Path(os.path.abspath(work))
-    refuse = lambda why: C.die(f"{path} is not a directory review.py work created ({why}); nothing done", C.FAIL)  # noqa: E731
-    if path.parent.resolve() != Path(tempfile.gettempdir()).resolve():
+    given = Path(os.path.abspath(work))
+    refuse = lambda why: C.die(f"{given} is not a directory review.py work created ({why}); nothing done", C.FAIL)  # noqa: E731
+    # The parent is resolved once and every check and the removal use this path;
+    # the directory itself is never resolved, so a link to one fails below.
+    path = given.parent.resolve() / given.name
+    if path.parent != Path(tempfile.gettempdir()).resolve():
         refuse("not directly under the temp directory")
     if not path.name.startswith(WORK_PREFIX):
         refuse("wrong name")
@@ -523,7 +526,8 @@ def _own_work(work: Path) -> Path:
             refuse("no marker file")
     except OSError:
         refuse("unreadable")
-    for guarded in (Path.cwd(), Path(os.path.abspath(C.repo_root(None))), Path.home()):
+    for guarded in (Path.cwd(), C.repo_root(None), Path.home()):
+        guarded = Path(os.path.abspath(guarded)).resolve()
         if guarded == path or path in guarded.parents:
             refuse("it holds the working directory, the repository or the home directory")
     return path
