@@ -1068,7 +1068,6 @@ def env_info(root: Path) -> dict:
         "busted": _executable(Path.home() / ".luarocks" / "bin" / "busted")
         or shutil.which("busted") is not None,
         "wbt": shutil.which("wow-build-tools") is not None,
-        "trunk": _executable(root / "trunk"),
         "deckConfigured": deck_configured(root),
     }
 

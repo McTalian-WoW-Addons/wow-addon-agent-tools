@@ -9,6 +9,7 @@ contract. The record this writes (``.claude/.last-checks.json``) is read by
 """
 
 import argparse
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -16,6 +17,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _common as C
+import repo_profile
+
+# GNU make's report of a recipe that exited 127.
+_MAKE_127_RE = re.compile(r"g?make(?:\[\d+\])?: \*\*\* \[.*\] Error 127")
 
 
 def _now_iso() -> str:
@@ -27,6 +32,15 @@ def _tail(text: str, n: int = 40) -> str:
     return "\n".join(lines[-n:])
 
 
+def _command_not_found(code: int, stderr: str) -> bool:
+    """Whether the shell, or every failure ``make`` reports, is an exit 127."""
+    # A parent make's "Error 2" reads like a recipe's own, so it counts as a failure.
+    failures = [line for line in stderr.splitlines() if "***" in line]
+    if not all(_MAKE_127_RE.fullmatch(line) for line in failures):
+        return False
+    return code == 127 or (code == 2 and bool(failures))
+
+
 def _run_check(check: dict, root: Path, limits: list[str] | None) -> dict:
     start = time.monotonic()
     if limits is None:
@@ -35,7 +49,12 @@ def _run_check(check: dict, root: Path, limits: list[str] | None) -> dict:
         proc, limit = C.run_capped(check["cmd"], cwd=root)
         limits.append(limit)
     elapsed = time.monotonic() - start
-    status = "PASS" if proc.returncode == 0 else "FAIL"
+    if proc.returncode == 0:
+        status = "PASS"
+    elif _command_not_found(proc.returncode, proc.stderr or ""):
+        status = C.CHECK_NOT_RUN
+    else:
+        status = "FAIL"
     combined = (proc.stdout or "") + (proc.stderr or "")
     return {
         "name": check["name"],
@@ -89,10 +108,14 @@ def main() -> int:
 
     limits: list[str] | None = [] if args.capped else None
     if args.fmt and profile["has"]["trunk"]:
+        fmt = f"{repo_profile.trunk_launcher(root)} fmt"
         if limits is None:
-            C.run(["./trunk", "fmt"], cwd=root)
+            proc = C.run(fmt, cwd=root)
         else:
-            limits.append(C.run_capped("./trunk fmt", cwd=root)[1])
+            proc, limit = C.run_capped(fmt, cwd=root)
+            limits.append(limit)
+        if proc.returncode == 127:
+            print(f"nothing formatted: `{fmt}` exited 127 (usually a command not found)", file=sys.stderr)
 
     results: list[dict] = []
     ok = True

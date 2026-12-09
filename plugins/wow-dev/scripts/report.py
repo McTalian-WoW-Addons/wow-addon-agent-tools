@@ -49,6 +49,7 @@ ROW_FIELDS = {
     "unchecked": ("reviewer", "note"),
 }
 NOT_RUN = "NOT RUN — fork PR"
+EXIT_127 = f"{C.CHECK_NOT_RUN} — exit 127"
 # What the verdict names when the checks of a fork PR were not run.
 FORK_CHECKS = "checks (fork PR)"
 CLAIMS_REVIEWER = "claim-evidence-reviewer"
@@ -459,7 +460,7 @@ def _mechanical_findings(mech: dict, base: str) -> list[dict]:
     out = [
         _finding(MECHANICAL, "must", "-", f"the {c['name']} check fails", f"make `{c['cmd']}` pass")
         for c in mech["checks"]
-        if c["status"] not in ("PASS", NOT_RUN)
+        if c["status"] not in ("PASS", NOT_RUN, C.CHECK_NOT_RUN)
     ]
     out += [
         _finding(MECHANICAL, "must", "-", f"the CI check {c['name']} fails", "make it pass on the PR head")
@@ -688,7 +689,9 @@ def _mechanical_section(mech: dict, scope_: dict) -> list[str]:
     cell = verify._cell
     sha7, base, behind = scope_["sha"][:7], scope_["base"], mech["behind"]
     moved = "not moved" if not behind else f"moved {behind} commits"
-    by_name = {c["name"]: c["status"] for c in mech["checks"]}
+    by_name = {
+        c["name"]: EXIT_127 if c["status"] == C.CHECK_NOT_RUN else c["status"] for c in mech["checks"]
+    }
     names = _sorted_union(list(CHECK_NAMES), list(by_name))
     fork = mech.get("fork", False)
     # A fork chooses what is detected, so a missing check was not run either.
@@ -724,16 +727,23 @@ def _mechanical_section(mech: dict, scope_: dict) -> list[str]:
     ]
 
 
-def _toolchain(env: dict, flavors: list[dict], limit: str | None = None) -> list[str]:
+def _toolchain(env: dict, flavors: list[dict], checks: list[dict], limit: str | None = None) -> list[str]:
+    passed = {c["name"] for c in checks if c["status"] == "PASS"}
     out = [
         why
-        for key, why in (
-            ("busted", "busted is not installed: specs cannot run"),
-            ("wbt", "wow-build-tools is not on PATH: TOC checks that need it cannot run"),
-            ("trunk", "no ./trunk in the checkout: trunk is skipped"),
-            ("deckConfigured", "no deck is configured: in-game checks cannot be deployed from here"),
+        for key, check, why in (
+            ("busted", "test", "busted is not installed: specs cannot run"),
+            ("wbt", "toc", "wow-build-tools is not on PATH: TOC checks that need it cannot run"),
+            ("deckConfigured", None, "no deck is configured: in-game checks cannot be deployed from here"),
         )
-        if not env[key]
+        # No warning that a check cannot run when it passed.
+        if not env[key] and check not in passed
+    ]
+    out += [
+        f"the {verify._cell(c['name'])} check counts as not run: `{verify._cell(c['cmd'])}` ended in "
+        "exit 127 (usually a command not found)"
+        for c in checks
+        if c["status"] == C.CHECK_NOT_RUN
     ]
     if limit == C.TIME_ONLY:
         out.append("no process limit could be enforced here: checks ran under the time limit only")
@@ -797,6 +807,7 @@ def render(work: Path) -> dict:
     did_not_run = list(dict.fromkeys(r["name"] for r in stopped))
     # Not a reviewer: it leaves the digest and what was covered alone.
     unrun = [FORK_CHECKS] if mech.get("fork") else []
+    unrun += [f"{c['name']} check" for c in mech["checks"] if c["status"] == C.CHECK_NOT_RUN]
     result = review.verdict(findings, plan, did_not_run + unrun, bool(pending))
 
     sha, since, zero = scope_["sha"], scope_["since"], scope_["zeroAgent"]
@@ -892,7 +903,7 @@ def render(work: Path) -> dict:
             ],
         ),
         "Skipped reviewers": _bullets(skipped_lines),
-        "Toolchain": _bullets(_toolchain(mech["env"], scope_["proposer"]["flavors"], mech.get("limit")), "Nothing missing."),
+        "Toolchain": _bullets(_toolchain(mech["env"], scope_["proposer"]["flavors"], mech["checks"], mech.get("limit")), "Nothing missing."),
         "Notes": _bullets(notes),
     }
     head = [

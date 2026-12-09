@@ -9,7 +9,7 @@
 
 | Check | Status |
 | --- | --- |
-| test, i18n, toc, untracked, trunk | <PASS \| FAIL \| SKIP — not detected in this repo \| NOT RUN — fork PR> |
+| test, i18n, toc, untracked, trunk | <PASS \| FAIL \| SKIP — not detected in this repo \| NOT RUN — fork PR \| NOT RUN — exit 127> |
 | title | <PASS \| FAIL>[ — <errors or warnings>] |
 | mergeable | <PASS \| FAIL — paths \| UNKNOWN — merge-tree clean \| UNKNOWN — unresolved> |
 | CI: <name>, one row per check on the head | <PASS \| FAIL \| PENDING \| SKIP> |
