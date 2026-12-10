@@ -351,6 +351,12 @@ class FanoutTests(unittest.TestCase):
                 if dropped:
                     self.assertEqual(result["refuted"][0]["refuter"]["why"], "because")
 
+    def test_refute_false_runs_no_refuter(self) -> None:
+        out = self.run_fanout({LUA: report(finding())}, LUA, refute=False)
+        self.assertEqual([c["label"] for c in out["calls"] if c["label"].startswith("refute:")], [])
+        self.assertEqual(len(out["result"]["findings"]), 1)
+        self.assertEqual(out["result"]["unadjudicated"], [])
+
     def test_failed_refuter_leaves_the_group_standing(self) -> None:
         for replies in ({}, {f"refute:{LUA}:1": "throw"}):
             with self.subTest(replies=replies):

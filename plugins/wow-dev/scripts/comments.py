@@ -85,6 +85,10 @@ def _drop_reason(comment: dict, me: str) -> str | None:
     return None
 
 
+def _reply_fields(comment: dict) -> dict:
+    return _markers.parse(comment["body"].splitlines()[0], REPLY_MARKER) or {}
+
+
 def _by_age(items: list[dict]) -> list[dict]:
     return sorted(items, key=lambda c: (c["createdAt"], c["id"]))
 
@@ -122,7 +126,11 @@ def classify(
         for c in [*issue_comments, *review_comments, *submitted_reviews]
         if _drop_reason(c, me) == "own-reply"
     ]
-    last = max(own_replies, key=lambda c: (c["createdAt"], c["id"]), default=None)
+    # With round comments (address.py), only a finished round answers anything, as of
+    # when it started: what arrived during it, or before a round that died, stays owed.
+    rounds = [(c, f) for c in own_replies if "round" in (f := _reply_fields(c))]
+    answering = [c for c, f in rounds if f.get("done") == "yes"] if rounds else own_replies
+    last = max(answering, key=lambda c: (c["createdAt"], c["id"]), default=None)
     # Times have one-second resolution: a tie stays owed rather than being missed.
     since = last["createdAt"] if last else ""
 

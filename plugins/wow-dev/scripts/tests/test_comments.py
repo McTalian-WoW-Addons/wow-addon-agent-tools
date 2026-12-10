@@ -161,9 +161,25 @@ class DroppedTests(GhCase):
 
     def test_marker_with_fields(self):
         reply = load("address_reply.json")
-        reply["body"] = "<!-- wow-dev:address-comments round=1 -->\ndone"
+        reply["body"] = "<!-- wow-dev:address-comments round=1 done=yes -->\ndone"
         result = self.fetch(issue=[*load("issue_comments.json"), reply])
         self.assertEqual(dropped(result)[110], "own-reply")
+        self.assertEqual(result["lastAddressReply"]["id"], 110)
+
+
+class RoundTests(GhCase):
+    def test_an_unfinished_round_answers_nothing(self):
+        reply = load("address_reply.json")
+        reply["body"] = "<!-- wow-dev:address-comments round=1 -->\nstarted"
+        later = reply | {"id": 111, "body": f"{MARKER}\ndone"}
+        result = self.fetch(issue=[*load("issue_comments.json"), reply, later])
+        self.assertIsNone(result["lastAddressReply"])
+
+    def test_a_finished_round_answers_as_of_its_start(self):
+        reply = load("address_reply.json")
+        reply["body"] = "<!-- wow-dev:address-comments round=1 done=yes -->\ndone"
+        later = reply | {"id": 111, "body": f"{MARKER}\ndone", "created_at": "2099-01-01T00:00:00Z"}
+        result = self.fetch(issue=[*load("issue_comments.json"), reply, later])
         self.assertEqual(result["lastAddressReply"]["id"], 110)
 
 

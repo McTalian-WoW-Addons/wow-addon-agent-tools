@@ -11,7 +11,8 @@ export const meta = {
 
 // args: { tree, base, reviewedSha, mergeBaseRange, incrementalRange, files,
 //         hunks, mergeBaseHunks, reviewers: [{name, surface}], prBody, commits,
-//         recurring, standOnUnsettled, pr, fork, probe, home, work }
+//         recurring, standOnUnsettled, pr, fork, probe, home, work, refute }
+// `refute: false` runs no refuter: every in-range finding stands.
 // Code from TREE may be run only when `fork` is exactly false; otherwise every
 // reviewer, the sweep and every refuter is told to read only.
 // `probe` is scripts/probe.py, `home` scripts/review.py and `work` the round's WORK;
@@ -180,6 +181,7 @@ const unadjudicated = []
 const unchecked = []
 
 const adjudicate = async (r, group, index) => {
+  if (A.refute === false) return { group }
   let verdict = null
   try {
     verdict = await agent(refutePrompt(r, group), {
