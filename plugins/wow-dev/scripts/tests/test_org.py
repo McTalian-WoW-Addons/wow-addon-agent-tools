@@ -1,0 +1,284 @@
+"""Tests for org.py: a fake gh with made-up repos, and a temp state directory."""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import io
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from _helpers import SCRIPTS_DIR  # noqa: F401 — puts scripts/ on sys.path
+import _gh
+import org
+
+HEAD = "a" * 40
+OLD = "b" * 40
+CONFIG = {"org": "O", "extraRepos": [], "exclude": [], "dispatchAuthors": ["me", "app/renovate", "x[bot]"]}
+ENABLED = {"enabledPlugins": {"wow-dev@some-marketplace": True}}
+
+
+def report(sha: str = HEAD, verdict: str = "Clean", login: str = "me", cid: int = 1, extra: str = "") -> dict:
+    body = (
+        "<!-- wow-dev:review-pr -->\n"
+        f"<!-- wow-dev:reviewed sha={sha} mode=full since=-{extra} -->\n\n> **{verdict}**\n"
+    )
+    return comment(body, login, cid)
+
+
+def comment(body: str, login: str = "me", cid: int = 1) -> dict:
+    at = f"2026-01-01T00:{cid:02d}:00Z"
+    return {"id": cid, "user": {"login": login}, "body": body, "html_url": f"u/{cid}",
+            "created_at": at, "updated_at": at}  # fmt: skip
+
+
+def pull(**over) -> dict:
+    return {
+        "number": 7, "title": "feat: x", "author": {"login": "me", "is_bot": False}, "isDraft": True,
+        "headRefOid": HEAD, "headRefName": "feature", "baseRefName": "main", "url": "u/7", "labels": [],
+        "updatedAt": "2026-01-01T00:00:00Z", "isCrossRepository": False, "state": "OPEN",
+        "mergeable": "MERGEABLE",
+    } | over  # fmt: skip
+
+
+class FakeGh:
+    """One org; ``settings`` maps a repo name to its settings.json (None: no file)."""
+
+    def __init__(self, comments=(), statuses=(), conclusion="success", settings=None, issues=None, **pr):
+        self.settings = {"O/addon": ENABLED} if settings is None else settings
+        self.comments = list(comments)
+        self.statuses = [{"context": c, "state": s} for c, s in statuses]
+        self.conclusion = conclusion
+        self.issues = issues or {}
+        self.pr = pull(**pr)
+        self.archived: set[str] = set()
+
+    def __call__(self, argv, cwd):
+        code, out, err = 0, "", ""
+        try:
+            out = self.reply(argv)
+        except KeyError:
+            code, err = 1, "gh: Not Found (HTTP 404)"
+        return subprocess.CompletedProcess(argv, code, out, err)
+
+    def repo(self, name: str) -> dict:
+        return {"nameWithOwner": name, "name": name.split("/")[1], "isArchived": name in self.archived,
+                "defaultBranchRef": {"name": "main"}}  # fmt: skip
+
+    def reply(self, argv) -> str:
+        if argv[:3] == ["gh", "api", "user"]:
+            return "me\n"
+        if argv[:3] == ["gh", "repo", "list"]:
+            return json.dumps([self.repo(n) for n in self.settings if n.startswith("O/")])
+        if argv[:3] == ["gh", "repo", "view"]:
+            return json.dumps(self.repo(argv[3]))
+        if argv[:3] == ["gh", "pr", "list"]:
+            return json.dumps([self.pr])
+        if argv[:3] == ["gh", "pr", "view"]:
+            return json.dumps(self.pr)
+        path = argv[-1]
+        _, owner, name, tail = path.split("/", 3)
+        if tail == "contents/.claude/settings.json":
+            data = self.settings[f"{owner}/{name}"]
+            if data is None:
+                raise KeyError(path)
+            return json.dumps({"content": base64.b64encode(json.dumps(data).encode()).decode()})
+        if tail.startswith("issues?"):
+            return json.dumps(self.issues.get(f"{owner}/{name}", []))
+        if tail == "issues/7/comments":
+            return json.dumps(self.comments)
+        if tail.endswith("/status"):
+            return json.dumps({"statuses": self.statuses})
+        if tail.endswith("/check-runs"):
+            run = {"name": "test", "status": "completed", "conclusion": self.conclusion, "id": 1}
+            return json.dumps({"check_runs": [run]})
+        if tail.startswith("actions/runs?"):
+            return json.dumps({"workflow_runs": []})
+        raise AssertionError(f"unexpected call: {argv}")
+
+
+class GhCase(unittest.TestCase):
+    def use(self, **kwargs) -> FakeGh:
+        fake = FakeGh(**kwargs)
+        patcher = mock.patch.object(_gh, "RUNNER", fake)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return fake
+
+
+class ReposTests(GhCase):
+    def test_onboarded_needs_an_enabled_wow_dev_plugin(self):
+        self.use(
+            settings={
+                "O/on": ENABLED,
+                "O/off": {"enabledPlugins": {"wow-dev@some-marketplace": False}},
+                "O/other": {"enabledPlugins": {"else@some-marketplace": True}},
+                "O/none": None,
+            }
+        )
+        found = {r["name"]: r["onboarded"] for r in org.repos(CONFIG)}
+        self.assertEqual(found, {"on": True, "off": False, "other": False, "none": False})
+
+    def test_extra_repos_are_added_and_archived_and_excluded_ones_left_out(self):
+        fake = self.use(settings={"O/on": ENABLED, "O/old": ENABLED, "O/skip": ENABLED, "P/extra": ENABLED})
+        fake.archived = {"O/old"}
+        config = CONFIG | {"extraRepos": ["P/extra"], "exclude": ["skip"]}
+        self.assertEqual([r["repo"] for r in org.repos(config)], ["O/on", "P/extra"])
+
+    def test_prs_come_from_onboarded_repos_only(self):
+        self.use(settings={"O/addon": ENABLED, "O/none": None})
+        rows = org.prs(CONFIG)
+        self.assertEqual([(r["repo"], r["number"], r["headSha"]) for r in rows], [("O/addon", 7, HEAD)])
+
+    def test_a_named_repo_that_is_not_onboarded_is_refused(self):
+        self.use(settings={"O/none": None})
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            org.prs(CONFIG, "O/none")
+
+
+class NeedsTests(GhCase):
+    def need(self, **kwargs) -> dict:
+        self.use(**kwargs)
+        [row] = org.needs(CONFIG, "O/addon", 7)
+        return row
+
+    def test_review_without_a_report(self):
+        row = self.need()
+        self.assertEqual((row["needs"], row["lastReport"], row["inGame"]), ("review", None, None))
+
+    def test_someone_elses_report_does_not_count(self):
+        self.assertEqual(self.need(comments=[report(login="other")])["needs"], "review")
+
+    def test_review_when_the_report_is_for_an_older_head(self):
+        row = self.need(comments=[report(OLD)])
+        self.assertEqual(row["needs"], "review")
+        self.assertEqual(row["lastReport"], {"sha": OLD, "verdict": "clean", "legacy": False})
+
+    def test_review_when_the_report_at_head_is_incomplete(self):
+        self.assertEqual(self.need(comments=[report(extra=" complete=no")])["needs"], "review")
+
+    def test_address_on_a_changes_verdict(self):
+        row = self.need(comments=[report(verdict="Changes needed")])
+        self.assertEqual((row["needs"], row["dispatchable"]), ("address", True))
+
+    def test_address_on_the_changes_label(self):
+        row = self.need(comments=[report()], labels=[{"name": "review:changes"}])
+        self.assertEqual(row["needs"], "address")
+
+    def test_address_past_the_round_cap_or_on_a_fork_is_not_dispatchable(self):
+        changes = report(verdict="Changes needed")
+        rounds = [comment(f"<!-- wow-dev:address-comments round={n} -->\nx", cid=n + 1) for n in (1, 2)]
+        self.assertFalse(self.need(comments=[changes, *rounds])["dispatchable"])
+        self.assertFalse(self.need(comments=[changes], isCrossRepository=True)["dispatchable"])
+
+    def test_verify_while_the_in_game_status_is_pending(self):
+        row = self.need(comments=[report()], statuses=[("wow-dev/in-game", "pending")])
+        self.assertEqual(row["needs"], "verify")
+        self.assertEqual(row["inGame"], {"sha": HEAD, "state": "pending"})
+
+    def test_ready_for_a_clean_green_draft(self):
+        row = self.need(comments=[report()], statuses=[("wow-dev/review", "success")])
+        self.assertEqual(row["needs"], "ready")
+
+    def test_none_for_a_clean_draft_with_red_checks(self):
+        row = self.need(comments=[report()], statuses=[("wow-dev/review", "success")], conclusion="failure")
+        self.assertEqual(row["needs"], "none")
+        self.assertIn("checks-red", row["why"])
+
+    def test_none_for_a_clean_pr_that_is_not_a_draft(self):
+        self.assertEqual(self.need(comments=[report()], isDraft=False)["needs"], "none")
+
+    def test_a_v1_report_counts_by_its_short_sha(self):
+        row = self.need(comments=[comment(f"## wow-dev review — {HEAD[:7]}\n\n### Verdict\n")])
+        self.assertEqual(row["needs"], "none")
+        self.assertEqual(row["lastReport"], {"sha": HEAD, "verdict": None, "legacy": True})
+        stale = self.need(comments=[comment(f"## wow-dev review — {OLD[:7]}\n")])
+        self.assertEqual((stale["needs"], stale["lastReport"]["legacy"]), ("review", True))
+
+    def test_the_newest_report_wins(self):
+        old = comment(f"## wow-dev review — {OLD[:7]}\n")
+        self.assertFalse(self.need(comments=[old, report(cid=2)])["lastReport"]["legacy"])
+
+    def test_bots_are_never_dispatchable_even_when_listed(self):
+        for author in ({"login": "app/renovate", "is_bot": True}, {"login": "x[bot]"}):
+            self.assertFalse(self.need(author=author)["dispatchable"], author)
+
+    def test_an_unlisted_author_is_not_dispatchable(self):
+        self.assertFalse(self.need(author={"login": "stranger"})["dispatchable"])
+
+
+class StatusTests(GhCase):
+    def test_groups_by_phase_across_onboarded_repos_and_the_plugin_repo(self):
+        def issue(number, *labels, pr=False):
+            row = {"number": number, "title": f"t{number}", "labels": [{"name": n} for n in labels]}
+            return row | ({"pull_request": {}} if pr else {})
+
+        self.use(
+            issues={
+                "O/addon": [issue(2, "phase:2"), issue(1, "phase:1", "v2", pr=True), issue(3, "v2")],
+                org.plugin_repo(): [issue(9, "phase:1")],
+            }
+        )
+        phases = org.status(CONFIG)["phases"]
+        self.assertEqual(list(phases), ["phase:1", "phase:2"])
+        self.assertEqual(
+            [(i["repo"], i["number"], i["kind"]) for i in phases["phase:1"]],
+            [("O/addon", 1, "pr"), (org.plugin_repo(), 9, "issue")],
+        )
+
+
+class TrackTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="wow-dev-test-")
+        self.addCleanup(tmp.cleanup)
+        patcher = mock.patch.dict(os.environ, {"XDG_STATE_HOME": tmp.name})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.path = Path(tmp.name) / "wow-dev" / "sessions.json"
+
+    def run_cli(self, *args: str) -> tuple[int, dict]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                code = org.main(["track", *args])
+            except SystemExit as exc:
+                code = exc.code
+        return code, json.loads(out.getvalue() or "{}")
+
+    def add(self, session: str, number: int = 7) -> int:
+        return self.run_cli(
+            "add", "--session", session, "--repo", "O/addon", "--pr", str(number), "--kind", "review", "--sha", HEAD
+        )[0]
+
+    def states(self) -> list[tuple[str, str]]:
+        return [(r["sessionId"], r["state"]) for r in self.run_cli("list")[1]["sessions"]]
+
+    def test_add_refuse_duplicate_done_list_remove(self):
+        self.assertEqual(self.states(), [])
+        self.assertEqual(self.add("s1"), 0)
+        self.assertEqual(self.add("s2"), 1)
+        self.assertEqual(self.add("s3", 8), 0)
+        self.assertEqual(self.states(), [("s1", "live"), ("s3", "live")])
+        self.assertEqual(self.run_cli("done", "--session", "s1")[0], 0)
+        self.assertEqual(self.add("s2"), 0)
+        self.assertEqual(self.states(), [("s1", "done"), ("s3", "live"), ("s2", "live")])
+        self.assertEqual(self.run_cli("remove", "--session", "s1")[0], 0)
+        self.assertEqual(self.states(), [("s3", "live"), ("s2", "live")])
+
+    def test_an_unknown_session_fails(self):
+        self.assertEqual(self.run_cli("done", "--session", "nope")[0], 1)
+
+    def test_an_unreadable_file_is_not_overwritten(self):
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text("{", encoding="utf-8")
+        self.assertEqual(self.add("s1"), 1)
+        self.assertEqual(self.path.read_text(encoding="utf-8"), "{")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -11,6 +11,7 @@ the repository from the current directory.
 
 from __future__ import annotations
 
+import base64
 import json
 import subprocess
 import sys
@@ -26,6 +27,8 @@ import _markers
 RUNNER: Callable[[list[str], Path], subprocess.CompletedProcess[str]] = C.run
 
 _PR_FIELDS = "number,title,body,author,isDraft,headRefOid,headRefName,baseRefName,url,labels,files,mergeable,mergeStateStatus,state,isCrossRepository"
+_LIST_FIELDS = "number,title,author,isDraft,headRefOid,headRefName,baseRefName,url,labels,updatedAt,isCrossRepository"
+_REPO_FIELDS = "nameWithOwner,name,isArchived,defaultBranchRef"
 # `gh pr view --json files` stops at this many entries.
 _PR_VIEW_FILE_CAP = 100
 
@@ -340,4 +343,74 @@ def review_threads(n: int, repo: str | None = None) -> list[dict]:
         }
         for page in pages
         for t in page["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]
+    ]
+
+
+def _repo(raw: dict) -> dict:
+    return {
+        "repo": raw["nameWithOwner"],
+        "name": raw["name"],
+        "isArchived": raw["isArchived"],
+        "defaultBranch": (raw.get("defaultBranchRef") or {}).get("name", ""),
+    }
+
+
+def repos(owner: str) -> list[dict]:
+    argv = ["gh", "repo", "list", owner, "--limit", "1000", "--json", _REPO_FIELDS]
+    return [_repo(raw) for raw in _json(argv)]
+
+
+def repo_info(repo: str) -> dict:
+    return _repo(_json(["gh", "repo", "view", repo, "--json", _REPO_FIELDS]))
+
+
+def file_text(path: str, repo: str | None = None) -> str | None:
+    """The file on the default branch, or None when there is none."""
+    argv = ["gh", "api", _path(f"contents/{path}", repo)]
+    try:
+        data = _json(argv)
+    except GhError as exc:
+        if "HTTP 404" in exc.stderr:
+            return None
+        raise
+    # A directory answers with a list.
+    if not isinstance(data, dict):
+        return None
+    return base64.b64decode(data.get("content") or "").decode("utf-8", errors="replace")
+
+
+def open_prs(repo: str | None = None) -> list[dict]:
+    argv = ["gh", "pr", "list", "--state", "open", "--limit", "1000", "--json", _LIST_FIELDS]
+    return [
+        {
+            "number": p["number"],
+            "title": p["title"],
+            "author": (p.get("author") or {}).get("login", ""),
+            "isBot": bool((p.get("author") or {}).get("is_bot")),
+            "isDraft": p["isDraft"],
+            # Unknown counts as a fork, as in `pr`.
+            "isFork": p.get("isCrossRepository") is not False,
+            "headRef": p["headRefName"],
+            "headSha": p["headRefOid"],
+            "baseRef": p["baseRefName"],
+            "labels": [label["name"] for label in p.get("labels") or []],
+            "url": p["url"],
+            "updatedAt": p["updatedAt"],
+        }
+        for p in _json([*argv, *_repo_flag(repo)])
+    ]
+
+
+def open_issues(repo: str | None = None) -> list[dict]:
+    """Open issues and PRs; GitHub lists both here."""
+    pages = _documents(["gh", "api", "--paginate", _path("issues?state=open&per_page=100", repo)])
+    return [
+        {
+            "number": i["number"],
+            "title": i["title"],
+            "kind": "pr" if "pull_request" in i else "issue",
+            "labels": [label["name"] for label in i.get("labels") or []],
+        }
+        for page in pages
+        for i in page
     ]
