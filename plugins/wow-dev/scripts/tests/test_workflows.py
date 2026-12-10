@@ -98,13 +98,21 @@ class StructureTests(unittest.TestCase):
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("require(", problems[0])
 
-    def test_the_skill_passes_the_script_inline(self) -> None:
-        """A `scriptPath` in the plugin folder is refused: the skill must read and pass it."""
-        text = (PLUGIN_DIR / "skills" / "review-pr" / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("`Read` `${CLAUDE_PLUGIN_ROOT}/skills/review-pr/fanout.workflow.js`", text)
-        self.assertIn("`script` set to that file's whole text", text)
-        self.assertIn("Never `scriptPath`", text)
-        self.assertEqual(text.count("scriptPath"), 1, "the only mention is the ban")
+    def test_every_skill_with_a_workflow_passes_the_script_inline(self) -> None:
+        """A `scriptPath` in the plugin folder is refused: a skill must read and pass it."""
+        skills = {
+            path.parent.name: " ".join(path.read_text(encoding="utf-8").split())
+            for path in PLUGIN_DIR.glob("skills/*/SKILL.md")
+        }
+        # A named file: the `*.workflow.js` glob does not count.
+        named = re.compile(r"[\w-]\.workflow\.js")
+        running = {name: text for name, text in skills.items() if named.search(text)}
+        self.assertLessEqual({"review-pr", "address-comments"}, set(running))
+        for name, text in running.items():
+            with self.subTest(skill=name):
+                self.assertIn("`script` set to that file's whole text, every line", text)
+                self.assertIn("Never `scriptPath`", text)
+                self.assertEqual(text.count("scriptPath"), 1, "the only mention is the ban")
 
     def test_try_detection(self) -> None:
         for text, inside in (
