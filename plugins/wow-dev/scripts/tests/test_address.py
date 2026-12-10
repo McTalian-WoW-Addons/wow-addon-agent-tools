@@ -251,6 +251,12 @@ class PushTests(GhCase):
         self.assertEqual(address.push(self.root, 7), {"pushed": new, "branch": "feature"})
         self.assertEqual(self.remote_head(), new)
 
+    def test_a_push_removes_the_clean_label(self):
+        self.commit("2\n")
+        runner = self.fake(headRefOid=self.base, labels=[{"name": "review:clean"}])
+        address.push(self.root, 7)
+        self.assertEqual(runner.removed, ["review:clean"])
+
     def test_rewritten_history_is_not_pushed(self):
         self.git(self.root, "commit", "--quiet", "--amend", "-m", "chore: reworded")
         self.fake(headRefOid=self.base)
@@ -263,9 +269,10 @@ class PushTests(GhCase):
         self.git(self.root, "reset", "--quiet", "--hard", self.base)
         self.commit("3\n")
         # gh still reports the old head.
-        self.fake(headRefOid=self.base)
+        runner = self.fake(headRefOid=self.base, labels=[{"name": "review:clean"}])
         self.assert_dies(lambda: address.push(self.root, 7), "push")
         self.assertEqual(self.remote_head(), theirs)
+        self.assertEqual(runner.removed, [])
 
     def test_never_to_the_base_branch(self):
         self.commit("2\n")

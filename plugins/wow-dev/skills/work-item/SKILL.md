@@ -73,7 +73,7 @@ Loop findings back to the owner once, then continue.
 
 ## 6. Join gate
 
-Run in `TREE`:
+Stage the changed files by name, then run in `TREE`:
 
 ```bash
 uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/checks.py" --json

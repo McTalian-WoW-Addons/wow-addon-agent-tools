@@ -53,11 +53,8 @@ Rules:
 uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" lint-title "<title>"
 ```
 
-A commit authored by Claude ends with this trailer:
-
-```
-Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
-```
+A commit authored by Claude ends with the `Co-Authored-By` trailer from the session's
+attribution instructions.
 
 ## Squash vs rebase
 
@@ -123,7 +120,7 @@ git add <localeDir> && git diff --cached --stat
 
    `<localeDir>` is each such `addons[].localeDir` only; never `commit -a`. Commit with a
    `chore:` subject (a `locale:` subject would become a release note), ending with the
-   trailer above:
+   `## Message format` trailer:
 
 ```
 chore: resolve the locale next region to <version>

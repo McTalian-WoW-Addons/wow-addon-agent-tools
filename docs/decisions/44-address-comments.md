@@ -8,7 +8,7 @@
 
 **Forks are refused.** A round runs the PR's checks and pushes to its branch, and 114 forbids running fork code.
 
-**Push and CI are script calls.** `address.py push` pushes `HEAD` to the PR branch with no force option, never to the base branch, and takes the branch name as an argument rather than shell text. A round is done only when CI on the pushed commit is green, which local checks do not show; `review:changes` is removed only then. Red CI is reported, not fixed.
+**Push and CI are script calls.** `address.py push` pushes `HEAD` to the PR branch with no force option, never to the base branch, and takes the branch name as an argument rather than shell text. A round is done only when CI on the pushed commit is green, which local checks do not show; `review:changes` is removed only then. `push` removes `review:clean`, which spoke for the old head. Red CI is reported, not fixed.
 
 **Delta review with the refuter off.** The review-pr fan-out runs on the new commits with `refute: false`: a wrong `must` costs a push the owner can make, and the next review round refutes properly.
 
