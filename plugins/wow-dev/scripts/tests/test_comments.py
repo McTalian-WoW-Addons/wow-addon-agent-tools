@@ -175,6 +175,13 @@ class RoundTests(GhCase):
         result = self.fetch(issue=[*load("issue_comments.json"), reply, later])
         self.assertIsNone(result["lastAddressReply"])
 
+    def test_a_reply_older_than_the_first_round_still_answers(self):
+        reply = load("address_reply.json")
+        older = reply | {"id": 109, "body": f"{MARKER}\ndone", "created_at": "2000-01-01T00:00:00Z"}
+        started = reply | {"body": "<!-- wow-dev:address-comments round=1 -->\nstarted"}
+        result = self.fetch(issue=[*load("issue_comments.json"), older, started])
+        self.assertEqual(result["lastAddressReply"]["id"], 109)
+
     def test_a_finished_round_answers_as_of_its_start(self):
         reply = load("address_reply.json")
         reply["body"] = "<!-- wow-dev:address-comments round=1 done=yes -->\ndone"

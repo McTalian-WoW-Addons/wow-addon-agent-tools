@@ -59,8 +59,18 @@ class FakeGh:
         self.posts: list[str] = []
         self.patches: list[str] = []
         self.removed: list[str] = []
+        self.deleted: list[str] = []
+        # Calls that fail once a comment has been posted: "read", "delete".
+        self.broken: set[str] = set()
 
     def __call__(self, argv, cwd):
+        if argv[:4] == ["gh", "api", "-X", "DELETE"]:
+            if "delete" in self.broken:
+                return subprocess.CompletedProcess(argv, 1, "", "HTTP 502")
+            self.deleted.append(argv[-1].rsplit("/", 1)[-1])
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if "read" in self.broken and self.posts and argv[-1].endswith("/pulls/7/reviews"):
+            return subprocess.CompletedProcess(argv, 1, "", "HTTP 500")
         return subprocess.CompletedProcess(argv, 0, self.reply(argv), "")
 
     def reply(self, argv) -> str:
@@ -159,6 +169,19 @@ class RoundCapTests(GhCase):
         runner = self.fake([comment(1, "me", report_body(), 1)])
         self.assertEqual(address.start(7)["round"], 1)
         self.assertIn(f"<!-- wow-dev:address-comments round=1 head={HEAD} -->", runner.posts[0])
+
+    def test_a_failed_second_read_deletes_the_round_comment(self):
+        runner = self.fake([comment(1, "me", report_body(), 1)])
+        runner.broken = {"read"}
+        with self.assertRaisesRegex(_gh.GhError, "HTTP 500"):
+            address.start(7)
+        self.assertEqual(runner.deleted, ["900"])
+
+    def test_a_failed_delete_names_the_comment(self):
+        runner = self.fake([comment(1, "me", report_body(), 1)])
+        runner.broken = {"read", "delete"}
+        with self.assertRaisesRegex(_gh.GhError, "round comment 900 is still there"):
+            address.start(7)
 
     def test_a_third_round_is_refused(self):
         runner = self.fake(

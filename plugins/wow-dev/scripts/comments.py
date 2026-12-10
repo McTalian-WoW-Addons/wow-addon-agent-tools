@@ -126,10 +126,15 @@ def classify(
         for c in [*issue_comments, *review_comments, *submitted_reviews]
         if _drop_reason(c, me) == "own-reply"
     ]
-    # With round comments (address.py), only a finished round answers anything, as of
-    # when it started: what arrived during it, or before a round that died, stays owed.
+    # From the first round comment (address.py) on, only a finished round answers
+    # anything, as of when it started: what arrived during it, or before a round that
+    # died, stays owed. Replies older than that still answer.
     rounds = [(c, f) for c in own_replies if "round" in (f := _reply_fields(c))]
-    answering = [c for c, f in rounds if f.get("done") == "yes"] if rounds else own_replies
+    answering = own_replies
+    if rounds:
+        first = min(c["createdAt"] for c, _ in rounds)
+        answering = [c for c in own_replies if c["createdAt"] < first]
+        answering += [c for c, f in rounds if f.get("done") == "yes"]
     last = max(answering, key=lambda c: (c["createdAt"], c["id"]), default=None)
     # Times have one-second resolution: a tie stays owed rather than being missed.
     since = last["createdAt"] if last else ""

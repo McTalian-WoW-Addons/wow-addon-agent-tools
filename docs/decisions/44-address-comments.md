@@ -4,7 +4,7 @@
 
 **Two rounds.** A round is counted by its own comment, posted before any work, so a round that dies still counts. Every round comment on the PR counts and no comment restarts the count. `--unattended` cannot raise the cap; an attended run can, with `--max-rounds`. Rejected: restarting the count at the owner's next comment, which an agent's comment on the shared account also did; counting replies, of which one round posts several.
 
-**Only a finished round answers feedback.** The round comment becomes the summary, marked `done=yes` only by `finish --done`, and `comments.py fetch` treats feedback as answered only up to the start of such a round. A round that stopped leaves its feedback owed. `start` reads the feedback again after posting the round comment, so what arrived in between is in the round.
+**Only a finished round answers feedback.** The round comment becomes the summary, marked `done=yes` only by `finish --done`, and `comments.py fetch` treats feedback as answered only up to the start of such a round. A round that stopped leaves its feedback owed; replies posted before the first round comment still answer. `start` reads the feedback again after posting the round comment, so what arrived in between is in the round, and deletes the comment if that read fails.
 
 **Forks are refused.** A round runs the PR's checks and pushes to its branch, and 114 forbids running fork code.
 

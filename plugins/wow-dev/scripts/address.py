@@ -145,7 +145,16 @@ def start(number: int, unattended: bool = False, max_rounds: int = ROUND_CAP) ->
     posted = _gh.create_comment(number, f"{marker}\nAddressing review feedback: round {used + 1} started.\n")
     # Read again: what arrived before the round comment counts as answered once the
     # round is done, so the round has to see it.
-    found = _feedback(number, me, data["headSha"], _gh.issue_comments(number))
+    try:
+        found = _feedback(number, me, data["headSha"], _gh.issue_comments(number))
+    except _gh.GhError as exc:
+        # The round never started, so its comment must not count toward the cap.
+        try:
+            _gh.delete_comment(posted["id"])
+        except _gh.GhError as failed:
+            why = f"{failed.stderr.strip()}; round comment {posted['id']} is still there and counts toward the cap"
+            raise _gh.GhError(failed.argv, failed.returncode, why) from exc
+        raise
     return result | {"round": used + 1, "comment": posted["id"], "items": found}
 
 
