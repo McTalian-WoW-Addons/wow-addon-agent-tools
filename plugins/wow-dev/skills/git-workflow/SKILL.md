@@ -119,7 +119,7 @@ git add <localeDir> && git diff --cached --stat
 ```
 
    Stage only those `addons[].localeDir`; never `commit -a`. Commit with a
-   `chore:` subject (`locale:` would become a release note), ending with the
+   `chore:` subject (never `locale:`), ending with the
    `## Message format` trailer:
 
 ```
