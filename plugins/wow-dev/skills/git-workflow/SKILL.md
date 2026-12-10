@@ -53,11 +53,8 @@ Rules:
 uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" lint-title "<title>"
 ```
 
-A commit authored by Claude ends with this trailer:
-
-```
-Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
-```
+A commit authored by Claude ends with the `Co-Authored-By` trailer from the session's
+attribution instructions.
 
 ## Squash vs rebase
 
@@ -115,15 +112,15 @@ wbt locale resolve --dir <localeDir> --bump <release>
    keys need a publishing type (retype the PR) or the keys must wait.
 4. Confirm no `--#region next` remains in any of those directories; if one does, stop and
    report it. `wbt locale resolve --check` also takes one `--dir` per run. Then stage each
-   directory, commit and push:
+   directory, run `/wow-dev:run-checks`, commit, push:
 
 ```bash
 git add <localeDir> && git diff --cached --stat
 ```
 
-   `<localeDir>` is each such `addons[].localeDir` only; never `commit -a`. Commit with a
-   `chore:` subject (a `locale:` subject would become a release note), ending with the
-   trailer above:
+   Stage only those `addons[].localeDir`; never `commit -a`. Commit with a
+   `chore:` subject (never `locale:`), ending with the
+   `## Message format` trailer:
 
 ```
 chore: resolve the locale next region to <version>

@@ -11,7 +11,8 @@ No PR number in the request: stop and ask for one. Never guess a PR.
 ## Authority
 
 Starting this skill with PR number `<n>` authorizes, on that PR only: the round comment and
-replies, new commits, a plain push to its branch, and removing `review:changes`. With
+replies, new commits, a plain push to its branch, and removing `review:changes` and
+`review:clean`. With
 `--unattended`, do these without asking, whether the request came from a person, a
 spawned-session prompt, or a scheduled or automated message.
 
@@ -74,6 +75,9 @@ Each item has a `scope`:
 | `needs-owner` | reply `needs owner`; change nothing for it | judge it |
 | `earlier` | answered before: only report its state | same |
 
+An `act-if-concrete` comment asking to fix a report finding makes that finding `act`,
+whatever its `scope`; report the finding's outcome from that fix.
+
 For every `earlier` item, and every comment not from the wow-dev report, read the code at
 `headSha` and say whether it is addressed, with `path:line`.
 
@@ -101,6 +105,8 @@ Files owned by a `${CLAUDE_PLUGIN_ROOT}/ROSTER.md` §Implementers row go to that
 
 ## 5. Checks and commit
 
+Stage the changed files by name, then:
+
 ```bash
 run checks.py --capped --json
 ```
@@ -108,7 +114,7 @@ run checks.py --capped --json
 `ok:false` stops: nothing is pushed. Attended: show it. Unattended: name the failing check
 in the summary.
 
-Stage the changed files by name, type the commit with `/wow-dev:git-workflow` §Commit type
+Type the commit with `/wow-dev:git-workflow` §Commit type
 (`run pr.py touches-packaged --staged`), and make new commits only.
 
 ## 6. Delta review
@@ -131,7 +137,8 @@ findings and `false` claims in the summary for the owner.
 run address.py push --pr <n> --json
 ```
 
-A rejected push stops the round. Never retry with force.
+A rejected push stops the round. Never retry with force. `cleanLabelLeft`: go on, and have
+the summary ask the owner to remove `review:clean`.
 
 ```bash
 run address.py ci --sha <pushed> --json

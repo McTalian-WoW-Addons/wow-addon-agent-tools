@@ -73,7 +73,7 @@ Loop findings back to the owner once, then continue.
 
 ## 6. Join gate
 
-Run in `TREE`:
+Stage the changed files by name, then run in `TREE`:
 
 ```bash
 uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/checks.py" --json
@@ -93,6 +93,8 @@ trigger saw a diff in `TREE`. Name the ones skipped and why. A `⛔` finding blo
 until fixed and re-reviewed.
 
 ## 9. Land
+
+After any edit since Stage 6, run Stage 6 again first: stage by name, then checks.
 
 Run in `TREE`:
 
