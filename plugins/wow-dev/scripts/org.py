@@ -170,6 +170,9 @@ def need(config: dict, me: str, repo: str, data: dict) -> dict:
             dispatchable, why = False, f"{why}; a fork PR is never pushed to"
         elif address.rounds_used(me, comments) >= address.ROUND_CAP:
             dispatchable, why = False, f"{why}; the unattended round cap is used up"
+    # A second review would write over the first one's placeholder.
+    elif needs == "review" and (review.REVIEWING_LABEL in data["labels"] or review._placeholders(comments)):
+        dispatchable, why = False, f"{why}; a review is already in progress"
     return {
         **_pr_row(repo, data),
         "needs": needs,
