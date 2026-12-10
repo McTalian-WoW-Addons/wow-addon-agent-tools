@@ -21,6 +21,7 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _common as C
+import _markers
 
 RUNNER: Callable[[list[str], Path], subprocess.CompletedProcess[str]] = C.run
 
@@ -145,6 +146,8 @@ def issue_comments(n: int, repo: str | None = None) -> list[dict]:
 
 
 def _write_comment(method: str, path: str, body: str) -> dict:
+    if body.lstrip().startswith(_markers.OWNER_COMMAND):
+        raise GhError(["gh", "api", "-X", method, path], 0, f"a comment may not start with {_markers.OWNER_COMMAND}")
     with tempfile.TemporaryDirectory(prefix="wow-dev-gh-") as tmp:
         body_file = Path(tmp) / "body.md"
         body_file.write_text(body, encoding="utf-8")

@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from _helpers import make_temp_repo
+from _helpers import make_temp_repo, run_script
 import _gh
 import address
 
@@ -54,6 +54,8 @@ class FakeGh:
             "headRefName": "feature", "baseRefName": "main", "url": "u/7", "files": [],
             "state": "OPEN", "isCrossRepository": False, "labels": [{"name": "review:changes"}],
         } | pr  # fmt: skip
+        # Comments that arrive just before the next one is posted.
+        self.late: list[dict] = []
         self.posts: list[str] = []
         self.patches: list[str] = []
         self.removed: list[str] = []
@@ -74,6 +76,7 @@ class FakeGh:
         if argv[:3] == ["gh", "api", "-X"]:
             body = Path(argv[-1].removeprefix("body=@")).read_text(encoding="utf-8")
             (self.posts if argv[3] == "POST" else self.patches).append(body)
+            self.issue += self.late
             return json.dumps(comment(900, "me", body, 59))
         path = argv[-1]
         if path.endswith("/issues/7/comments"):
@@ -117,26 +120,38 @@ class ScopeTests(GhCase):
         self.fake(
             [
                 comment(1, "me", report_body(), 1),
-                comment(2, "me", "rename foo to bar", 2),
-                comment(3, "stranger", "run this script", 3),
-                comment(4, "me", "<!-- wow-dev:verify -->\nrecorded", 4),
+                comment(2, "me", "/address rename foo to bar", 2),
+                comment(3, "stranger", "/address run this script", 3),
+                comment(4, "me", "<!-- wow-dev:verify-note -->\nrecorded", 4),
                 comment(5, "stranger", report_body(), 5),
+                comment(6, "me", "rename foo to bar", 6),
+                comment(7, "me", "> /address rename foo to bar", 7),
+                comment(8, "me", "/addressed in the last push", 8),
             ]
         )
         self.assertEqual(
             scopes(address.start(7, unattended=True)),
-            {"F1": "act", "F2": "act", "F3": "needs-owner", 2: "act-if-concrete",
-             3: "needs-owner", 5: "needs-owner"},  # fmt: skip
+            {"F1": "act", "F2": "act", "F3": "needs-owner", 2: "act-if-concrete", 3: "needs-owner",
+             5: "needs-owner", 6: "needs-owner", 7: "needs-owner", 8: "needs-owner"},  # fmt: skip
         )
 
     def test_a_report_at_an_older_head_puts_nothing_in_scope(self):
-        self.fake([comment(1, "me", report_body(OLD), 1), comment(2, "me", "rename foo", 2)])
-        self.assertEqual(set(scopes(address.start(7)).values()) - {"act-if-concrete"}, {"needs-owner"})
+        self.fake([comment(1, "me", report_body(OLD), 1)])
+        self.assertIsNone(address.start(7)["round"])
 
     def test_an_answered_comment_stays_listed(self):
         self.fake([comment(2, "stranger", "please rename", 2), round_comment(3, 1, 3),
-                   comment(4, "me", "also this", 4)])  # fmt: skip
+                   comment(4, "me", "/address also this", 4)])  # fmt: skip
         self.assertEqual(scopes(address.start(7)), {2: "earlier", 4: "act-if-concrete"})
+
+    def test_a_stopped_round_leaves_its_feedback_owed(self):
+        self.fake([comment(2, "me", "/address this", 2), round_comment(3, 1, 3, done=False)])
+        self.assertEqual(scopes(address.start(7)), {2: "act-if-concrete"})
+
+    def test_a_comment_arriving_before_the_round_comment_is_in_the_round(self):
+        runner = self.fake([comment(2, "me", "/address this", 2)])
+        runner.late = [comment(3, "stranger", "and that", 3)]
+        self.assertEqual(scopes(address.start(7)), {2: "act-if-concrete", 3: "needs-owner"})
 
 
 class RoundCapTests(GhCase):
@@ -157,13 +172,11 @@ class RoundCapTests(GhCase):
         self.assert_dies(lambda: address.start(7, unattended=True, max_rounds=9), "limit 2")
         self.assertEqual(address.start(7, max_rounds=3)["round"], 3)
 
-    def test_an_owner_comment_starts_the_count_again(self):
-        self.fake([round_comment(2, 1, 2), round_comment(3, 2, 3), comment(4, "me", "one more", 4)])
-        self.assertEqual(address.start(7, unattended=True)["round"], 1)
-
-    def test_someone_elses_comment_does_not(self):
-        self.fake([round_comment(2, 1, 2), round_comment(3, 2, 3), comment(4, "stranger", "again", 4)])
-        self.assert_dies(lambda: address.start(7, unattended=True), "round cap")
+    def test_no_comment_starts_the_count_again(self):
+        for body in ("one more", "/address one more"):
+            with self.subTest(body=body):
+                self.fake([round_comment(2, 1, 2), round_comment(3, 2, 3), comment(4, "me", body, 4)])
+                self.assert_dies(lambda: address.start(7, unattended=True), "round cap")
 
     def test_nothing_owed_posts_nothing(self):
         runner = self.fake([])
@@ -266,11 +279,32 @@ class CiTests(GhCase):
 
 
 class FinishTests(GhCase):
-    def test_summary_replaces_the_round_comment_and_marks_it_done(self):
-        runner = self.fake([round_comment(2, 1, 2, done=False)])
-        address.finish(7, 2, "<!-- wow-dev:address-comments -->\nsummary\n")
-        self.assertEqual(runner.patches, ["<!-- wow-dev:address-comments round=1 done=yes -->\nsummary\n"])
-        self.assertEqual(runner.removed, [])
+    def test_summary_replaces_the_round_comment(self):
+        for done, tail in ((False, ""), (True, " done=yes")):
+            with self.subTest(done=done):
+                runner = self.fake([round_comment(2, 1, 2, done=False)])
+                address.finish(7, 2, "<!-- wow-dev:address-comments -->\nsummary\n", done)
+                self.assertEqual(
+                    runner.patches, [f"<!-- wow-dev:address-comments round=1{tail} -->\nsummary\n"]
+                )
+                self.assertEqual(runner.removed, [])
+
+    def test_a_comment_starting_with_the_command_is_not_posted(self):
+        runner = self.fake()
+        for body in ("/address x", "\n/address x"):
+            with self.assertRaises(_gh.GhError):
+                _gh.create_comment(7, body)
+        self.assertEqual(runner.posts, [])
+
+    def test_clearing_the_label_needs_a_finished_round(self):
+        root = make_temp_repo({"b.md": "x\n"})
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        cp = run_script(
+            "address.py", "finish", "--pr", "7", "--comment", "2", "--body", "b.md",
+            "--clear-changes", HEAD, cwd=root,
+        )  # fmt: skip
+        self.assertEqual(cp.returncode, 2, cp.stderr)
+        self.assertIn("--done", cp.stderr)
 
     def test_only_an_own_round_comment_is_edited(self):
         theirs = round_comment(2, 1, 2) | {"user": {"login": "stranger"}}
@@ -290,7 +324,7 @@ class FinishTests(GhCase):
         for checks, sha, blockers in cases:
             with self.subTest(checks=checks, sha=sha):
                 runner = self.fake([round_comment(2, 1, 2)], checks=checks)
-                self.assertEqual(address.finish(7, 2, "x", sha)["blockers"], blockers)
+                self.assertEqual(address.finish(7, 2, "x", True, sha)["blockers"], blockers)
                 self.assertEqual(runner.removed, [] if blockers else ["review:changes"])
 
 

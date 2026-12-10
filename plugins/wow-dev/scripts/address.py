@@ -12,6 +12,7 @@ Exit codes: 0 ok, 1 fail, 2 usage.
 
 import argparse
 import contextlib
+import re
 import sys
 import time
 from pathlib import Path
@@ -28,6 +29,7 @@ ROUND_CAP = 2
 CHANGES_LABEL = "review:changes"
 _ACT_SEVERITIES = ("must", "should")
 _CI_INTERVAL = 30
+_COMMAND_RE = re.compile(re.escape(_markers.OWNER_COMMAND) + r"(?!\S)")
 
 
 def _open_own_branch(number: int) -> dict:
@@ -47,25 +49,27 @@ def _round_fields(comment: dict, me: str) -> dict | None:
     return fields if "round" in fields else None
 
 
-def _by_owner(item: dict, me: str) -> bool:
-    """Written by the owner by hand: wow-dev comments share the account and start
-    with a marker."""
-    return item["login"] == me and not item["body"].lstrip().startswith("<!-- wow-dev:")
+def _from_plugin(item: dict, me: str) -> bool:
+    """wow-dev comments share the owner's account and start with a marker."""
+    return item["login"] == me and item["body"].lstrip().startswith("<!-- wow-dev:")
 
 
-def rounds_used(me: str, issue_comments: list[dict], review_comments: list[dict], reviews: list[dict]) -> int:
-    """Rounds started since the owner last said something."""
-    said = [c["createdAt"] for c in [*issue_comments, *review_comments] if _by_owner(c, me)]
-    said += [r["submittedAt"] for r in reviews if r["submittedAt"] and r["body"].strip() and _by_owner(r, me)]
-    since = max(said, default="")
-    return sum(1 for c in issue_comments if _round_fields(c, me) and c["createdAt"] >= since)
+def _asks(item: dict, me: str) -> bool:
+    """The owner's account, starting with ``/address``. Agent sessions post with
+    that account too, so the author alone says nothing."""
+    return item["login"] == me and _COMMAND_RE.match(item["body"]) is not None
+
+
+def rounds_used(me: str, issue_comments: list[dict]) -> int:
+    """Every round ever started on the PR, finished or not."""
+    return sum(1 for c in issue_comments if _round_fields(c, me))
 
 
 def items(feedback: dict) -> list[dict]:
     """Report findings and every comment someone wrote, each with ``owed`` and the
-    ``scope`` an unattended round has for it: ``act``, ``act-if-concrete`` (the
-    owner's: only when it names a concrete change), ``needs-owner``, or ``earlier``
-    (a previous round answered it)."""
+    ``scope`` an unattended round has for it: ``act``, ``act-if-concrete`` (an
+    ``/address`` comment: only when it names a concrete change), ``needs-owner``,
+    or ``earlier`` (a previous round answered it)."""
     me = feedback["me"]
     owed = {(o["surface"], o["id"]) for o in feedback["owed"]}
     out = []
@@ -87,7 +91,7 @@ def items(feedback: dict) -> list[dict]:
         ("review", feedback["reviews"]),
     ):
         for row in rows:
-            if row["login"] == me and not _by_owner(row, me):
+            if _from_plugin(row, me):
                 continue
             if surface == "review" and not (row["body"].strip() or row["state"] == "CHANGES_REQUESTED"):
                 continue
@@ -95,9 +99,22 @@ def items(feedback: dict) -> list[dict]:
             if not is_owed:
                 scope = "earlier"
             else:
-                scope = "act-if-concrete" if _by_owner(row, me) else "needs-owner"
+                scope = "act-if-concrete" if _asks(row, me) else "needs-owner"
             out.append({**row, "surface": surface, "owed": is_owed, "scope": scope})
     return out
+
+
+def _feedback(number: int, me: str, head_sha: str, issue: list[dict]) -> list[dict]:
+    return items(
+        comments.classify(
+            me,
+            head_sha,
+            issue,
+            _gh.review_comments(number),
+            _gh.reviews(number),
+            _gh.review_threads(number),
+        )
+    )
 
 
 def start(number: int, unattended: bool = False, max_rounds: int = ROUND_CAP) -> dict:
@@ -106,10 +123,7 @@ def start(number: int, unattended: bool = False, max_rounds: int = ROUND_CAP) ->
     data = _open_own_branch(number)
     me = _gh.whoami()
     issue = _gh.issue_comments(number)
-    inline = _gh.review_comments(number)
-    reviews = _gh.reviews(number)
-    feedback = comments.classify(me, data["headSha"], issue, inline, reviews, _gh.review_threads(number))
-    found = items(feedback)
+    found = _feedback(number, me, data["headSha"], issue)
     result = {
         "pr": number,
         "headSha": data["headSha"],
@@ -124,12 +138,15 @@ def start(number: int, unattended: bool = False, max_rounds: int = ROUND_CAP) ->
         return result
     # An unattended round cannot raise its own limit.
     limit = min(max_rounds, ROUND_CAP) if unattended else max_rounds
-    used = rounds_used(me, issue, inline, reviews)
+    used = rounds_used(me, issue)
     if used >= limit:
-        C.die(f"round cap: {used} rounds since the owner's last comment (limit {limit}); nothing done", C.FAIL)
+        C.die(f"round cap: {used} rounds already started on this PR (limit {limit}); nothing done", C.FAIL)
     marker = _markers.render(comments.REPLY_MARKER, round=used + 1, head=data["headSha"])
     posted = _gh.create_comment(number, f"{marker}\nAddressing review feedback: round {used + 1} started.\n")
-    return result | {"round": used + 1, "comment": posted["id"]}
+    # Read again: what arrived before the round comment counts as answered once the
+    # round is done, so the round has to see it.
+    found = _feedback(number, me, data["headSha"], _gh.issue_comments(number))
+    return result | {"round": used + 1, "comment": posted["id"], "items": found}
 
 
 def delta(root: Path, number: int, since: str, work: Path) -> dict:
@@ -191,8 +208,9 @@ def ci(sha: str, wait: int) -> dict:
     return {"sha": sha, "state": state, "checks": checks}
 
 
-def finish(number: int, comment_id: int, body: str, clear_sha: str | None = None) -> dict:
-    """Replace the round comment with its summary. ``clear_sha`` also removes
+def finish(number: int, comment_id: int, body: str, done: bool = False, clear_sha: str | None = None) -> dict:
+    """Replace the round comment with its summary. Only ``done`` marks the round
+    finished, so that its feedback counts as answered. ``clear_sha`` also removes
     ``review:changes``, only when that commit is the PR head and its CI is green."""
     me = _gh.whoami()
     target = next((c for c in _gh.issue_comments(number) if c["id"] == comment_id), None)
@@ -201,7 +219,9 @@ def finish(number: int, comment_id: int, body: str, clear_sha: str | None = None
         C.die(f"{comment_id} is not your round comment on PR {number}", C.USAGE)
     if _markers.first_line_is(body, comments.REPLY_MARKER):
         body = body.partition("\n")[2]
-    marker = _markers.render(comments.REPLY_MARKER, **(fields | {"done": "yes"}))
+    if done:
+        fields["done"] = "yes"
+    marker = _markers.render(comments.REPLY_MARKER, **fields)
     posted = _gh.update_comment(comment_id, f"{marker}\n{body}")
     result = {"url": posted["url"], "labelRemoved": False, "blockers": []}
     if clear_sha is None:
@@ -252,12 +272,16 @@ def build_parser() -> argparse.ArgumentParser:
     commands["ci"].add_argument("--wait", type=int, default=540, metavar="SECONDS")
     commands["finish"].add_argument("--comment", type=int, required=True)
     commands["finish"].add_argument("--body", type=Path, metavar="FILE", required=True)
+    commands["finish"].add_argument("--done", action="store_true")
     commands["finish"].add_argument("--clear-changes", type=review._sha, metavar="SHA")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command == "finish" and args.clear_changes and not args.done:
+        parser.error("--clear-changes needs --done")
     root = C.repo_root(getattr(args, "root", None))
     # Read before the chdir below: relative paths belong to the caller.
     if args.command == "finish":
@@ -279,7 +303,7 @@ def main(argv: list[str] | None = None) -> int:
                 result = ci(args.sha, args.wait)
                 code = C.OK if result["state"] == "green" else C.FAIL
             else:
-                result = finish(args.pr, args.comment, body, args.clear_changes)
+                result = finish(args.pr, args.comment, body, args.done, args.clear_changes)
                 code = C.FAIL if result["blockers"] else C.OK
     except _gh.GhError as exc:
         print(exc, file=sys.stderr)
