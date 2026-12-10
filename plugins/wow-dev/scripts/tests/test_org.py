@@ -181,6 +181,12 @@ class NeedsTests(GhCase):
         self.assertEqual(row["needs"], "verify")
         self.assertEqual(row["inGame"], {"sha": HEAD, "state": "pending"})
 
+    def test_none_for_a_clean_green_draft_whose_in_game_check_failed(self):
+        for state in ("failure", "error"):
+            row = self.need(comments=[report()], statuses=[("wow-dev/review", "success"), ("wow-dev/in-game", state)])
+            self.assertEqual(row["needs"], "none", state)
+            self.assertIn("in-game check failed", row["why"])
+
     def test_ready_for_a_clean_green_draft(self):
         row = self.need(comments=[report()], statuses=[("wow-dev/review", "success")])
         self.assertEqual(row["needs"], "ready")
@@ -269,6 +275,13 @@ class TrackTests(unittest.TestCase):
         self.assertEqual(self.states(), [("s1", "done"), ("s3", "live"), ("s2", "live")])
         self.assertEqual(self.run_cli("remove", "--session", "s1")[0], 0)
         self.assertEqual(self.states(), [("s3", "live"), ("s2", "live")])
+
+    def test_a_repo_name_in_another_case_is_the_same_pr(self):
+        self.assertEqual(self.add("s1"), 0)
+        code, _ = self.run_cli(
+            "add", "--session", "s2", "--repo", "o/ADDON", "--pr", "7", "--kind", "review", "--sha", HEAD
+        )
+        self.assertEqual(code, 1)
 
     def test_an_unknown_session_fails(self):
         self.assertEqual(self.run_cli("done", "--session", "nope")[0], 1)

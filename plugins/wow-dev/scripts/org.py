@@ -141,6 +141,9 @@ def _decide(repo: str, data: dict, report: dict | None, in_game: dict | None) ->
         return "none", "the v1 report at the head states no verdict that is read here"
     if in_game and in_game["state"] == "pending":
         return "verify", "the review is clean and the in-game check is pending"
+    # Not "address": a failed in-game record gives an address round nothing to act on.
+    if in_game and in_game["state"] in ("failure", "error"):
+        return "none", "the review is clean and the in-game check failed"
     if not data["isDraft"]:
         return "none", "the review is clean and the PR is not a draft"
     blockers = review.ready_check(data["number"], repo=repo)["blockers"]
@@ -236,7 +239,9 @@ def _save(rows: list[dict]) -> None:
 
 def track_add(session: str, repo: str, number: int, kind: str, sha: str) -> dict:
     rows = sessions()
-    live = next((r for r in rows if r["state"] == "live" and (r["repo"], r["pr"]) == (repo, number)), None)
+    # GitHub repo names ignore case.
+    key = (repo.casefold(), number)
+    live = next((r for r in rows if r["state"] == "live" and (r["repo"].casefold(), r["pr"]) == key), None)
     if live:
         C.die(f"session {live['sessionId']} is already live for {repo}#{number}", C.FAIL)
     now = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
