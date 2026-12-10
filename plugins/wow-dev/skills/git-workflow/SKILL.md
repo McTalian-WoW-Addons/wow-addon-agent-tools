@@ -112,14 +112,14 @@ wbt locale resolve --dir <localeDir> --bump <release>
    keys need a publishing type (retype the PR) or the keys must wait.
 4. Confirm no `--#region next` remains in any of those directories; if one does, stop and
    report it. `wbt locale resolve --check` also takes one `--dir` per run. Then stage each
-   directory, commit and push:
+   directory, run `/wow-dev:run-checks`, commit, push:
 
 ```bash
 git add <localeDir> && git diff --cached --stat
 ```
 
-   `<localeDir>` is each such `addons[].localeDir` only; never `commit -a`. Commit with a
-   `chore:` subject (a `locale:` subject would become a release note), ending with the
+   Stage only those `addons[].localeDir`; never `commit -a`. Commit with a
+   `chore:` subject (`locale:` would become a release note), ending with the
    `## Message format` trailer:
 
 ```

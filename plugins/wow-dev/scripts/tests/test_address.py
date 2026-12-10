@@ -60,7 +60,7 @@ class FakeGh:
         self.patches: list[str] = []
         self.removed: list[str] = []
         self.deleted: list[str] = []
-        # Calls that fail once a comment has been posted: "read", "delete".
+        # Calls that fail: "label", "delete", and "read" once a comment has been posted.
         self.broken: set[str] = set()
 
     def __call__(self, argv, cwd):
@@ -69,6 +69,8 @@ class FakeGh:
                 return subprocess.CompletedProcess(argv, 1, "", "HTTP 502")
             self.deleted.append(argv[-1].rsplit("/", 1)[-1])
             return subprocess.CompletedProcess(argv, 0, "", "")
+        if "label" in self.broken and argv[:3] == ["gh", "pr", "edit"]:
+            return subprocess.CompletedProcess(argv, 1, "", "HTTP 502")
         if "read" in self.broken and self.posts and argv[-1].endswith("/pulls/7/reviews"):
             return subprocess.CompletedProcess(argv, 1, "", "HTTP 500")
         return subprocess.CompletedProcess(argv, 0, self.reply(argv), "")
@@ -256,6 +258,15 @@ class PushTests(GhCase):
         runner = self.fake(headRefOid=self.base, labels=[{"name": "review:clean"}])
         address.push(self.root, 7)
         self.assertEqual(runner.removed, ["review:clean"])
+
+    def test_a_label_that_stays_does_not_fail_the_push(self):
+        new = self.commit("2\n")
+        runner = self.fake(headRefOid=self.base, labels=[{"name": "review:clean"}])
+        runner.broken = {"label"}
+        with contextlib.redirect_stderr(io.StringIO()):
+            result = address.push(self.root, 7)
+        self.assertEqual(result, {"pushed": new, "branch": "feature", "cleanLabelLeft": True})
+        self.assertEqual(self.remote_head(), new)
 
     def test_rewritten_history_is_not_pushed(self):
         self.git(self.root, "commit", "--quiet", "--amend", "-m", "chore: reworded")

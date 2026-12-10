@@ -137,7 +137,8 @@ findings and `false` claims in the summary for the owner.
 run address.py push --pr <n> --json
 ```
 
-A rejected push stops the round. Never retry with force.
+A rejected push stops the round. Never retry with force. `cleanLabelLeft`: go on, and have
+the summary ask the owner to remove `review:clean`.
 
 ```bash
 run address.py ci --sha <pushed> --json

@@ -94,6 +94,8 @@ until fixed and re-reviewed.
 
 ## 9. Land
 
+After any edit since Stage 6, run Stage 6 again first: stage by name, then checks.
+
 Run in `TREE`:
 
 ```bash

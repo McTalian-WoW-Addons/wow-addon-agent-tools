@@ -179,7 +179,8 @@ def delta(root: Path, number: int, since: str, work: Path) -> dict:
 
 def push(root: Path, number: int) -> dict:
     """A plain push of HEAD to the PR's branch. Removes ``review:clean``, which
-    spoke for the old head."""
+    spoke for the old head. A label that cannot be removed does not fail the
+    push; ``cleanLabelLeft`` reports it."""
     data = _open_own_branch(number)
     branch = data["headRef"]
     if branch in (data["baseRef"], "main", "master"):
@@ -190,9 +191,14 @@ def push(root: Path, number: int) -> dict:
     if not review._is_ancestor(root, data["headSha"], head):
         C.die(f"HEAD does not contain the PR head {data['headSha']}: nothing pushed", C.FAIL)
     review._git(root, "push", "origin", f"HEAD:refs/heads/{branch}")
+    result = {"pushed": head, "branch": branch}
     if CLEAN_LABEL in data["labels"]:
-        _gh.remove_label(number, CLEAN_LABEL)
-    return {"pushed": head, "branch": branch}
+        try:
+            _gh.remove_label(number, CLEAN_LABEL)
+        except _gh.GhError as exc:
+            print(exc, file=sys.stderr)
+            result["cleanLabelLeft"] = True
+    return result
 
 
 def ci_state(checks: list[dict]) -> str:
