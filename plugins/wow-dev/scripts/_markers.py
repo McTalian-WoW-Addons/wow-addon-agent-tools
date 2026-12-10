@@ -11,14 +11,18 @@ Stdlib only; imported, never run directly. Two shapes:
   -->
 
 Names used by wow-dev: review-pr, review-pr:in-progress, review-pr:superseded,
-reviewed, verify-plan, verify, verify-result, verify-link, address-comments,
-fix-ci.
+reviewed, verify-plan, verify, verify-result, verify-link, verify-note,
+address-comments, fix-ci.
 """
 
 from __future__ import annotations
 
 import json
 import re
+
+# A comment from the owner's account that starts with this asks for an unattended
+# change. Nothing wow-dev posts may start with it.
+OWNER_COMMAND = "/address"
 
 _NAME_RE = re.compile(r"[a-z0-9]+(?:[-:][a-z0-9]+)*")
 _KEY_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")

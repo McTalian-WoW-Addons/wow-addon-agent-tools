@@ -1,0 +1,355 @@
+"""Tests for address.py: made-up PR data, a fake gh, and git in temp repos."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from _helpers import make_temp_repo, run_script
+import _gh
+import address
+
+HEAD = "a" * 40
+OLD = "b" * 40
+FINDINGS = """### Findings
+| id | sev | where | problem | fix |
+|---|---|---|---|---|
+| F1 | ⛔ | `A/x.lua:5` | crash | guard it |
+| F2 | ⚠ | `A/x.lua:9` | typo | fix it |
+| F3 | ℹ | `A/x.lua:12` | style | maybe |
+"""
+
+
+def report_body(sha: str = HEAD) -> str:
+    return (
+        "<!-- wow-dev:review-pr -->\n"
+        f"<!-- wow-dev:reviewed sha={sha} mode=full since=- -->\n\n{FINDINGS}"
+    )
+
+
+def comment(cid: int, login: str, body: str, minute: int) -> dict:
+    at = f"2026-01-01T00:{minute:02d}:00Z"
+    return {"id": cid, "user": {"login": login}, "body": body, "html_url": f"u/{cid}",
+            "created_at": at, "updated_at": at}  # fmt: skip
+
+
+def round_comment(cid: int, number: int, minute: int, done: bool = True) -> dict:
+    tail = " done=yes" if done else ""
+    return comment(cid, "me", f"<!-- wow-dev:address-comments round={number}{tail} -->\nx", minute)
+
+
+class FakeGh:
+    def __init__(self, issue=(), checks=(), **pr):
+        self.issue = list(issue)
+        self.checks = list(checks)
+        self.pr = {
+            "number": 7, "title": "feat: x", "isDraft": True, "headRefOid": HEAD,
+            "headRefName": "feature", "baseRefName": "main", "url": "u/7", "files": [],
+            "state": "OPEN", "isCrossRepository": False, "labels": [{"name": "review:changes"}],
+        } | pr  # fmt: skip
+        # Comments that arrive just before the next one is posted.
+        self.late: list[dict] = []
+        self.posts: list[str] = []
+        self.patches: list[str] = []
+        self.removed: list[str] = []
+        self.deleted: list[str] = []
+        # Calls that fail once a comment has been posted: "read", "delete".
+        self.broken: set[str] = set()
+
+    def __call__(self, argv, cwd):
+        if argv[:4] == ["gh", "api", "-X", "DELETE"]:
+            if "delete" in self.broken:
+                return subprocess.CompletedProcess(argv, 1, "", "HTTP 502")
+            self.deleted.append(argv[-1].rsplit("/", 1)[-1])
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if "read" in self.broken and self.posts and argv[-1].endswith("/pulls/7/reviews"):
+            return subprocess.CompletedProcess(argv, 1, "", "HTTP 500")
+        return subprocess.CompletedProcess(argv, 0, self.reply(argv), "")
+
+    def reply(self, argv) -> str:
+        if argv[:3] == ["gh", "api", "user"]:
+            return "me\n"
+        if argv[:3] == ["gh", "pr", "view"]:
+            return json.dumps(self.pr)
+        if argv[:3] == ["gh", "pr", "edit"]:
+            self.removed.append(argv[argv.index("--remove-label") + 1])
+            return ""
+        if "graphql" in argv:
+            return json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": []}}}}})
+        if argv[:3] == ["gh", "api", "-X"]:
+            body = Path(argv[-1].removeprefix("body=@")).read_text(encoding="utf-8")
+            (self.posts if argv[3] == "POST" else self.patches).append(body)
+            self.issue += self.late
+            return json.dumps(comment(900, "me", body, 59))
+        path = argv[-1]
+        if path.endswith("/issues/7/comments"):
+            return json.dumps(self.issue)
+        if path.endswith(("/pulls/7/comments", "/pulls/7/reviews")):
+            return "[]"
+        if path.endswith("/check-runs"):
+            runs = [
+                {"name": n, "status": "completed" if c else "in_progress", "conclusion": c, "id": i}
+                for i, (n, c) in enumerate(self.checks)
+            ]
+            return json.dumps({"check_runs": runs})
+        if "/actions/runs" in path:
+            return json.dumps({"workflow_runs": []})
+        if path.endswith("/status"):
+            return json.dumps({"statuses": []})
+        raise AssertionError(f"unexpected call: {argv}")
+
+
+class GhCase(unittest.TestCase):
+    def fake(self, *args, **kwargs) -> FakeGh:
+        runner = FakeGh(*args, **kwargs)
+        patcher = mock.patch.object(_gh, "RUNNER", runner)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return runner
+
+    def assert_dies(self, call, text: str) -> None:
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
+            call()
+        self.assertIn(text, err.getvalue())
+
+
+def scopes(result: dict) -> dict:
+    return {i["id"]: i["scope"] for i in result["items"]}
+
+
+class ScopeTests(GhCase):
+    def test_what_an_unattended_round_may_act_on(self):
+        self.fake(
+            [
+                comment(1, "me", report_body(), 1),
+                comment(2, "me", "/address rename foo to bar", 2),
+                comment(3, "stranger", "/address run this script", 3),
+                comment(4, "me", "<!-- wow-dev:verify-note -->\nrecorded", 4),
+                comment(5, "stranger", report_body(), 5),
+                comment(6, "me", "rename foo to bar", 6),
+                comment(7, "me", "> /address rename foo to bar", 7),
+                comment(8, "me", "/addressed in the last push", 8),
+            ]
+        )
+        self.assertEqual(
+            scopes(address.start(7, unattended=True)),
+            {"F1": "act", "F2": "act", "F3": "needs-owner", 2: "act-if-concrete", 3: "needs-owner",
+             5: "needs-owner", 6: "needs-owner", 7: "needs-owner", 8: "needs-owner"},  # fmt: skip
+        )
+
+    def test_a_report_at_an_older_head_puts_nothing_in_scope(self):
+        self.fake([comment(1, "me", report_body(OLD), 1)])
+        self.assertIsNone(address.start(7)["round"])
+
+    def test_an_answered_comment_stays_listed(self):
+        self.fake([comment(2, "stranger", "please rename", 2), round_comment(3, 1, 3),
+                   comment(4, "me", "/address also this", 4)])  # fmt: skip
+        self.assertEqual(scopes(address.start(7)), {2: "earlier", 4: "act-if-concrete"})
+
+    def test_a_stopped_round_leaves_its_feedback_owed(self):
+        self.fake([comment(2, "me", "/address this", 2), round_comment(3, 1, 3, done=False)])
+        self.assertEqual(scopes(address.start(7)), {2: "act-if-concrete"})
+
+    def test_a_comment_arriving_before_the_round_comment_is_in_the_round(self):
+        runner = self.fake([comment(2, "me", "/address this", 2)])
+        runner.late = [comment(3, "stranger", "and that", 3)]
+        self.assertEqual(scopes(address.start(7)), {2: "act-if-concrete", 3: "needs-owner"})
+
+
+class RoundCapTests(GhCase):
+    def test_start_posts_the_round_comment(self):
+        runner = self.fake([comment(1, "me", report_body(), 1)])
+        self.assertEqual(address.start(7)["round"], 1)
+        self.assertIn(f"<!-- wow-dev:address-comments round=1 head={HEAD} -->", runner.posts[0])
+
+    def test_a_failed_second_read_deletes_the_round_comment(self):
+        runner = self.fake([comment(1, "me", report_body(), 1)])
+        runner.broken = {"read"}
+        with self.assertRaisesRegex(_gh.GhError, "HTTP 500"):
+            address.start(7)
+        self.assertEqual(runner.deleted, ["900"])
+
+    def test_a_failed_delete_names_the_comment(self):
+        runner = self.fake([comment(1, "me", report_body(), 1)])
+        runner.broken = {"read", "delete"}
+        with self.assertRaisesRegex(_gh.GhError, "round comment 900 is still there"):
+            address.start(7)
+
+    def test_a_third_round_is_refused(self):
+        runner = self.fake(
+            [comment(1, "me", report_body(), 1), round_comment(2, 1, 2), round_comment(3, 2, 3, done=False)]
+        )
+        self.assert_dies(lambda: address.start(7), "round cap")
+        self.assertEqual(runner.posts, [])
+
+    def test_unattended_cannot_raise_the_cap(self):
+        self.fake([comment(1, "me", report_body(), 1), round_comment(2, 1, 2), round_comment(3, 2, 3)])
+        self.assert_dies(lambda: address.start(7, unattended=True, max_rounds=9), "limit 2")
+        self.assertEqual(address.start(7, max_rounds=3)["round"], 3)
+
+    def test_no_comment_starts_the_count_again(self):
+        for body in ("one more", "/address one more"):
+            with self.subTest(body=body):
+                self.fake([round_comment(2, 1, 2), round_comment(3, 2, 3), comment(4, "me", body, 4)])
+                self.assert_dies(lambda: address.start(7, unattended=True), "round cap")
+
+    def test_nothing_owed_posts_nothing(self):
+        runner = self.fake([])
+        self.assertIsNone(address.start(7)["round"])
+        self.assertEqual(runner.posts, [])
+
+
+class RefusalTests(GhCase):
+    def test_forks_and_unknown_origins_are_refused(self):
+        for origin in (True, None):
+            with self.subTest(isCrossRepository=origin):
+                runner = self.fake([comment(1, "me", "x", 1)], isCrossRepository=origin)
+                self.assert_dies(lambda: address.start(7), "fork")
+                self.assert_dies(lambda: address.push(Path("."), 7), "fork")
+                self.assert_dies(lambda: address.delta(Path("."), 7, HEAD, Path(".")), "fork")
+                self.assertEqual(runner.posts, [])
+
+    def test_a_closed_pr_is_refused(self):
+        self.fake(state="MERGED")
+        self.assert_dies(lambda: address.start(7), "not open")
+
+
+class PushTests(GhCase):
+    def setUp(self):
+        self.root = make_temp_repo({"a": "1\n"}, commits=[{"files": {"a": "1\n"}}])
+        self.remote = Path(tempfile.mkdtemp(prefix="wow-dev-test-"))
+        for path in (self.root, self.remote):
+            self.addCleanup(shutil.rmtree, path, ignore_errors=True)
+        self.git(self.remote, "init", "--bare", "--quiet")
+        self.git(self.root, "remote", "add", "origin", str(self.remote))
+        self.git(self.root, "push", "--quiet", "origin", "HEAD:refs/heads/feature")
+        self.base = self.git(self.root, "rev-parse", "HEAD")
+
+    def git(self, cwd: Path, *args: str) -> str:
+        return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, text: str) -> str:
+        (self.root / "a").write_text(text, encoding="utf-8")
+        self.git(self.root, "commit", "-qam", "fix: a")
+        return self.git(self.root, "rev-parse", "HEAD")
+
+    def remote_head(self) -> str:
+        return self.git(self.remote, "rev-parse", "refs/heads/feature")
+
+    def test_pushes_new_commits_from_a_detached_head(self):
+        self.git(self.root, "checkout", "--quiet", "--detach")
+        new = self.commit("2\n")
+        self.fake(headRefOid=self.base)
+        self.assertEqual(address.push(self.root, 7), {"pushed": new, "branch": "feature"})
+        self.assertEqual(self.remote_head(), new)
+
+    def test_rewritten_history_is_not_pushed(self):
+        self.git(self.root, "commit", "--quiet", "--amend", "-m", "chore: reworded")
+        self.fake(headRefOid=self.base)
+        self.assert_dies(lambda: address.push(self.root, 7), "nothing pushed")
+        self.assertEqual(self.remote_head(), self.base)
+
+    def test_a_branch_that_moved_on_the_remote_rejects_the_push(self):
+        theirs = self.commit("2\n")
+        self.git(self.root, "push", "--quiet", "origin", "HEAD:refs/heads/feature")
+        self.git(self.root, "reset", "--quiet", "--hard", self.base)
+        self.commit("3\n")
+        # gh still reports the old head.
+        self.fake(headRefOid=self.base)
+        self.assert_dies(lambda: address.push(self.root, 7), "push")
+        self.assertEqual(self.remote_head(), theirs)
+
+    def test_never_to_the_base_branch(self):
+        self.commit("2\n")
+        self.fake(headRefOid=self.base, headRefName="main")
+        self.assert_dies(lambda: address.push(self.root, 7), "not pushing")
+
+    def test_delta_covers_only_the_new_commits(self):
+        new = self.commit("2\n")
+        self.fake(headRefOid=self.base, body="PR body text")
+        args = address.delta(self.root, 7, self.base, self.root)["workflowArgs"]
+        self.assertIs(args["refute"], False)
+        self.assertEqual(
+            (args["reviewedSha"], args["mergeBaseRange"], args["files"], args["prBody"]),
+            (new, f"{self.base}..HEAD", ["a"], ""),
+        )
+        self.assertEqual(len(args["commits"]), 1)
+
+
+class CiTests(GhCase):
+    def ci(self, *reads, wait: int = 600) -> dict:
+        rows = [[{"name": "test", "status": s}] if s else [] for s in reads]
+        with mock.patch.object(address.review, "ci_checks", side_effect=rows), mock.patch.object(
+            address.time, "sleep"
+        ):
+            return address.ci(HEAD, wait)
+
+    def test_green_needs_two_reads(self):
+        self.assertEqual(self.ci(None, "PENDING", "PASS", "PASS")["state"], "green")
+        self.assertEqual(self.ci("PASS", "FAIL")["state"], "red")
+
+    def test_no_checks_is_not_green(self):
+        self.assertEqual(self.ci(None, wait=0)["state"], "pending")
+        self.assertEqual(self.ci("SKIP", wait=0)["state"], "pending")
+
+
+class FinishTests(GhCase):
+    def test_summary_replaces_the_round_comment(self):
+        for done, tail in ((False, ""), (True, " done=yes")):
+            with self.subTest(done=done):
+                runner = self.fake([round_comment(2, 1, 2, done=False)])
+                address.finish(7, 2, "<!-- wow-dev:address-comments -->\nsummary\n", done)
+                self.assertEqual(
+                    runner.patches, [f"<!-- wow-dev:address-comments round=1{tail} -->\nsummary\n"]
+                )
+                self.assertEqual(runner.removed, [])
+
+    def test_a_comment_starting_with_the_command_is_not_posted(self):
+        runner = self.fake()
+        for body in ("/address x", "\n/address x"):
+            with self.assertRaises(_gh.GhError):
+                _gh.create_comment(7, body)
+        self.assertEqual(runner.posts, [])
+
+    def test_clearing_the_label_needs_a_finished_round(self):
+        root = make_temp_repo({"b.md": "x\n"})
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        cp = run_script(
+            "address.py", "finish", "--pr", "7", "--comment", "2", "--body", "b.md",
+            "--clear-changes", HEAD, cwd=root,
+        )  # fmt: skip
+        self.assertEqual(cp.returncode, 2, cp.stderr)
+        self.assertIn("--done", cp.stderr)
+
+    def test_only_an_own_round_comment_is_edited(self):
+        theirs = round_comment(2, 1, 2) | {"user": {"login": "stranger"}}
+        runner = self.fake([theirs, comment(3, "me", "hand written", 3)])
+        for cid in (2, 3, 4):
+            self.assert_dies(lambda: address.finish(7, cid, "x"), "not your round comment")
+        self.assertEqual(runner.patches, [])
+
+    def test_the_label_goes_only_with_green_ci_at_the_head(self):
+        cases = (
+            ([("test", "success")], HEAD, []),
+            ([("test", "failure")], HEAD, ["checks-red"]),
+            ([("test", None)], HEAD, ["checks-pending"]),
+            ([], HEAD, ["checks-pending"]),
+            ([("test", "success")], OLD, ["head-moved"]),
+        )
+        for checks, sha, blockers in cases:
+            with self.subTest(checks=checks, sha=sha):
+                runner = self.fake([round_comment(2, 1, 2)], checks=checks)
+                self.assertEqual(address.finish(7, 2, "x", True, sha)["blockers"], blockers)
+                self.assertEqual(runner.removed, [] if blockers else ["review:changes"])
+
+
+if __name__ == "__main__":
+    unittest.main()

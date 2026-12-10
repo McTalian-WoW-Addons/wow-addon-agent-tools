@@ -36,7 +36,7 @@ deck.py check --plan <plan-file> --since "$START" --json > <check-file>
 verify.py record --pr <n> --sha <plan sha> --plan <plan-file> --check <check-file>
 ```
 
-Run `record` on failures too. When `extract` finds no plan, or `record` refuses the commit, post each flavor's counts, build version and errors with `gh pr comment --body-file`, only from results read on the matching build. Say what did not run.
+Run `record` on failures too. When `extract` finds no plan, or `record` refuses the commit, post each flavor's counts, build version and errors with `gh pr comment --body-file`, line 1 of the file `<!-- wow-dev:verify-note -->`, only from results read on the matching build. Say what did not run.
 
 ## Fork PRs
 

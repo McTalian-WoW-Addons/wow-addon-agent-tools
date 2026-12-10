@@ -35,7 +35,7 @@ BUDGET_AGENT_MD: int = 4096
 BUDGET_ROSTER_MD: int = 4096
 BUDGET_CONVENTIONS_MD: int = 4096
 
-LARGE_SKILLS: frozenset[str] = frozenset({"work-item", "review-pr"})
+LARGE_SKILLS: frozenset[str] = frozenset({"work-item", "review-pr", "address-comments"})
 
 # --- Frontmatter value ranges/enums ----------------------------------------
 
