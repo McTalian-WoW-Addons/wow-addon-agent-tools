@@ -118,8 +118,8 @@ run address.py delta --pr <n> --since <headSha> --work WORK --json
 ```
 
 `Read` `${CLAUDE_PLUGIN_ROOT}/skills/review-pr/fanout.workflow.js`, then call the
-`Workflow` tool with `script` set to that file's whole text and `args` set to
-`workflowArgs`, unchanged. Wait for its completion notification.
+`Workflow` tool with `script` set to that file's whole text, every line, and `args` set to
+`workflowArgs`, unchanged. Never `scriptPath`. Wait for its completion notification.
 
 Do not push when `findings` holds a `must`, `reviewersSkipped` says an agent returned
 nothing, or the run fails. Attended: show it. Unattended: put it in the summary. List other
