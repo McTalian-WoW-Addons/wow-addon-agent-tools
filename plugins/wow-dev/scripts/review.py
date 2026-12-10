@@ -351,9 +351,9 @@ def build_tree(root: Path, number: int, sha: str, path: Path, approved_fork: boo
 # --------------------------------------------------------------------------
 
 
-def _own_comments(number: int, me: str) -> list[dict]:
+def _own_comments(number: int, me: str, repo: str | None = None) -> list[dict]:
     """Comments authored by *me*, oldest first; the only ones ever written to."""
-    own = [c for c in _gh.issue_comments(number) if c["login"] == me]
+    own = [c for c in _gh.issue_comments(number, repo) if c["login"] == me]
     return sorted(own, key=_age)
 
 
@@ -726,9 +726,9 @@ def read_verdict(path: Path, number: int, sha: str) -> dict:
     return data
 
 
-def _report_at(number: int, sha: str) -> dict | None:
+def _report_at(number: int, sha: str, repo: str | None = None) -> dict | None:
     """The newest own live report whose digest names *sha*."""
-    reports = _live_reports(_own_comments(number, _gh.whoami()))
+    reports = _live_reports(_own_comments(number, _gh.whoami(), repo))
     return next((r for _, r in reversed(reports) if r["reviewedSha"] == sha), None)
 
 
@@ -787,11 +787,11 @@ def act(number: int, sha: str, result: dict) -> dict:
     }
 
 
-def _newest_runs(sha: str) -> list[dict]:
+def _newest_runs(sha: str, repo: str | None = None) -> list[dict]:
     """The newest check run per app, workflow and name; a re-run replaces what
     came before."""
-    runs = sorted(_gh.check_runs(sha), key=lambda r: r["id"])
-    workflows = _gh.suite_workflows(sha) if runs else {}
+    runs = sorted(_gh.check_runs(sha, repo), key=lambda r: r["id"])
+    workflows = _gh.suite_workflows(sha, repo) if runs else {}
     newest = {(r["app"], workflows.get(r.get("suite")), r["name"]): r for r in runs}
     return list(newest.values())
 
@@ -848,8 +848,8 @@ def _merge_label_mismatch(labels: list[str], runs: list[dict]) -> bool:
     return bool(releases) or ran
 
 
-def ready_check(number: int, expect: str | None = None, apply: bool = False) -> dict:
-    data = _gh.pr(number)
+def ready_check(number: int, expect: str | None = None, apply: bool = False, repo: str | None = None) -> dict:
+    data = _gh.pr(number, repo)
     sha = data["headSha"]
     blockers = []
     if data["state"] != "OPEN":
@@ -861,10 +861,10 @@ def ready_check(number: int, expect: str | None = None, apply: bool = False) -> 
     # UNKNOWN blocks too: GitHub has not said the branch merges.
     if data["mergeable"] != "MERGEABLE":
         blockers.append("not-mergeable")
-    if REVIEWING_LABEL in data["labels"] or _placeholders(_own_comments(number, _gh.whoami())):
+    if REVIEWING_LABEL in data["labels"] or _placeholders(_own_comments(number, _gh.whoami(), repo)):
         blockers.append("review-in-progress")
-    statuses = _gh.statuses(sha)
-    report = _report_at(number, sha)
+    statuses = _gh.statuses(sha, repo)
+    report = _report_at(number, sha, repo)
     if report is None:
         blockers.append("no-report-at-head")
     elif (
@@ -874,7 +874,7 @@ def ready_check(number: int, expect: str | None = None, apply: bool = False) -> 
         or not any(s["context"] == REVIEW_CONTEXT and s["state"] == "success" for s in statuses)
     ):
         blockers.append("review-not-clean")
-    runs = _newest_runs(sha)
+    runs = _newest_runs(sha, repo)
     blockers += _check_blockers(runs, statuses)
     if _merge_label_mismatch(data["labels"], runs):
         blockers.append("merge-label-mismatch")
@@ -882,7 +882,7 @@ def ready_check(number: int, expect: str | None = None, apply: bool = False) -> 
     if apply:
         if not blockers:
             # The reads above take a while; look once more before writing.
-            late = _gh.pr(number)
+            late = _gh.pr(number, repo)
             if late["headSha"] != expect:
                 blockers.append("head-moved")
             if REVIEWING_LABEL in late["labels"]:
@@ -890,7 +890,7 @@ def ready_check(number: int, expect: str | None = None, apply: bool = False) -> 
             result.update(ready=not blockers, headSha=late["headSha"])
         result["marked"] = result["ready"]
         if result["marked"]:
-            _gh.mark_ready(number)
+            _gh.mark_ready(number, repo)
     return result
 
 
