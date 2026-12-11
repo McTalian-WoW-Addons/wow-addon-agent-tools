@@ -49,9 +49,13 @@ def pull(**over) -> dict:
 class FakeGh:
     """One org; ``settings`` maps a repo name to its settings.json (None: no file)."""
 
-    def __init__(self, comments=(), statuses=(), conclusion="success", settings=None, issues=None, **pr):
+    def __init__(
+        self, comments=(), statuses=(), conclusion="success", settings=None, issues=None, inline=(), reviews=(), **pr
+    ):
         self.settings = {"O/addon": ENABLED} if settings is None else settings
         self.comments = list(comments)
+        self.inline = list(inline)
+        self.reviews = list(reviews)
         self.statuses = [{"context": c, "state": s} for c, s in statuses]
         self.conclusion = conclusion
         self.issues = issues or {}
@@ -81,6 +85,9 @@ class FakeGh:
             return json.dumps([self.pr])
         if argv[:3] == ["gh", "pr", "view"]:
             return json.dumps(self.pr)
+        if argv[:3] == ["gh", "api", "graphql"]:
+            threads = {"pageInfo": {"hasNextPage": False}, "nodes": []}
+            return json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": threads}}}})
         path = argv[-1]
         _, owner, name, tail = path.split("/", 3)
         if tail == "contents/.claude/settings.json":
@@ -92,6 +99,10 @@ class FakeGh:
             return json.dumps(self.issues.get(f"{owner}/{name}", []))
         if tail == "issues/7/comments":
             return json.dumps(self.comments)
+        if tail == "pulls/7/comments":
+            return json.dumps(self.inline)
+        if tail == "pulls/7/reviews":
+            return json.dumps(self.reviews)
         if tail.endswith("/status"):
             return json.dumps({"statuses": self.statuses})
         if tail.endswith("/check-runs"):
@@ -175,6 +186,36 @@ class NeedsTests(GhCase):
         rounds = [comment(f"<!-- wow-dev:address-comments round={n} -->\nx", cid=n + 1) for n in (1, 2)]
         self.assertFalse(self.need(comments=[changes, *rounds])["dispatchable"])
         self.assertFalse(self.need(comments=[changes], isCrossRepository=True)["dispatchable"])
+
+    def test_address_on_an_unanswered_owner_command_over_a_clean_review(self):
+        row = self.need(comments=[report(), comment("/address rename x", cid=2)])
+        self.assertEqual((row["needs"], row["dispatchable"]), ("address", True))
+        review_body = {"id": 9, "user": {"login": "me"}, "state": "COMMENTED", "body": "/address rename x",
+                       "html_url": "u/9", "submitted_at": "2026-01-01T00:02:00Z"}  # fmt: skip
+        self.assertEqual(self.need(comments=[report()], reviews=[review_body])["needs"], "address")
+
+    def test_no_address_for_an_answered_command_or_another_persons(self):
+        asked = comment("/address rename x", cid=2)
+        answered = comment("<!-- wow-dev:address-comments round=1 done=yes -->\nx", cid=3)
+        for comments in (
+            [report(), asked, answered],
+            [report(), comment("/address rename x", login="other", cid=2)],
+            [report(), comment("please rename x", cid=2)],
+        ):
+            self.assertEqual(self.need(comments=comments, isDraft=False)["needs"], "none", comments)
+
+    def test_last_round_says_whether_the_newest_round_ended(self):
+        self.assertIsNone(self.need()["lastRound"])
+        first = comment("<!-- wow-dev:address-comments round=1 done=no -->\nx", cid=2)
+        self.assertEqual(self.need(comments=[first])["lastRound"], {"at": "2026-01-01T00:02:00Z", "ended": True})
+        second = comment("<!-- wow-dev:address-comments round=2 -->\nx", cid=3)
+        self.assertEqual(
+            self.need(comments=[first, second])["lastRound"], {"at": "2026-01-01T00:03:00Z", "ended": False}
+        )
+
+    def test_no_address_session_while_a_review_is_in_progress(self):
+        row = self.need(comments=[report(verdict="Changes needed")], labels=[{"name": "wow-dev:reviewing"}])
+        self.assertEqual((row["needs"], row["dispatchable"]), ("address", False))
 
     def test_a_review_already_in_progress_is_not_dispatchable(self):
         placeholder = comment(f"<!-- wow-dev:review-pr:in-progress sha={HEAD} -->\nx")

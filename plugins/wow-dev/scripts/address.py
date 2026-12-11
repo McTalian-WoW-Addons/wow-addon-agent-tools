@@ -66,6 +66,15 @@ def rounds_used(me: str, issue_comments: list[dict]) -> int:
     return sum(1 for c in issue_comments if _round_fields(c, me))
 
 
+def last_round(me: str, issue_comments: list[dict]) -> dict | None:
+    """When the newest round started, and whether ``finish`` has run for it."""
+    found = [(c["createdAt"], f) for c in issue_comments if (f := _round_fields(c, me))]
+    if not found:
+        return None
+    at, fields = max(found, key=lambda r: r[0])
+    return {"at": at, "ended": "done" in fields}
+
+
 def items(feedback: dict) -> list[dict]:
     """Report findings and every comment someone wrote, each with ``owed`` and the
     ``scope`` an unattended round has for it: ``act``, ``act-if-concrete`` (an
@@ -105,17 +114,22 @@ def items(feedback: dict) -> list[dict]:
     return out
 
 
-def _feedback(number: int, me: str, head_sha: str, issue: list[dict]) -> list[dict]:
+def _feedback(number: int, me: str, head_sha: str, issue: list[dict], repo: str | None = None) -> list[dict]:
     return items(
         comments.classify(
             me,
             head_sha,
             issue,
-            _gh.review_comments(number),
-            _gh.reviews(number),
-            _gh.review_threads(number),
+            _gh.review_comments(number, repo),
+            _gh.reviews(number, repo),
+            _gh.review_threads(number, repo),
         )
     )
+
+
+def owner_asks(number: int, me: str, head_sha: str, issue: list[dict], repo: str | None = None) -> bool:
+    """True when an ``/address`` comment is still unanswered."""
+    return any(i["scope"] == "act-if-concrete" for i in _feedback(number, me, head_sha, issue, repo))
 
 
 def start(number: int, unattended: bool = False, max_rounds: int = ROUND_CAP) -> dict:
@@ -228,8 +242,8 @@ def ci(sha: str, wait: int) -> dict:
 
 
 def finish(number: int, comment_id: int, body: str, done: bool = False, clear_sha: str | None = None) -> dict:
-    """Replace the round comment with its summary. Only ``done`` marks the round
-    finished, so that its feedback counts as answered. ``clear_sha`` also removes
+    """Replace the round comment with its summary and mark the round ended. Only
+    ``done=yes`` makes its feedback count as answered. ``clear_sha`` also removes
     ``review:changes``, only when that commit is the PR head and its CI is green."""
     me = _gh.whoami()
     target = next((c for c in _gh.issue_comments(number) if c["id"] == comment_id), None)
@@ -238,8 +252,7 @@ def finish(number: int, comment_id: int, body: str, done: bool = False, clear_sh
         C.die(f"{comment_id} is not your round comment on PR {number}", C.USAGE)
     if _markers.first_line_is(body, comments.REPLY_MARKER):
         body = body.partition("\n")[2]
-    if done:
-        fields["done"] = "yes"
+    fields["done"] = "yes" if done else "no"
     marker = _markers.render(comments.REPLY_MARKER, **fields)
     posted = _gh.update_comment(comment_id, f"{marker}\n{body}")
     result = {"url": posted["url"], "labelRemoved": False, "blockers": []}
