@@ -87,13 +87,13 @@ def dismissal(comment: dict, me: str) -> dict | None:
 
 
 def dismissals(me: str, issue_comments: list[dict], after: str) -> list[dict]:
-    """Dismissals posted at or after *after* (the newest comment the last round
-    had read), oldest first. An older one was already read, and applying one
-    twice changes nothing."""
+    """Dismissals posted after *after* (the newest comment the last round had
+    read), oldest first. One at or before it was already read: reading it again
+    would undo a reinstatement."""
     return [
         d
         for c in _by_age(issue_comments)
-        if c["createdAt"] >= after and (d := dismissal(c, me)) is not None
+        if c["createdAt"] > after and (d := dismissal(c, me)) is not None
     ]
 
 

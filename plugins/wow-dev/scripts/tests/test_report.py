@@ -521,11 +521,25 @@ class DismissalTests(RoundTestCase):
         result, _ = self.next_round_result()
         self.assertEqual(result["dismissed"], [])
 
-    def next_round_result(self):
-        self.head = commit(self.root, "two.lua", "again\n")
+    def test_a_reinstated_finding_is_not_dismissed_again_by_the_same_comment(self):
+        _, body = self.first_round(fanout(findings=[found("bad", severity="should")]))
+        # The dismissal is newer than the report it was applied in.
+        self.comments = [comment(2, "me", body), self.dismiss(n=8)]
+        result, body = self.next_round_result()
+        self.assertEqual(result["dismissed"], ["F1"])
+        self.comments = [comment(5, "me", body), self.dismiss(n=8)]
+        result, body = self.next_round_result(fanout(findings=[found("bad", severity="must")]))
+        self.assertEqual([f["id"] for f in result["findings"]], ["F1"])
+        self.comments = [comment(6, "me", body), self.dismiss(n=8)]
+        result, _ = self.next_round_result()
+        self.assertEqual([f["id"] for f in result["findings"]], ["F1"])
+        self.assertEqual(result["dismissed"], [])
+
+    def next_round_result(self, result: dict | None = None):
+        self.head = commit(self.root, f"r{self.rounds}.lua", "again\n")
         self.new_round()
         self.mechanical()
-        self.write("fanout-1.json", fanout())
+        self.write("fanout-1.json", result or fanout())
         self.plan()
         return self.render()
 
