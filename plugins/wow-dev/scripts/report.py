@@ -712,6 +712,7 @@ def _mechanical_section(mech: dict, scope_: dict) -> list[str]:
     merge_labels = [n for n, on in (("squash-valid", labels["squashValid"]), ("rebase-valid", labels["rebaseValid"])) if on]
     if labels["release"]:
         merge_labels.append(f"release:{labels['release']}")
+    unused = labels.get("labelsInUse") is False
     commits = mech["commits"]
     ran = (
         f"No check ran: this PR is from a fork or its origin is unknown, and its code is never executed. "
@@ -725,7 +726,7 @@ def _mechanical_section(mech: dict, scope_: dict) -> list[str]:
         *verify._table(["Check", "Status"], rows),
         "",
         f"Commit lint: rebaseValid {str(commits['rebaseValid']).lower()} · releaseType {commits['releaseType']}"
-        f" · merge labels {cell(', '.join(merge_labels)) or 'none'}",
+        f" · merge labels {'not used in this repo' if unused else cell(', '.join(merge_labels)) or 'none'}",
     ]
 
 

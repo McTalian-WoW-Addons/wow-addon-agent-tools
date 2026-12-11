@@ -390,6 +390,31 @@ class TestLabels(unittest.TestCase):
         self.assertFalse(out["checksPassed"])
         self.assertFalse(out["mismatchSuspected"])
 
+    def _labels_run(self, defined: str):
+        _helpers.shim(
+            self.bindir,
+            "gh",
+            'if [ "$1" = label ]; then echo \'' + defined + '\'; exit 0; fi\n'
+            "echo '{\"labels\":[],\"title\":\"fix: x\","
+            "\"statusCheckRollup\":[{\"conclusion\":\"SUCCESS\"}]}'",
+        )
+        cp = _helpers.run_script("pr.py", "labels", "9", "--json", cwd=self.root, env=self._env())
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        return _helpers.json_out(cp)
+
+    def test_repo_without_merge_labels_is_not_a_mismatch(self):
+        out = self._labels_run('[{"name":"bug"},{"name":"size:S"}]')
+        self.assertFalse(out["labelsInUse"])
+        self.assertIsNone(out["squashValid"])
+        self.assertIsNone(out["rebaseValid"])
+        self.assertFalse(out["mismatchSuspected"])
+
+    def test_repo_with_merge_labels_keeps_mismatch_check(self):
+        out = self._labels_run('[{"name":"bug"},{"name":"squash-valid"}]')
+        self.assertTrue(out["labelsInUse"])
+        self.assertFalse(out["squashValid"])
+        self.assertTrue(out["mismatchSuspected"])
+
     def test_gh_failure_exits_fail(self):
         _helpers.shim(self.bindir, "gh", "echo 'boom' >&2; exit 1")
         cp = _helpers.run_script(

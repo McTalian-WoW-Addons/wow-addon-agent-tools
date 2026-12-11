@@ -186,6 +186,27 @@ def cmd_lint_commits(args, root: Path) -> int:
     return C.OK if rebase_valid else C.FAIL
 
 
+def _is_merge_label(name) -> bool:
+    return name in ("squash-valid", "rebase-valid") or str(name).startswith("release:")
+
+
+def _labels_in_use(root: Path, on_pr: set) -> bool:
+    """False only when the repo is known to define no merge or release label.
+    A label on the PR, or a label list that cannot be read, counts as in use."""
+    if any(_is_merge_label(n) for n in on_pr):
+        return True
+    proc = C.run(["gh", "label", "list", "--json", "name", "--limit", "1000"], cwd=root)
+    if proc.returncode != 0:
+        return True
+    try:
+        defined = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return True
+    if not isinstance(defined, list):
+        return True
+    return any(_is_merge_label(d.get("name")) for d in defined if isinstance(d, dict))
+
+
 def cmd_labels(args, root: Path) -> int:
     proc = C.run(
         ["gh", "pr", "view", str(args.pr_number), "--json", "labels,title,statusCheckRollup"],
@@ -199,6 +220,7 @@ def cmd_labels(args, root: Path) -> int:
         C.die("gh pr view returned invalid JSON", C.FAIL)
 
     label_names = {label.get("name") for label in data.get("labels", [])}
+    in_use = _labels_in_use(root, label_names)
     squash_valid = "squash-valid" in label_names
     rebase_valid = "rebase-valid" in label_names
 
@@ -214,11 +236,12 @@ def cmd_labels(args, root: Path) -> int:
     else:
         checks_passed = all(entry.get("conclusion") in _OK_CONCLUSIONS for entry in rollup)
 
-    mismatch_suspected = bool(checks_passed) and not squash_valid and not rebase_valid
+    mismatch_suspected = in_use and bool(checks_passed) and not squash_valid and not rebase_valid
 
     result = {
-        "squashValid": squash_valid,
-        "rebaseValid": rebase_valid,
+        "labelsInUse": in_use,
+        "squashValid": squash_valid if in_use else None,
+        "rebaseValid": rebase_valid if in_use else None,
         "release": release,
         "checksPassed": checks_passed,
         "mismatchSuspected": mismatch_suspected,
