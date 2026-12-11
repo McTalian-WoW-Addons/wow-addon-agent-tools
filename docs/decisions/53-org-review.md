@@ -4,7 +4,7 @@
 
 **Plain-words prompt.** `create_session` refuses a prompt that starts with `/`, so the prompt names the skill and the PR number, which is what lets `review-pr` start.
 
-**Three running sessions, one per PR.** They share one machine and the owner has to read what they post. A session counts as running unless its bucket says it finished, so an unknown bucket holds a slot instead of freeing one. `org.py needs` also marks a PR with a review in progress as not dispatchable, which covers reviews this file does not track.
+**Three running sessions, one per PR.** They share one machine and the owner has to read what they post. A session counts as running unless its bucket says it finished, so an unknown bucket holds a slot instead of freeing one. A `blocked` session counts as finished once its report is posted and no review is in progress: a review often ends by asking the owner for something, which would otherwise hold the slot and keep the session out of `archive`. `org.py needs` also marks a PR with a review in progress as not dispatchable, which covers reviews this file does not track.
 
 **A new session for every round.** An archived session rejects `send_message`, and a finished one has left its in-place branch, so nothing is gained by reusing it.
 

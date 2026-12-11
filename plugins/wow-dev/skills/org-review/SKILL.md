@@ -22,7 +22,12 @@ Every subcommand but `--local` starts here:
 run org.py track list
 ```
 
-Call `get_session` on each row. One shown as archived or not found: `run org.py track remove --session <id>`. A session is **finished** when its `status_bucket` is `completed`, `review_ready` or `failed`; any other is **running**.
+Call `get_session` on each row. Not found, or `session_status` ends in `ARCHIVED`: `run org.py track remove --session <id>`. Match `status_bucket` by its suffix, in any case. A session is **finished** when its bucket is `completed`, `review_ready` or `failed`, or when it is `blocked` and `run org.py needs --repo O/R --pr <n>` shows both:
+
+- a `lastReport` whose `sha` is the row's `headSha` or the PR's, with a `verdict` that is not null or `incomplete`;
+- no `wow-dev:reviewing` in `labels`.
+
+Any other session is **running**.
 
 ## dispatch
 
@@ -79,4 +84,4 @@ For each tracked row in state `live`, run `run org.py needs --repo O/R --pr <n>`
 
 ## archive
 
-List the finished tracked sessions, whatever their state in the file, with bucket and PR. Ask the owner which to archive. For each one confirmed, and no other: `archive_session`, then `run org.py track remove --session <id>`.
+List the finished tracked sessions, whatever their state in the file, with bucket and PR; say that a `blocked` one is waiting on the owner. Ask the owner which to archive. For each one confirmed, and no other: `archive_session`, then `run org.py track remove --session <id>`.
