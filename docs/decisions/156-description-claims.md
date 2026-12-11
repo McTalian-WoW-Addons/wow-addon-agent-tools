@@ -1,0 +1,3 @@
+**156. A false claim only the PR body makes is `info` — it is listed, with suggested wording, and does not block.** Each fix round could make the description stale again and cost another round, with clean code. The body does not land in the repo or the release notes; code, docs, commit messages and the title do, so a claim any of them makes stays `should`, as does one whose being false means the code misbehaves.
+
+The sweep reports where a claim is stated and whether behaviour depends on it; `review.claim_severity` decides, and a row missing either fact blocks. Rejected: matching the claim's text against commits and files in the script, which a rewording defeats.

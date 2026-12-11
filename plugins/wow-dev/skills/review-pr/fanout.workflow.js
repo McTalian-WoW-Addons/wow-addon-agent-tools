@@ -11,7 +11,7 @@ export const meta = {
 
 // args: { tree, base, reviewedSha, mergeBaseRange, incrementalRange, files,
 //         hunks, mergeBaseHunks, reviewers: [{name, surface}], prBody, commits,
-//         recurring, standOnUnsettled, pr, fork, probe, home, work, refute }
+//         prTitle, recurring, standOnUnsettled, pr, fork, probe, home, work, refute }
 // `refute: false` runs no refuter: every in-range finding stands.
 // Code from TREE may be run only when `fork` is exactly false; otherwise every
 // reviewer, the sweep and every refuter is told to read only.
@@ -82,13 +82,21 @@ const CLAIMS_SCHEMA = {
       type: 'array',
       items: {
         type: 'object',
-        required: ['claim', 'probe', 'result', 'verdict', 'probeKind'],
+        required: ['claim', 'probe', 'result', 'verdict', 'probeKind', 'statedIn', 'behaviour'],
         properties: {
           claim: { type: 'string' },
           probe: { type: 'string' },
           result: { type: 'string' },
           verdict: { enum: ['proven', 'unproven', 'false'] },
           probeKind: { enum: ['checks', 'api', 'diff', 'i18n', 'ingame', 'other'] },
+          statedIn: {
+            type: 'array',
+            minItems: 1,
+            items: { enum: ['body', 'title', 'commit', 'repo'] },
+            description: 'every place that says it, in any wording; "repo" is code, comments or docs in TREE',
+          },
+          behaviour: { type: 'boolean', description: 'true when the claim being false means the code does not behave as intended, or when unsure' },
+          wording: { type: 'string', description: 'for a false claim, a replacement sentence that is true; else ""' },
         },
       },
     },
@@ -151,6 +159,7 @@ const reviewPrompt = (r) => {
 const sweepPrompt = () => [
   treeRules(A.mergeBaseRange) + execution('claim-evidence-reviewer'),
   `BASE: ${startOf(A.mergeBaseRange)}\nSettle every checkable claim in the text below. Return one row per claim.`,
+  data('PR title', A.prTitle || ''),
   data('PR body', A.prBody || ''),
   data('Commit messages', commitText()),
 ].join('\n\n')

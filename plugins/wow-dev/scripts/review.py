@@ -609,9 +609,17 @@ def _read_json(path: Path, flag: str) -> object:
         C.die(f"cannot read {flag} {path}: {exc}", C.USAGE)
 
 
+def claim_severity(claim: dict) -> str:
+    """The severity of a ``false`` claim: ``info`` only when the PR body alone says
+    it and the code behaves as intended anyway. A row that does not say both
+    gates."""
+    body_only = claim.get("statedIn") == ["body"] and claim.get("behaviour") is False
+    return "info" if body_only else "should"
+
+
 def read_findings(path: Path) -> tuple[list[dict], list[str]]:
     """``(standing findings, reviewers that did not run)`` from a bare array or a
-    fan-out result, whose ``false`` claims count as ``should`` findings."""
+    fan-out result, whose ``false`` claims count as findings."""
     data = _read_json(path, "--findings")
     rows, skipped, claims = data, [], []
     if isinstance(data, dict):
@@ -627,7 +635,7 @@ def read_findings(path: Path) -> tuple[list[dict], list[str]]:
         isinstance(r, dict) and r.get("severity") in ("must", "should", "info") for r in rows
     ):
         C.die("--findings needs a list of objects with severity must, should or info", C.USAGE)
-    rows = rows + [{"severity": "should"} for c in claims if c.get("verdict") == "false"]
+    rows = rows + [{"severity": claim_severity(c)} for c in claims if c.get("verdict") == "false"]
     return rows, [r["name"] for r in skipped if r.get("why") in _DID_NOT_RUN]
 
 

@@ -97,7 +97,7 @@ _PRIVATE_RE = re.compile(
     re.X,
 )
 # The free text of a row: all of it goes when any of it cites a private path.
-_FREE_TEXT = ("probe", "result", "problem", "why", "fix", "note")
+_FREE_TEXT = ("probe", "result", "problem", "why", "fix", "note", "wording")
 # The only fields ever rewritten. The others (verdict, severity, IDs, names)
 # decide something and stay as written.
 _CELLS = (*_FREE_TEXT, "claim", "file", "where")
@@ -264,6 +264,7 @@ def _workflow_args(root: Path, info: dict, fork: bool, ranges: dict, selected: l
         "files": ranges["files"],
         "hunks": review.hunks(root, incremental or ranges["mergeBaseRange"]),
         "reviewers": [{"name": r["name"], "surface": r["surface"]} for r in selected],
+        "prTitle": info["title"],
         "prBody": info["body"],
         "commits": _commits(root, ranges["mergeBaseSha"]),
     }
@@ -600,17 +601,16 @@ def _key(f: dict) -> tuple[str, str, str]:
 
 
 def _false_claims(claims: list[dict]) -> list[dict]:
-    return [
-        _finding(
-            CLAIMS_REVIEWER,
-            "should",
-            "-",
-            FALSE_CLAIM + c["claim"],
-            f"correct the claim or make it true: {c['result']}",
-        )
-        for c in claims
-        if c["verdict"] == "false"
-    ]
+    out = []
+    for c in claims:
+        if c["verdict"] != "false":
+            continue
+        severity = review.claim_severity(c)
+        fix = f"correct the claim or make it true: {c['result']}"
+        if severity == "info" and c.get("wording"):
+            fix = f"suggested wording: {c['wording']}"
+        out.append(_finding(CLAIMS_REVIEWER, severity, "-", FALSE_CLAIM + c["claim"], fix))
+    return out
 
 
 def standing_findings(
