@@ -176,6 +176,17 @@ class NeedsTests(GhCase):
         self.assertFalse(self.need(comments=[changes, *rounds])["dispatchable"])
         self.assertFalse(self.need(comments=[changes], isCrossRepository=True)["dispatchable"])
 
+    def test_a_review_already_in_progress_is_not_dispatchable(self):
+        placeholder = comment(f"<!-- wow-dev:review-pr:in-progress sha={HEAD} -->\nx")
+        for running in ({"comments": [placeholder]}, {"labels": [{"name": "wow-dev:reviewing"}]}):
+            row = self.need(**running)
+            self.assertEqual((row["needs"], row["dispatchable"]), ("review", False), running)
+            self.assertIn("already in progress", row["why"])
+
+    def test_someone_elses_placeholder_does_not_block_a_review(self):
+        placeholder = comment(f"<!-- wow-dev:review-pr:in-progress sha={HEAD} -->\nx", login="other")
+        self.assertTrue(self.need(comments=[placeholder])["dispatchable"])
+
     def test_verify_while_the_in_game_status_is_pending(self):
         row = self.need(comments=[report()], statuses=[("wow-dev/in-game", "pending")])
         self.assertEqual(row["needs"], "verify")
