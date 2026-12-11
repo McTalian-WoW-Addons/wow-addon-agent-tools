@@ -177,6 +177,13 @@ class BuildTests(PlanTestCase):
         self.assertEqual([s["kind"] for s in plan["scenarios"]], ["manual", "proposed", "eyeball"])
         self.assertEqual({f["words"] for f in plan["flavors"]}, {""})
 
+    def test_steps_the_proposer_numbered_are_numbered_once(self):
+        scenario = {"id": "S1", "title": "Look", "kind": "eyeball", "flavors": ["retail"], "tags": [],
+                    "steps": ["1. Exit the game", "2) Open it", "Look at 3 icons"], "reason": "appearance"}  # fmt: skip
+        text = verify.render_plan(self.build({"scenarios": [scenario]}))
+        self.assertIn("1. Exit the game<br>2. Open it<br>3. Look at 3 icons", text)
+        self.assertNotIn("1. 1.", text)
+
     def test_empty_scenarios(self):
         plan = self.build({"scenarios": [], "flavors": [], "reason": "docs only"})
         self.assertEqual(self.errors(plan), [])

@@ -697,6 +697,18 @@ class PrivatePathTests(RoundTestCase):
             with self.subTest(text=text):
                 self.assertFalse(report._cites_private(text, str(self.root)))
 
+    def test_a_bash_regex_match_is_not_a_home_directory(self):
+        tree = str(self.root)
+        for text in ("if [[ $x =~ re ]]; then", "[[ $x =~ ^v[0-9]+ ]]"):
+            with self.subTest(text=text):
+                self.assertFalse(report._cites_private(text, tree))
+
+    def test_a_tilde_beside_an_equals_sign_can_still_be_a_home_directory(self):
+        tree = str(self.root)
+        for text in ("DIR=~ make", "export DIR=~ ", "x = ~ ", "[[ $x =~ ~/src ]]", "[[ $x =~ ~ ]]", "a=~/src"):
+            with self.subTest(text=text):
+                self.assertTrue(report._cites_private(text, tree))
+
     def test_a_withheld_false_claim_stays_false(self):
         rows = [
             claim("git grep -n credentials -- one.lua", "SECRET-VALUE", "false", "no literals"),

@@ -379,6 +379,10 @@ def _flavor_row(flavor: dict, plan: dict) -> list[str]:
     return [*cells, _code(typed), then, _cell(suites)]
 
 
+# A step the proposer already numbered ("1. Exit", "2) Open"); the list numbers it again.
+_NUMBER_RE = re.compile(r"^\s*\d+[.)]\s+")
+
+
 def _evidence(s: dict) -> str:
     if s["kind"] == "scripted":
         return f"{_cell(s['suite'])}: " + "; ".join(_code(c) for c in s["cases"])
@@ -386,7 +390,7 @@ def _evidence(s: dict) -> str:
         step = s["suggestedStep"]
         cases = "; ".join(_code(a) for a in step["assertions"])
         return f"not graded: proposed step {_code(step['name'])} ({cases})"
-    steps = "<br>".join(f"{i}. {_cell(step)}" for i, step in enumerate(s["steps"], 1))
+    steps = "<br>".join(f"{i}. {_cell(_NUMBER_RE.sub('', step))}" for i, step in enumerate(s["steps"], 1))
     return f"your answer<br>{steps}<br>Why: {_cell(s['reason'])}"
 
 

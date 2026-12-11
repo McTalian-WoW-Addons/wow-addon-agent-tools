@@ -81,8 +81,8 @@ _PRIVATE_PROBE_RE = re.compile(
 # A home directory, however it is written, with whatever path follows it.
 _PRIVATE_RE = re.compile(
     r"""(?:(?<![\w.~-])~(?:[A-Za-z_][\w.-]*)?[\\/]
-        # A tilde on its own; "~ 5 s" and Lua's "~=" are not one.
-        |(?<![^\s"'`=(])~(?![^\s"'`;|&)])(?!\s*\d)
+        # A tilde on its own; "~ 5 s", Lua's "~=" and bash's " =~ " are not one.
+        |(?<!\s=)(?<![^\s"'`=(])~(?![^\s"'`;|&)])(?!\s*\d)
         # Two levels up, or one up into a hidden file.
         |(?<![\w.-])\.\./(?=\.\.(?![\w.-])|\.\w)
         |(?:(?<![\w.-])|(?<=\ -\w))(?:/var)?/home/(?=[\w.-])
