@@ -190,7 +190,7 @@ const reviewersSkipped = []
 const unadjudicated = []
 const unchecked = []
 // "Unchecked: none among the changed files" lists nothing; an unknown phrasing still counts.
-const SAYS_NONE = /^(?:(?:none|nothing)[.!]?(?:\s*$|\s+[—–-]|\s+(?:among|in|across|within|left|remain\w*|else|unchecked|skipped)\b)|no\s+(?:\w+\s+){0,2}?(?:files?|paths?|items?)\s+(?:\w+\s+){0,2}?(?:unchecked|skipped|left|missed|remain\w*)\b)/i
+const SAYS_NONE = /^(?:(?:none|nothing)(?:\s+among\s+the\s+(?:changed\s+)?(?:\w+\s+){0,2}files?)?|no\s+(?:changed\s+)?(?:\w+\s+)?(?:files?|paths?|items?)\s+(?:were\s+)?(?:left\s+)?unchecked)[.!]?$/i
 
 const adjudicate = async (r, group, index) => {
   if (A.refute === false) return { group }
