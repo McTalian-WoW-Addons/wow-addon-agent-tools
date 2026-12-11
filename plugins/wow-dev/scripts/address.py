@@ -185,8 +185,8 @@ def delta(root: Path, number: int, since: str, work: Path) -> dict:
     rows = review.parse_reviewers(review.ROSTER_PATH.read_text(encoding="utf-8"))
     chosen = review.select(rows, C.load_profile(root), ranges["files"], None)
     head = review._git(root, "rev-parse", "HEAD").strip()
-    # No PR body: the sweep reads the new commit messages only.
-    info |= {"headSha": head, "body": ""}
+    # No PR title or body: the sweep reads the new commit messages only.
+    info |= {"headSha": head, "title": "", "body": ""}
     args = report._workflow_args(root, info, False, ranges, chosen["reviewers"], work)
     return {"workflowArgs": args | {"refute": False}}
 

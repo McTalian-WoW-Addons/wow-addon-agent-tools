@@ -1,0 +1,5 @@
+**156. A false claim that nothing needs to change is `info` — it is listed, with suggested wording, and does not block.** Amends 36 and 107: a `false` claim no longer gates when the code behaves as intended and either only the PR body says it, or only the body and commit messages that a later commit superseded. Every other `false` claim still gates, a withheld one included.
+
+Each fix round could make the description stale again and cost another round, with clean code. A commit message that was true when written can only be fixed by rewriting history (owner decision, from wow-build-tools#426); this narrows #156, which kept every commit message claim blocking. A commit message that was never true, the title, code and docs still block, as does a claim whose being false means the code misbehaves.
+
+The sweep reports where a claim is stated, whether behaviour depends on it and whether a later commit superseded it; `review.claim_severity` decides, and a missing fact the decision needs blocks. Rejected: matching the claim's text against commits and files in the script, which a rewording defeats.

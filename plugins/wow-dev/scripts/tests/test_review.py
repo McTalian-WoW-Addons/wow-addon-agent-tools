@@ -1285,6 +1285,43 @@ class VerdictTests(VerdictTestCase):
         result = self.verdict({"findings": [], "claims": [{"verdict": "unproven"}]}, plan())
         self.assertEqual(result["verdict"], "clean")
 
+    def test_only_a_claim_the_body_alone_makes_does_not_block(self):
+        body_only = {"verdict": "false", "statedIn": ["body"], "behaviour": False}
+        result = self.verdict({"findings": [], "claims": [body_only]}, plan())
+        self.assertEqual(result["verdict"], "clean")
+        for change in (
+            {"statedIn": ["commit"]},
+            {"statedIn": ["title"]},
+            {"statedIn": ["body", "repo"]},
+            {"statedIn": []},
+            {"statedIn": None},
+            {"behaviour": True},
+            {"behaviour": None},
+        ):
+            with self.subTest(change):
+                result = self.verdict({"findings": [], "claims": [body_only | change]}, plan())
+                self.assertEqual(result["verdict"], "changes")
+
+    def test_a_commit_message_a_later_commit_superseded_does_not_block(self):
+        stale = {"verdict": "false", "statedIn": ["commit"], "behaviour": False, "superseded": True}
+        for stated in (["commit"], ["body", "commit"]):
+            with self.subTest(stated):
+                result = self.verdict({"findings": [], "claims": [stale | {"statedIn": stated}]}, plan())
+                self.assertEqual(result["verdict"], "clean")
+        for change in (
+            {"superseded": False},
+            {"superseded": None},
+            {"statedIn": ["commit", "title"]},
+            {"statedIn": ["commit", "repo"]},
+            {"statedIn": ["title"]},
+            {"statedIn": None},
+            {"behaviour": True},
+            {"behaviour": None},
+        ):
+            with self.subTest(change):
+                result = self.verdict({"findings": [], "claims": [stale | change]}, plan())
+                self.assertEqual(result["verdict"], "changes")
+
     def test_a_reviewer_with_nothing_to_review_did_run(self):
         skipped = [{"name": "localization-reviewer", "why": "no strings changed"}]
         result = self.verdict({"findings": [], "reviewersSkipped": skipped}, plan())

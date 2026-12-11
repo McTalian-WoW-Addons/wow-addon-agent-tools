@@ -535,6 +535,24 @@ class ReviewFindingTests(RoundTestCase):
         self.assertEqual(result["verdict"], "clean")
         self.assertNotIn("false claim", body.split("\n")[1])
 
+    def test_a_false_claim_only_the_body_makes_is_listed_and_clean(self):
+        row = false_claim() | {"statedIn": ["body"], "behaviour": False, "wording": "one test is skipped"}
+        result, body = self.first_round(fanout(claims=[row]))
+        self.assertEqual(result["verdict"], "clean")
+        self.assertEqual([f["severity"] for f in result["findings"]], ["info"])
+        self.assertIn("false claim: tests pass", body)
+        self.assertIn("suggested wording: one test is skipped", body)
+        self.assertIn("1 false claim", body.split("\n")[1])
+        self.post(body)
+        result, _ = self.same_head_round()
+        self.assertEqual(result["verdict"], "clean")
+
+    def test_suggested_wording_that_cites_a_private_path_is_withheld(self):
+        row = false_claim() | {"statedIn": ["body"], "behaviour": False, "wording": "see $HOME/SECRET-VALUE"}
+        result, body = self.first_round(fanout(claims=[row]))
+        self.assertEqual(result["verdict"], "clean")
+        self.assertNotIn("SECRET-VALUE", body)
+
     def failing_test_check(self) -> str:
         self.new_round()
         mech = self.mechanical()

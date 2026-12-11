@@ -296,8 +296,8 @@ class PushTests(GhCase):
         args = address.delta(self.root, 7, self.base, self.root)["workflowArgs"]
         self.assertIs(args["refute"], False)
         self.assertEqual(
-            (args["reviewedSha"], args["mergeBaseRange"], args["files"], args["prBody"]),
-            (new, f"{self.base}..HEAD", ["a"], ""),
+            (args["reviewedSha"], args["mergeBaseRange"], args["files"], args["prTitle"], args["prBody"]),
+            (new, f"{self.base}..HEAD", ["a"], "", ""),
         )
         self.assertEqual(len(args["commits"]), 1)
 
