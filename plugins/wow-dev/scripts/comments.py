@@ -24,6 +24,7 @@ import review
 REPLY_MARKER = "address-comments"
 _OWED_SEVERITIES = ("must", "should")
 _SEVERITY_SIGNS = {"⛔": "must", "⚠": "should", "ℹ": "info"}
+_DISMISS_RE = re.compile(re.escape(_markers.DISMISS_COMMAND) + r"[ \t]+(F[0-9]+)[ \t]+(\S[^\n]*)")
 _LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _WHERE_SPLIT_RE = re.compile(r"[,;]|<br\s*/?>|\s(?:and|&)\s")
 _WHERE_RE = re.compile(r"(?P<file>.+?):(?P<line>\d+)(?:-\d+)?(?=\s|$)")
@@ -68,6 +69,31 @@ def findings(body: str) -> list[dict]:
             }
         )
     return out
+
+
+def dismissal(comment: dict, me: str) -> dict | None:
+    """``{id, reason, by, url}`` when the owner's account starts the comment with
+    ``/dismiss F<n> <reason>``; a reason is required. Agents share the account and
+    never write it, so the account plus the exact form is what counts."""
+    match = _DISMISS_RE.match(comment["body"]) if comment["login"] == me else None
+    if match is None:
+        return None
+    return {
+        "id": match.group(1),
+        "reason": match.group(2).strip(),
+        "by": comment["login"],
+        "url": comment["url"],
+    }
+
+
+def dismissals(me: str, issue_comments: list[dict], after: str) -> list[dict]:
+    """Dismissals posted after *after* (the last report's time), oldest first.
+    An older one cannot name a finding the report did not yet have."""
+    return [
+        d
+        for c in _by_age(issue_comments)
+        if c["createdAt"] > after and (d := dismissal(c, me)) is not None
+    ]
 
 
 def _drop_reason(comment: dict, me: str) -> str | None:
@@ -152,6 +178,8 @@ def classify(
         if report_comment and c["id"] == report_comment["id"]:
             continue  # returned as liveReport; its findings are owed one by one
         reason = "superseded-report" if c["id"] in stale else _drop_reason(c, me)
+        if reason is None and dismissal(c, me):
+            reason = "dismissal"
         if reason:
             dropped.append({"id": c["id"], "reason": reason})
             continue

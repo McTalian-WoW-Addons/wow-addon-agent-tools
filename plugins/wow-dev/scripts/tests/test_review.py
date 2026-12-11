@@ -329,7 +329,7 @@ class PriorTests(unittest.TestCase):
             {"me": "me", "ownLastReport": None, "priorContext": None, "mode": "full"},
         )
         result = self.prior(comment(1, "me", report(SHA_A)), comment(2, "other", foreign))
-        self.assertEqual(result["priorContext"], {"login": "me", "findings": [], "unchecked": []})
+        self.assertEqual(result["priorContext"], {"login": "me", "findings": [], "dismissed": [], "postedAt": "2026-01-01T00:00:01Z", "unchecked": []})
 
     def test_own_report_findings_are_the_context(self):
         table = (
@@ -352,6 +352,8 @@ class PriorTests(unittest.TestCase):
                         "reviewer": "lua",
                     }
                 ],
+                "dismissed": [],
+                "postedAt": "2026-01-01T00:00:01Z",
                 "unchecked": [],
             },
         )
@@ -371,7 +373,7 @@ class PriorTests(unittest.TestCase):
 
     def test_report_without_findings(self):
         result = self.prior(comment(1, "me", report(SHA_A, findings="None.")))
-        self.assertEqual(result["priorContext"], {"login": "me", "findings": [], "unchecked": []})
+        self.assertEqual(result["priorContext"], {"login": "me", "findings": [], "dismissed": [], "postedAt": "2026-01-01T00:00:01Z", "unchecked": []})
         self.assertEqual(result["ownLastReport"]["verdict"], "clean")
 
 

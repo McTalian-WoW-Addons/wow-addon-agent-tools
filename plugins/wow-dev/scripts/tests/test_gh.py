@@ -192,6 +192,15 @@ class WriteTests(GhTestCase):
         self.assertEqual(_gh.create_comment(7, "@literal\nbody")["id"], 5)
         self.assert_comment_write(runner, "POST", f"{REPO_PATH}/issues/7/comments")
 
+    def test_an_owner_command_is_never_posted(self):
+        runner = self.fake(raw_comment(5))
+        for body in ("/address now", "\n/dismiss F1 ok"):
+            with self.assertRaises(_gh.GhError):
+                _gh.create_comment(7, body)
+            with self.assertRaises(_gh.GhError):
+                _gh.update_comment(5, body)
+        self.assertEqual(runner.bodies, [])
+
     def test_update_comment(self):
         runner = self.fake(raw_comment(5))
         self.assertEqual(_gh.update_comment(5, "@literal\nbody")["id"], 5)

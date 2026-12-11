@@ -418,3 +418,46 @@ class ReplyTests(GhCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DismissalTests(GhCase):
+    """`/dismiss F<n> <reason>` is read from the owner's account only, and a
+    dismissed finding is a row in its own section that nothing owes."""
+
+    def raw(self, cid: int, login: str, body: str, at: str) -> dict:
+        return {"id": cid, "user": {"login": login}, "body": body, "html_url": f"u{cid}",
+                "created_at": at, "updated_at": at}  # fmt: skip
+
+    def test_the_form_and_the_account_decide(self):
+        c = lambda login, body: {"login": login, "body": body, "url": "u"}  # noqa: E731
+        ok = comments.dismissal(c("me", "/dismiss F3 works as the issue asks\nmore"), "me")
+        self.assertEqual((ok["id"], ok["reason"], ok["by"]), ("F3", "works as the issue asks", "me"))
+        for login, body in (
+            ("other", "/dismiss F3 why"),
+            ("me", "/dismiss F3"),
+            ("me", "/dismiss F3 \n why on line two"),
+            ("me", " /dismiss F3 why"),
+            ("me", "> /dismiss F3 why"),
+            ("me", "/dismissed F3 why"),
+            ("me", "/dismiss all why"),
+        ):
+            self.assertIsNone(comments.dismissal(c(login, body), "me"), (login, body))
+
+    def test_the_comment_is_not_feedback_and_the_dismissed_row_is_not_owed(self):
+        issue = load("issue_comments.json")
+        report = next(c for c in issue if c["id"] == 102)
+        report["body"] += (
+            "\n\n### Dismissed\n\n| ID | Sev | Where | Problem | Fix | Reviewer | By | Reason |\n"
+            "|---|---|---|---|---|---|---|---|\n| F9 | ⛔ | `a.lua:1` | p | f | lua | me | ok |\n"
+        )
+        issue.append(self.raw(120, "me", "/dismiss F1 accepted", "2026-01-01T10:40:00Z"))
+        result = self.fetch(issue=issue)
+        self.assertEqual(dropped(result)[120], "dismissal")
+        self.assertNotIn(120, [i["id"] for i in result["conversation"]])
+        self.assertEqual([f["id"] for f in result["liveReport"]["findings"]], ["F1", "F2", "F3"])
+        self.assertNotIn(("report-finding", "F9"), owed(result))
+        self.assertNotIn(("conversation", 120), owed(result))
+
+    def test_a_dismissal_without_a_reason_stays_feedback(self):
+        issue = [*load("issue_comments.json"), self.raw(121, "me", "/dismiss F1", "2026-01-01T10:41:00Z")]
+        self.assertIn(("conversation", 121), owed(self.fetch(issue=issue)))

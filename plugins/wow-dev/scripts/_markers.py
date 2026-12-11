@@ -23,6 +23,10 @@ import re
 # A comment from the owner's account that starts with this asks for an unattended
 # change. Nothing wow-dev posts may start with it.
 OWNER_COMMAND = "/address"
+# Likewise `/dismiss F<n> <reason>`: the owner's account says a report finding is
+# accepted. Nothing wow-dev posts may start with it.
+DISMISS_COMMAND = "/dismiss"
+OWNER_COMMANDS = (OWNER_COMMAND, DISMISS_COMMAND)
 
 _NAME_RE = re.compile(r"[a-z0-9]+(?:[-:][a-z0-9]+)*")
 _KEY_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
