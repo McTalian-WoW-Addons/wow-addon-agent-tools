@@ -15,7 +15,7 @@
 
 ## Tracking
 
-`org.py track` keeps one local file. `live` and `done` do not say whether a session is running: only `get_session` does. `done` means a newer session took over the PR; the row stays so `archive` can still offer the old one. A row is removed once its session is archived.
+`org.py track` keeps one local file. `live` does not say whether a session is running: only `get_session` does. `done` means a newer session took over the PR and this one counts as finished; the row stays so `archive` can still offer the old one. A row is removed once its session is archived.
 
 ## A review stuck "in progress"
 

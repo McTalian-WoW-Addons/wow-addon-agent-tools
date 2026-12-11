@@ -27,6 +27,8 @@ Call `get_session` on each row. Not found, or `session_status` ends in `ARCHIVED
 - a `lastReport` whose `sha` is the row's `headSha` or the PR's, with a `verdict` that is not null or `incomplete`;
 - no `wow-dev:reviewing` in `labels`.
 
+A `blocked` session is also finished when `needs` fails with "not an open PR"; any other failure leaves it running. A row in state `done` is finished without these checks.
+
 Any other session is **running**.
 
 ## dispatch
