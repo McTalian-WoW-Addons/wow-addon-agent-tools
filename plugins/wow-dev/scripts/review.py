@@ -192,6 +192,7 @@ def live_report(comment: dict) -> dict | None:
     return {
         "id": comment["id"],
         "url": comment["url"],
+        **({"seen": digest["seen"]} if "seen" in digest else {}),
         "reviewedSha": digest["sha"],
         "verdict": verdict_code,
         "complete": digest.get("complete") != "no" and verdict_code not in (None, "incomplete"),
@@ -201,6 +202,15 @@ def live_report(comment: dict) -> dict | None:
 
 def report_findings(body: str) -> list[dict]:
     """Rows of the table under ``### Findings``, keyed by lower-cased column name."""
+    return _section_table(body, "### Findings")
+
+
+def report_dismissed(body: str) -> list[dict]:
+    """Rows of ``### Dismissed``: findings the owner accepted, with ``by`` and ``reason``."""
+    return _section_table(body, "### Dismissed")
+
+
+def _section_table(body: str, heading: str) -> list[dict]:
     rows: list[list[str]] = []
     in_section = False
     for line in body.splitlines():
@@ -208,7 +218,7 @@ def report_findings(body: str) -> list[dict]:
         if stripped.startswith("#"):
             if in_section:
                 break
-            in_section = stripped == "### Findings"
+            in_section = stripped == heading
         elif in_section and stripped.startswith("|"):
             cells = re.split(r"(?<!\\)\|", stripped.removesuffix("|")[1:])
             rows.append([c.strip().replace("\\|", "|") for c in cells])
@@ -244,6 +254,8 @@ def prior(number: int) -> dict:
         context = {
             "login": last["login"],
             "findings": report_findings(last["body"]),
+            "dismissed": report_dismissed(last["body"]),
+            "postedAt": last["createdAt"] if "seen" not in report else ("" if report["seen"] == "-" else report["seen"]),
             "unchecked": report_unchecked(last["body"]),
         }
     return {

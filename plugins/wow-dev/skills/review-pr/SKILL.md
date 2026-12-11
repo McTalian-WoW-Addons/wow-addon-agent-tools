@@ -132,6 +132,8 @@ When `prior` lists findings, read each at the new head. Then write
 
 - A prior finding stays unless `resolved` names its ID. Resolve only what you read as fixed
   or shown wrong; an answer or a promise in a comment is neither.
+- The owner dismisses a finding with `/dismiss F<n> <reason>`; `render` applies it and lists the
+  row under Dismissed (`prior.dismissed`). Never write that comment yourself.
 - A `false claim:` row is resolved only when the PR body and commits stop saying it, or a
   probe you ran now proves it, or it states a test result CI enforces.
 - Never list a `mechanical` row in `resolved`: each is measured again.

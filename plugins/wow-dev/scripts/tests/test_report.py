@@ -436,6 +436,172 @@ def false_claim(text: str = "tests pass") -> dict:
     return {"claim": text, "probe": "p", "result": "two fail", "verdict": "false", "probeKind": "checks"}
 
 
+class DismissalTests(RoundTestCase):
+    """`/dismiss F<n> <reason>` from the owner's account."""
+
+    def round_with(self, *extra: dict, new: dict | None = None, first: dict | None = None):
+        """A report with F1 (must) and F2 (should), then the comments, then a new round."""
+        _, body = self.first_round(first or fanout(findings=[found("bad"), found("meh", line=2, severity="should")]))
+        self.post(body)
+        self.comments += extra
+        self.head = commit(self.root, "two.lua", f"{self.rounds}\n")
+        self.new_round()
+        self.mechanical()
+        self.write("fanout-1.json", new or fanout())
+        self.plan()
+        return self.render()
+
+    def dismiss(self, text: str = "/dismiss F1 the issue asks for it", login: str = "me", n: int = 30) -> dict:
+        return comment(n, login, text)
+
+    def test_a_dismissed_finding_is_listed_with_who_and_why_and_does_not_count(self):
+        result, body = self.round_with(self.dismiss())
+        self.assertEqual([f["id"] for f in result["findings"]], ["F2"])
+        self.assertEqual(result["dismissed"], ["F1"])
+        self.assertEqual(result["verdict"], "changes")
+        dismissed = review.report_dismissed(body)
+        self.assertEqual(
+            [(r["id"], r["by"], r["reason"]) for r in dismissed],
+            [("F1", "me ([comment](u30))", "the issue asks for it")],
+        )
+        self.assertEqual([r["id"] for r in review.report_findings(body)], ["F2"])
+        self.assertIn("1 dismissed", body.split("\n")[1])
+
+    def test_dismissing_the_only_finding_clears_the_verdict(self):
+        result, body = self.round_with(self.dismiss(), first=fanout(findings=[found("bad")]))
+        self.assertEqual(result["verdict"], "clean")
+        verdict = review.read_verdict(self.work / "verdict.json", 7, self.head)
+        self.assertEqual(verdict["statuses"][0]["state"], "success")
+        self.assertEqual(verdict["labels"]["add"], ["review:clean"])
+
+    def test_a_dismissal_carries_through_later_rounds_and_repeats(self):
+        _, body = self.round_with(self.dismiss())
+        self.post(body)
+        self.head = commit(self.root, "three.lua", "x\n")
+        self.new_round()
+        self.mechanical()
+        self.write("fanout-1.json", fanout(findings=[found("bad")]))
+        self.plan()
+        result, again = self.render()
+        self.assertEqual([f["id"] for f in result["findings"]], ["F2"])
+        self.assertEqual(result["dismissed"], ["F1"])
+        self.assertEqual([r["reason"] for r in review.report_dismissed(again)], ["the issue asks for it"])
+
+    def test_only_the_owner_account_in_the_exact_form_dismisses(self):
+        for text, login in (
+            ("/dismiss F1 reason", "someone"),
+            ("/dismiss F1", "me"),
+            ("/dismiss F1   ", "me"),
+            ("> /dismiss F1 reason", "me"),
+            ("please /dismiss F1 reason", "me"),
+            ("/dismissF1 reason", "me"),
+            ("/dismiss 1 reason", "me"),
+        ):
+            with self.subTest(text=text, login=login):
+                result, body = self.round_with(self.dismiss(text, login))
+                self.assertEqual([f["id"] for f in result["findings"]], ["F1", "F2"])
+                self.assertNotIn("### Dismissed", body)
+
+    def test_a_dismissal_for_an_unknown_id_dismisses_nothing(self):
+        result, body = self.round_with(self.dismiss("/dismiss F9 nothing", n=30))
+        self.assertEqual(result["dismissed"], [])
+        self.assertIn("F9 not dismissed", body)
+
+    def test_a_dismissal_between_the_scope_read_and_the_report_is_applied(self):
+        # Older than the report, newer than anything the round had read.
+        _, body = self.first_round(fanout(findings=[found("bad")]))
+        self.comments = [self.dismiss(n=3), comment(5, "me", body)]
+        result, _ = self.next_round_result()
+        self.assertEqual(result["dismissed"], ["F1"])
+
+    def test_a_dismissal_the_round_had_already_read_is_not_applied_again(self):
+        self.comments = [self.dismiss(n=1), comment(2, "someone", "hello")]
+        _, body = self.first_round(fanout(findings=[found("bad")]))
+        self.comments = [self.dismiss(n=1), comment(2, "someone", "hello"), comment(5, "me", body)]
+        result, _ = self.next_round_result()
+        self.assertEqual(result["dismissed"], [])
+
+    def test_a_reinstated_finding_is_not_dismissed_again_by_the_same_comment(self):
+        _, body = self.first_round(fanout(findings=[found("bad", severity="should")]))
+        # The dismissal is newer than the report it was applied in.
+        self.comments = [comment(2, "me", body), self.dismiss(n=8)]
+        result, body = self.next_round_result()
+        self.assertEqual(result["dismissed"], ["F1"])
+        self.comments = [comment(5, "me", body), self.dismiss(n=8)]
+        result, body = self.next_round_result(fanout(findings=[found("bad", severity="must")]))
+        self.assertEqual([f["id"] for f in result["findings"]], ["F1"])
+        self.comments = [comment(6, "me", body), self.dismiss(n=8)]
+        result, _ = self.next_round_result()
+        self.assertEqual([f["id"] for f in result["findings"]], ["F1"])
+        self.assertEqual(result["dismissed"], [])
+
+    def next_round_result(self, result: dict | None = None):
+        self.head = commit(self.root, f"r{self.rounds}.lua", "again\n")
+        self.new_round()
+        self.mechanical()
+        self.write("fanout-1.json", result or fanout())
+        self.plan()
+        return self.render()
+
+    def test_a_dismissed_row_with_an_unreadable_severity_is_not_kept_dismissed(self):
+        _, body = self.round_with(self.dismiss(), first=fanout(findings=[found("bad", severity="should")]))
+        head, tail = body.split("### Dismissed")
+        body = head + "### Dismissed" + re.sub(r"(\| F1 \| )[^|]*", r"\g<1>?? ", tail, count=1)
+        self.post(body)
+        self.head = commit(self.root, "three.lua", "x\n")
+        self.new_round()
+        self.mechanical()
+        self.write("fanout-1.json", fanout())
+        self.plan()
+        result, again = self.render()
+        self.assertEqual(result["dismissed"], [])
+        self.assertEqual([f["id"] for f in result["findings"]], ["F1"])
+        self.assertIn("F1 dismissal no longer applies", again)
+
+    def test_a_finding_whose_severity_rises_is_no_longer_dismissed(self):
+        first = fanout(findings=[found("bad", severity="should")])
+        _, body = self.round_with(self.dismiss(), first=first)
+        self.post(body)
+        self.head = commit(self.root, "three.lua", "x\n")
+        self.new_round()
+        self.mechanical()
+        self.write("fanout-1.json", fanout(findings=[found("bad", severity="must")]))
+        self.plan()
+        result, again = self.render()
+        self.assertEqual([(f["id"], f["severity"]) for f in result["findings"]], [("F1", "must")])
+        self.assertEqual(result["verdict"], "changes")
+        self.assertIn("F1 dismissal no longer applies", again)
+        self.assertNotIn("### Dismissed", again)
+
+    def test_a_changed_finding_is_a_new_one(self):
+        _, body = self.round_with(self.dismiss())
+        self.post(body)
+        self.head = commit(self.root, "three.lua", "x\n")
+        self.new_round()
+        self.mechanical()
+        self.write("fanout-1.json", fanout(findings=[found("bad in a new way")]))
+        self.plan()
+        result, _ = self.render()
+        self.assertEqual([f["id"] for f in result["findings"]], ["F2", "F3"])
+
+    def test_a_dismissed_finding_can_still_be_resolved(self):
+        _, body = self.round_with(self.dismiss())
+        self.post(body)
+        self.head = commit(self.root, "three.lua", "x\n")
+        self.new_round()
+        self.mechanical()
+        self.write("fanout-1.json", fanout())
+        self.write("orchestrator.json", {"resolved": {"F1": "one.lua:1 is changed"}})
+        self.plan()
+        result, again = self.render()
+        self.assertEqual(result["dismissed"], [])
+        self.assertNotIn("### Dismissed", again)
+
+    def test_a_reason_naming_a_private_path_is_withheld(self):
+        _, body = self.round_with(self.dismiss("/dismiss F1 see /home/someone/.claude/settings.json"))
+        self.assertNotIn("/home/someone", body)
+
+
 class ReviewFindingTests(RoundTestCase):
     """Cases from the two reviews of PR 100."""
 

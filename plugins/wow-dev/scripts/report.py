@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _common as C
 import _gh
 import _markers
+import comments
 import review
 import verify
 
@@ -305,12 +306,17 @@ def scope(root: Path, number: int, work: Path, rescope: bool) -> dict:
                 C.write_json(work / "plan.json", plan | {"sha": sha})
         unchanged = zero
         incremental = zero or ranges["incrementalRange"] is not None
+        issue = _gh.issue_comments(number)
+        # The next round reads dismissals from here, so one posted after this read
+        # but before the report is not lost.
+        seen = max((c["createdAt"] for c in issue), default="-")
         out = {
             "pr": number,
             "base": info["baseRef"],
             "mode": "incremental" if incremental else "full",
             "since": since if incremental else None,
             "zeroAgent": zero,
+            "seen": seen,
             "passes": 0,
             "passShas": [],
             # Reviewers that read the whole PR this round.
@@ -321,6 +327,8 @@ def scope(root: Path, number: int, work: Path, rescope: bool) -> dict:
                 "url": last["url"],
                 "reviewedSha": last["reviewedSha"],
                 "findings": context["findings"],
+                "dismissed": context["dismissed"],
+                "dismissals": comments.dismissals(found["me"], issue, context["postedAt"]),
                 "unchecked": context["unchecked"],
                 "lastId": last["lastId"],
             },
@@ -613,16 +621,42 @@ def _false_claims(claims: list[dict]) -> list[dict]:
     return out
 
 
+def _dismissed_rows(prior: dict, tree: str) -> dict[str, dict]:
+    """Findings the owner accepted, by id: those the last report already listed
+    as dismissed, and the ``/dismiss`` comments posted since. A dismissal covers
+    the finding at the severity it had then, and only an id the last report
+    gave out; a mechanical row is measured again, so it cannot be dismissed."""
+    held = {}
+    for row in prior.get("dismissed", []):
+        held[row.get("id", "")] = {"by": row.get("by", ""), "reason": row.get("reason", ""), "sev": row.get("sev", "")}
+    carried = {
+        r.get("id"): r for r in prior.get("findings", []) if r.get("reviewer") != MECHANICAL
+    }
+    for d in prior.get("dismissals", []):
+        row = carried.get(d["id"])
+        if row is None or d["id"] in held:
+            continue
+        who = f"{d['by']} ([comment]({d['url']}))"
+        held[d["id"]] = {"by": who, "reason": _clean(d["reason"], tree), "sev": row.get("sev", "")}
+    return held
+
+
 def standing_findings(
     scope_: dict, mech: dict, results: list[dict], own: dict
-) -> tuple[list[dict], list[str], int]:
-    """``(findings with ids, notes on resolved ones, highest id given out)``. A
+) -> tuple[list[dict], list[dict], list[str], int]:
+    """``(findings, dismissed, notes on resolved ones, highest id given out)``. A
     carried finding stands until ``resolved`` names it, and a repeat can only
-    raise its severity."""
+    raise its severity. A dismissed finding keeps its row but is not a finding
+    until its severity rises."""
     tree, sha, prior = scope_["proposer"]["tree"], scope_["sha"], scope_["prior"] or {}
     rows = prior.get("findings", [])
     # An earlier report may predate the redaction.
+    dismissed = _dismissed_rows(prior, tree)
     carried = [_redact_row(f, tree) for f in _carried(prior)]
+    carried += [
+        _redact_row(f, tree)
+        for f in _carried({"findings": [r for r in prior.get("dismissed", []) if r.get("reviewer") != MECHANICAL]})
+    ]
     for f in carried:
         f["where"] = moved_where(tree, prior["reviewedSha"], sha, f["where"])
     # Mechanical rows are measured again; resolving one means nothing.
@@ -632,6 +666,11 @@ def standing_findings(
         if r.get("reviewer") == MECHANICAL
     }
     resolved = {k: v for k, v in own["resolved"].items() if k not in measured.values()}
+    # Only the prior rows count: the same id is never in both tables.
+    dismissed = {k: v for k, v in dismissed.items() if k in {f["id"] for f in carried}}
+    ignored = [
+        d["id"] for d in prior.get("dismissals", []) if d["id"] not in dismissed and d["id"] not in resolved
+    ]
     last_id = max([prior.get("lastId", 0), *(_number(r.get("id", "")) for r in rows)])
 
     fresh: list[tuple[dict, bool]] = []
@@ -674,7 +713,17 @@ def standing_findings(
     if unknown:
         C.die(f"orchestrator.json cannot resolve {', '.join(unknown)}: not a carried finding", C.USAGE)
     notes = [f"{verify._cell(key)} resolved: {verify._cell(why)}" for key, why in resolved.items()]
-    return [f for f in [*carried, *numbered] if f["id"] not in resolved], notes, last_id
+    notes += [f"{i} not dismissed: not a finding of the previous report" for i in dict.fromkeys(ignored)]
+    standing, accepted = [], []
+    for f in (f for f in [*carried, *numbered] if f["id"] not in resolved):
+        held = dismissed.get(f["id"])
+        if held and _RANK.index(f["severity"]) <= _RANK.index(_SEVERITIES.get(held["sev"], "info")):
+            accepted.append(f | {"by": held["by"], "reason": held["reason"]})
+            continue
+        if held:
+            notes.append(f"{f['id']} dismissal no longer applies: its severity rose")
+        standing.append(f)
+    return standing, accepted, notes, last_id
 
 
 def _bullets(items: list[str], empty: str = "None.") -> list[str]:
@@ -802,7 +851,7 @@ def render(work: Path) -> dict:
     with contextlib.chdir(tree):  # gh takes the repository from here
         mech["ci"] = review.ci_checks(scope_["sha"])
     pending = [c["name"] for c in mech["ci"] if c["status"] == "PENDING"]
-    findings, notes, last_id = standing_findings(scope_, mech, results, own)
+    findings, dismissed, notes, last_id = standing_findings(scope_, mech, results, own)
 
     skipped = fanout["reviewersSkipped"]
     stopped = [r for r in skipped if r["why"] in review._DID_NOT_RUN]
@@ -848,7 +897,9 @@ def render(work: Path) -> dict:
         box.append(f"CI pending: {_named(pending)}")
     if false_claims:
         box.append(f"{false_claims} false claim{'s' if false_claims > 1 else ''}")
-    digest = {"sha": sha, "mode": scope_["mode"], "since": since or "-", "last": last_id}
+    if dismissed:
+        box.append(f"{len(dismissed)} dismissed")
+    digest = {"sha": sha, "mode": scope_["mode"], "since": since or "-", "last": last_id, "seen": scope_["seen"]}
     if did_not_run:
         digest["complete"] = "no"
 
@@ -882,6 +933,14 @@ def render(work: Path) -> dict:
     sections = {
         "Mechanical": _mechanical_section(mech, scope_),
         "Findings": table if findings else ["No findings."],
+        "Dismissed": verify._table(
+            ["ID", "Sev", "Where", "Problem", "Fix", "Reviewer", "By", "Reason"],
+            [
+                [cell(f["id"]), SYMBOLS[f["severity"]], f["where"], f["problem"], f["fix"], f["reviewer"],
+                 cell(f["by"]), cell(f["reason"])]
+                for f in dismissed
+            ],
+        ),  # fmt: skip
         "Unchecked": _bullets(unchecked),
         "In-game verification": [],
         "Claims": verify._table(["Claim", "Probe", "Result", "Verdict"], claims)
@@ -922,6 +981,8 @@ def render(work: Path) -> dict:
         for title, content in sections.items():
             if title == "In-game verification":
                 lines += ["", plan_markdown]
+            elif title == "Dismissed" and not dismissed:
+                continue
             else:
                 lines += ["", f"### {title}", "", *content]
         return "\n".join(lines) + "\n"
@@ -944,6 +1005,7 @@ def render(work: Path) -> dict:
         "didNotRun": did_not_run + unrun,
         "unchecked": unchecked,
         "findings": [{k: f[k] for k in ("id", "severity", "where", "problem", "reviewer")} for f in findings],
+        "dismissed": [f["id"] for f in dismissed],
     }
 
 
