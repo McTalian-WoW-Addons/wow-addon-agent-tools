@@ -32,6 +32,7 @@ effort: medium
 When dispatched with a schema, return the same rows as objects, and for a `false` row:
 - `statedIn`: every place that says it, reworded too. Search the commit messages, title and `git grep` of `TREE` before answering `body` alone.
 - `behaviour`: `false` only when the code does what was intended and just the wording is wrong.
+- `superseded`: `true` only when each commit message saying it was true at its own commit (`git show <sha>`) and a later commit changed that.
 - `wording`: the true sentence to use instead.
 
 ## Never

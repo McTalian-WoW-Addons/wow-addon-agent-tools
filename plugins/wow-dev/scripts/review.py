@@ -610,11 +610,15 @@ def _read_json(path: Path, flag: str) -> object:
 
 
 def claim_severity(claim: dict) -> str:
-    """The severity of a ``false`` claim: ``info`` only when the PR body alone says
-    it and the code behaves as intended anyway. A row that does not say both
-    gates."""
-    body_only = claim.get("statedIn") == ["body"] and claim.get("behaviour") is False
-    return "info" if body_only else "should"
+    """The severity of a ``false`` claim: ``info`` only when the code behaves as
+    intended anyway, and either the PR body alone says it, or only the body and
+    commit messages that a later commit superseded. A missing fact gates."""
+    stated = claim.get("statedIn")
+    if claim.get("behaviour") is not False or not isinstance(stated, list):
+        return "should"
+    body_only = stated == ["body"]
+    superseded = claim.get("superseded") is True and "commit" in stated and set(stated) <= {"body", "commit"}
+    return "info" if body_only or superseded else "should"
 
 
 def read_findings(path: Path) -> tuple[list[dict], list[str]]:

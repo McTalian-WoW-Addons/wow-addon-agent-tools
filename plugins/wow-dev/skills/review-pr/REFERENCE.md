@@ -35,7 +35,7 @@ Only comments by the authenticated user count. Label: `wow-dev:reviewing`. Verdi
 - Nothing changed since the last report: no agent runs; findings, unchecked items and the plan carry over, and the mechanical checks run again.
 - Prior findings carry into every round, full ones too, until `orchestrator.json` resolves them. Mechanical findings are measured again each round instead.
 - A finding repeats an earlier one when reviewer, problem and line match, the line followed through the new commits. A repeat can raise the severity, never lower it. Anything else is a new row.
-- A `false` claim is a finding, so it carries like one. A later `proven` result does not remove it by itself. It is `info`, with suggested wording, when only the PR body says it and the code behaves as intended; else `should`.
+- A `false` claim is a finding, so it carries like one. A later `proven` result does not remove it by itself. It is `info`, with suggested wording, when the code behaves as intended and only the PR body says it, or only the body and commit messages that were true until a later commit; else `should`.
 - Finding IDs are never reused.
 - An unchecked item carries until its reviewer has read the whole PR again.
 - The `correctness —` item names every file of the PR, docs aside, that `code-correctness-reviewer` does not cover. It is worked out each round. Its `did not review` item carries like any unchecked item.
