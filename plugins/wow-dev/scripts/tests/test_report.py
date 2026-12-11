@@ -502,19 +502,47 @@ class DismissalTests(RoundTestCase):
                 self.assertEqual([f["id"] for f in result["findings"]], ["F1", "F2"])
                 self.assertNotIn("### Dismissed", body)
 
-    def test_a_dismissal_older_than_the_report_or_for_an_unknown_id_dismisses_nothing(self):
+    def test_a_dismissal_for_an_unknown_id_dismisses_nothing(self):
         result, body = self.round_with(self.dismiss("/dismiss F9 nothing", n=30))
         self.assertEqual(result["dismissed"], [])
         self.assertIn("F9 not dismissed", body)
-        _, first = self.first_round(fanout(findings=[found("bad")]))
-        self.comments = [self.dismiss(n=1), comment(2, "me", first)]
+
+    def test_a_dismissal_between_the_scope_read_and_the_report_is_applied(self):
+        # Older than the report, newer than anything the round had read.
+        _, body = self.first_round(fanout(findings=[found("bad")]))
+        self.comments = [self.dismiss(n=3), comment(5, "me", body)]
+        result, _ = self.next_round_result()
+        self.assertEqual(result["dismissed"], ["F1"])
+
+    def test_a_dismissal_the_round_had_already_read_is_not_applied_again(self):
+        self.comments = [self.dismiss(n=1), comment(2, "someone", "hello")]
+        _, body = self.first_round(fanout(findings=[found("bad")]))
+        self.comments = [self.dismiss(n=1), comment(2, "someone", "hello"), comment(5, "me", body)]
+        result, _ = self.next_round_result()
+        self.assertEqual(result["dismissed"], [])
+
+    def next_round_result(self):
         self.head = commit(self.root, "two.lua", "again\n")
         self.new_round()
         self.mechanical()
         self.write("fanout-1.json", fanout())
         self.plan()
-        result, _ = self.render()
+        return self.render()
+
+    def test_a_dismissed_row_with_an_unreadable_severity_is_not_kept_dismissed(self):
+        _, body = self.round_with(self.dismiss(), first=fanout(findings=[found("bad", severity="should")]))
+        head, tail = body.split("### Dismissed")
+        body = head + "### Dismissed" + re.sub(r"(\| F1 \| )[^|]*", r"\g<1>?? ", tail, count=1)
+        self.post(body)
+        self.head = commit(self.root, "three.lua", "x\n")
+        self.new_round()
+        self.mechanical()
+        self.write("fanout-1.json", fanout())
+        self.plan()
+        result, again = self.render()
         self.assertEqual(result["dismissed"], [])
+        self.assertEqual([f["id"] for f in result["findings"]], ["F1"])
+        self.assertIn("F1 dismissal no longer applies", again)
 
     def test_a_finding_whose_severity_rises_is_no_longer_dismissed(self):
         first = fanout(findings=[found("bad", severity="should")])

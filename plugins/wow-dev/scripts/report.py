@@ -305,12 +305,17 @@ def scope(root: Path, number: int, work: Path, rescope: bool) -> dict:
                 C.write_json(work / "plan.json", plan | {"sha": sha})
         unchanged = zero
         incremental = zero or ranges["incrementalRange"] is not None
+        issue = _gh.issue_comments(number)
+        # The next round reads dismissals from here, so one posted after this read
+        # but before the report is not lost.
+        seen = max((c["createdAt"] for c in issue), default="-")
         out = {
             "pr": number,
             "base": info["baseRef"],
             "mode": "incremental" if incremental else "full",
             "since": since if incremental else None,
             "zeroAgent": zero,
+            "seen": seen,
             "passes": 0,
             "passShas": [],
             # Reviewers that read the whole PR this round.
@@ -322,7 +327,7 @@ def scope(root: Path, number: int, work: Path, rescope: bool) -> dict:
                 "reviewedSha": last["reviewedSha"],
                 "findings": context["findings"],
                 "dismissed": context["dismissed"],
-                "dismissals": comments.dismissals(found["me"], _gh.issue_comments(number), context["postedAt"]),
+                "dismissals": comments.dismissals(found["me"], issue, context["postedAt"]),
                 "unchecked": context["unchecked"],
                 "lastId": last["lastId"],
             },
@@ -712,7 +717,7 @@ def standing_findings(
     standing, accepted = [], []
     for f in (f for f in [*carried, *numbered] if f["id"] not in resolved):
         held = dismissed.get(f["id"])
-        if held and _RANK.index(f["severity"]) <= _RANK.index(_SEVERITIES.get(held["sev"], "must")):
+        if held and _RANK.index(f["severity"]) <= _RANK.index(_SEVERITIES.get(held["sev"], "info")):
             accepted.append(f | {"by": held["by"], "reason": held["reason"]})
             continue
         if held:
@@ -894,7 +899,7 @@ def render(work: Path) -> dict:
         box.append(f"{false_claims} false claim{'s' if false_claims > 1 else ''}")
     if dismissed:
         box.append(f"{len(dismissed)} dismissed")
-    digest = {"sha": sha, "mode": scope_["mode"], "since": since or "-", "last": last_id}
+    digest = {"sha": sha, "mode": scope_["mode"], "since": since or "-", "last": last_id, "seen": scope_["seen"]}
     if did_not_run:
         digest["complete"] = "no"
 

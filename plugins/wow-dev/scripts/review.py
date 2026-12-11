@@ -192,6 +192,7 @@ def live_report(comment: dict) -> dict | None:
     return {
         "id": comment["id"],
         "url": comment["url"],
+        **({"seen": digest["seen"]} if "seen" in digest else {}),
         "reviewedSha": digest["sha"],
         "verdict": verdict_code,
         "complete": digest.get("complete") != "no" and verdict_code not in (None, "incomplete"),
@@ -254,7 +255,7 @@ def prior(number: int) -> dict:
             "login": last["login"],
             "findings": report_findings(last["body"]),
             "dismissed": report_dismissed(last["body"]),
-            "postedAt": last["createdAt"],
+            "postedAt": last["createdAt"] if "seen" not in report else ("" if report["seen"] == "-" else report["seen"]),
             "unchecked": report_unchecked(last["body"]),
         }
     return {
