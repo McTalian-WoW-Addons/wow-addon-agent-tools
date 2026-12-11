@@ -20,6 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _common as C
 import _gh
+import _markers
 import address
 import review
 
@@ -125,7 +126,9 @@ def last_report(comments: list[dict], head: str) -> dict | None:
     return None
 
 
-def _decide(repo: str, data: dict, report: dict | None, in_game: dict | None) -> tuple[str, str]:
+def _decide(
+    me: str, repo: str, data: dict, comments: list[dict], report: dict | None, in_game: dict | None
+) -> tuple[str, str]:
     """``(needs, why)``; the first rule that matches wins."""
     if report is None:
         return "review", "no review report"
@@ -139,6 +142,8 @@ def _decide(repo: str, data: dict, report: dict | None, in_game: dict | None) ->
         return "address", f"labelled {address.CHANGES_LABEL}"
     if report["verdict"] not in _CLEAN:
         return "none", "the v1 report at the head states no verdict that is read here"
+    if address.owner_asks(data["number"], me, data["headSha"], comments, repo):
+        return "address", f"an {_markers.OWNER_COMMAND} comment is unanswered"
     if in_game and in_game["state"] == "pending":
         return "verify", "the review is clean and the in-game check is pending"
     # Not "address": a failed in-game record gives an address round nothing to act on.
@@ -153,25 +158,27 @@ def _decide(repo: str, data: dict, report: dict | None, in_game: dict | None) ->
 
 
 def need(config: dict, me: str, repo: str, data: dict) -> dict:
-    comments = review._own_comments(data["number"], me, repo)
+    everyone = _gh.issue_comments(data["number"], repo)
+    comments = sorted((c for c in everyone if c["login"] == me), key=review._age)
     report = last_report(comments, data["headSha"])
     state = next(
         (s["state"] for s in _gh.statuses(data["headSha"], repo) if s["context"] == review.IN_GAME_CONTEXT),
         None,
     )
     in_game = None if state is None else {"sha": data["headSha"], "state": state}
-    needs, why = _decide(repo, data, report, in_game)
+    needs, why = _decide(me, repo, data, everyone, report, in_game)
     author = data["author"]
     bot = data["isBot"] or author == "renovate" or author.startswith("app/") or author.endswith("[bot]")
     dispatchable = author in config["dispatchAuthors"] and not bot
+    reviewing = review.REVIEWING_LABEL in data["labels"] or bool(review._placeholders(comments))
     # address.py would refuse these, so a session for them would do nothing.
-    if needs == "address":
-        if data["isFork"]:
-            dispatchable, why = False, f"{why}; a fork PR is never pushed to"
-        elif address.rounds_used(me, comments) >= address.ROUND_CAP:
-            dispatchable, why = False, f"{why}; the unattended round cap is used up"
-    # A second review would write over the first one's placeholder.
-    elif needs == "review" and (review.REVIEWING_LABEL in data["labels"] or review._placeholders(comments)):
+    if needs == "address" and data["isFork"]:
+        dispatchable, why = False, f"{why}; a fork PR is never pushed to"
+    elif needs == "address" and address.rounds_used(me, comments) >= address.ROUND_CAP:
+        dispatchable, why = False, f"{why}; the unattended round cap is used up"
+    # A second review would write over the first one's placeholder, and a push
+    # would move the head under it.
+    elif needs in KINDS and reviewing:
         dispatchable, why = False, f"{why}; a review is already in progress"
     return {
         **_pr_row(repo, data),
@@ -179,6 +186,7 @@ def need(config: dict, me: str, repo: str, data: dict) -> dict:
         "why": why,
         "dispatchable": dispatchable,
         "lastReport": report,
+        "lastRound": address.last_round(me, comments),
         "inGame": in_game,
     }
 

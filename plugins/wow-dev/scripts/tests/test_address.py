@@ -321,7 +321,7 @@ class CiTests(GhCase):
 
 class FinishTests(GhCase):
     def test_summary_replaces_the_round_comment(self):
-        for done, tail in ((False, ""), (True, " done=yes")):
+        for done, tail in ((False, " done=no"), (True, " done=yes")):
             with self.subTest(done=done):
                 runner = self.fake([round_comment(2, 1, 2, done=False)])
                 address.finish(7, 2, "<!-- wow-dev:address-comments -->\nsummary\n", done)
