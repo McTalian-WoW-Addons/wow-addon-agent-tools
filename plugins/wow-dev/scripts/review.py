@@ -77,6 +77,7 @@ VERDICT_LABELS = {
 }
 _STATUS_STATES = {REVIEW_CONTEXT: ("success", "failure", "error"), IN_GAME_CONTEXT: ("pending", "success")}
 _NO_INGAME = "no in-game check needed"
+_NOT_ADDON = "no in-game check needed: not an addon"
 _INGAME_NEEDED = "in-game check needed: "
 _VERIFY_LABEL = {
     "pending": "verify:needed",
@@ -684,7 +685,11 @@ def _labels_for(code: str, needs_ingame: bool) -> dict:
 
 
 def verdict(
-    findings: list[dict], plan: dict, did_not_run: list[str] | None = None, ci_pending: bool = False
+    findings: list[dict],
+    plan: dict,
+    did_not_run: list[str] | None = None,
+    ci_pending: bool = False,
+    in_game: bool = True,
 ) -> dict:
     must = sum(f["severity"] == "must" for f in findings)
     should = sum(f["severity"] == "should" for f in findings)
@@ -712,7 +717,7 @@ def verdict(
                 "state": "pending" if flavors else "success",
                 "description": _clip(_INGAME_NEEDED + ", ".join(flavors))
                 if flavors
-                else _NO_INGAME,
+                else _NO_INGAME if in_game else _NOT_ADDON,
             },
         ],
     }
@@ -763,7 +768,7 @@ def _recorded_in_game(sha: str) -> str | None:
             s["state"]
             for s in _gh.statuses(sha)
             if s["context"] == IN_GAME_CONTEXT
-            and s["description"] != _NO_INGAME
+            and s["description"] not in (_NO_INGAME, _NOT_ADDON)
             and not (s["description"] or "").startswith(_INGAME_NEEDED)
         ),
         None,
