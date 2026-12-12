@@ -317,7 +317,7 @@ def checkout(root: Path, number: int, work: Path) -> dict:
         tree = root
     elif not info["isFork"]:
         start = _git(root, "branch", "--show-current").strip()
-        if start and work.is_dir():
+        if start and work.is_dir() and not (work / START_BRANCH_FILE).exists():
             (work / START_BRANCH_FILE).write_text(start + "\n", encoding="utf-8")
         _gh.checkout_pr(number)
         return {"tree": str(root), "fork": False, "sha": _git(root, "rev-parse", "HEAD").strip()}

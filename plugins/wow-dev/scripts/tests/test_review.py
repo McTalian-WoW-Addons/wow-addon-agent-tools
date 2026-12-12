@@ -1106,6 +1106,14 @@ class InPlaceBranchTests(RepoTestCase):
         self.assertEqual(result["branchRestored"], "feature")
         self.assertFalse(work.exists())
 
+    def test_a_second_checkout_keeps_the_first_starting_branch(self):
+        work = self.checked_out()
+        git(self.root, "switch", "--quiet", "-c", "pr-head")
+        with contextlib.chdir(self.root), mock.patch.object(review, "intake", return_value={"isFork": False}), \
+                mock.patch.object(review._gh, "checkout_pr"):  # fmt: skip
+            review.checkout(self.root, 7, work)
+        self.assertEqual(self.clean_up(work)["branchRestored"], "feature")
+
     def test_a_dirty_tree_is_left_alone_and_reported(self):
         work = self.checked_out()
         (self.root / "base.txt").write_text("edited\n")
