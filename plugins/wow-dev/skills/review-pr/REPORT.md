@@ -36,7 +36,9 @@ Commit lint: rebaseValid <true \| false> · releaseType <minor \| patch \| none>
 
 | Claim | Probe | Result | Verdict |
 | --- | --- | --- | --- |
-| <claim as written> | <command> | <result> | <proven \| unproven \| false> |
+| <claim as written> | <command> | <result> | <unproven \| false> |
+
+<collapsed table of the proven claims, with a count>
 
 ### Refuted
 
