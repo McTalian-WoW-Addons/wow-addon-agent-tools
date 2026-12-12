@@ -870,32 +870,56 @@ def _no_logic_review(files: list[str], skipped: list[dict], new: list[str] | Non
     return out
 
 
+def _unescape(text: str) -> str:
+    """What ``verify._cell`` wrote, read back as the file names it came from."""
+    return text.replace("&lt;", "<").replace("\\|", "|")
+
+
+def _split_names(text: str, read: set[str]) -> list[str]:
+    """The names in a ``, ``-joined list, less *read*. A name may hold ``, `` itself,
+    so one that was read is matched whole before the text is cut at a separator."""
+    out, i = [], 0
+    while i < len(text):
+        hit = next(
+            (r for r in sorted(read, key=len, reverse=True) if text.startswith(r, i) and text[i + len(r) :][:2] in ("", ", ")),
+            None,
+        )  # fmt: skip
+        end = i + len(hit) if hit else (text.find(", ", i) if ", " in text[i:] else len(text))
+        if not hit:
+            out.append(text[i:end])
+        i = end + 2
+    return out
+
+
 def _merge_unreviewed(lines: list[str], read: list[str] | None, ran: bool) -> list[str]:
     """One ``did not review`` line: earlier rounds' files, less those this round's
-    reviewer read (*read*, when it ran), plus the new ones. The count of files
-    hidden by the cap adds up."""
+    reviewer read (*read*, when it ran), plus the new ones. Names are compared as
+    the paths they came from and escaped once, on output. A count of files hidden
+    by the cap adds up from several rounds, so it is only about right."""
+    gone = {" ".join(p.split()) for p in read or []} if ran else set()
     names, hidden, merged, out = [], 0, False, []
     for line in lines:
         if not line.startswith(DID_NOT_REVIEW):
             out.append(line)
             continue
         text = line[len(DID_NOT_REVIEW) :]
-        more = re.search(r" and (\d+) more$", text)
+        more = re.search(r" and (?:about )?(\d+) more$", text)
         if more:
             hidden += int(more[1])
             text = text[: more.start()]
-        names += [n for n in text.split(", ") if n and not (ran and read is not None and n in read)]
+        names += [n for n in _split_names(_unescape(text), gone) if n]
         if not merged:
             out.append(DID_NOT_REVIEW)
             merged = True
     if merged:
+        approx = hidden > 0
         names = list(dict.fromkeys(names))
         shown = _named(names)
         cut = re.search(r" and (\d+) more$", shown)
         if cut:
             hidden += int(cut[1])
             shown = shown[: cut.start()]
-        tail = f" and {hidden} more" if hidden else ""
+        tail = f" and {'about ' if approx else ''}{hidden} more" if hidden else ""
         if shown or hidden:
             out[out.index(DID_NOT_REVIEW)] = f"{DID_NOT_REVIEW}{shown}{tail}"
         else:

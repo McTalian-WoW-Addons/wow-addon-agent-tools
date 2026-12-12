@@ -305,6 +305,18 @@ class RenderTests(RoundTestCase):
             self.assertLessEqual(len(body), review._COMMENT_CAP)
         self.assertEqual(len([u for u in result["unchecked"] if "did not review" in u]), 1)
 
+    def test_odd_file_names_are_cleared_when_read_and_not_escaped_again(self):
+        odd = "a|b.lua", "c, d.lua", "<e>.lua"
+        prefix = report.DID_NOT_REVIEW
+        line = prefix + report._named([*odd, "keep.lua"])
+        self.assertEqual(report._merge_unreviewed([line], None, False), [line])
+        self.assertEqual(report._merge_unreviewed([line], ["x.lua"], False), [line])
+        self.assertEqual(report._merge_unreviewed([line], list(odd), True), [prefix + "keep.lua"])
+
+    def test_a_carried_hidden_count_is_called_approximate(self):
+        line = report.DID_NOT_REVIEW + "a.lua and 3 more"
+        self.assertEqual(report._merge_unreviewed([line], None, False), [report.DID_NOT_REVIEW + "a.lua and about 3 more"])
+
     def test_every_unreviewed_file_but_docs_is_named(self):
         other = ["Makefile", "tool", "ui.xml", ".github/workflows/ci.yml", "a.java", "b.PY"]
         other += [f"data/{n:02}.json" for n in range(40)]
