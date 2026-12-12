@@ -425,3 +425,29 @@ def open_issues(repo: str | None = None) -> list[dict]:
         for page in pages
         for i in page
     ]
+
+
+def create_issue(repo: str, title: str, body_file: Path, labels: list[str]) -> str:
+    """File an issue; returns what ``gh`` printed (the new issue URL)."""
+    argv = ["gh", "issue", "create", "--repo", repo, "--title", title, "--body-file", str(body_file)]
+    for name in labels:
+        argv += ["--label", name]
+    return _call(argv)
+
+
+def edit_issue(repo: str, n: int, flag: str, url: str) -> None:
+    """``gh issue edit`` with one link flag (``--parent``, ``--add-blocked-by``)."""
+    _call(["gh", "issue", "edit", str(n), "--repo", repo, flag, url])
+
+
+def label_names(repo: str) -> list[str]:
+    return [row["name"] for row in _json(["gh", "label", "list", "--repo", repo, "--limit", "1000", "--json", "name"])]
+
+
+def create_label(repo: str, name: str, color: str) -> None:
+    _call(["gh", "label", "create", "--repo", repo, name, "--color", color])
+
+
+def api_rows(path: str) -> list[dict]:
+    """Every row of a paginated list endpoint."""
+    return [row for page in _documents(["gh", "api", "--paginate", path]) for row in page]

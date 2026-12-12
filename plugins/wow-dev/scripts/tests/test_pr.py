@@ -1,5 +1,6 @@
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -568,6 +569,50 @@ class TestCreate(unittest.TestCase):
             cwd=self.root,
         )
         self.assertEqual(cp.returncode, C.USAGE)
+
+
+class TestCommitPush(unittest.TestCase):
+    def setUp(self):
+        self.root = _addon_repo(commits=[{"add": ["Makefile", "Addon/Addon.toc", "Addon/Core.lua"], "message": "chore: init"}])
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        remote = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, remote, ignore_errors=True)
+        self.remote = remote
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(remote)], check=True, capture_output=True)
+        self._git("remote", "add", "origin", str(remote))
+        self._git("push", "origin", "main")
+        (self.root / "notes.md").write_text("hi\n", encoding="utf-8")
+
+    def _git(self, *args, cwd=None):
+        return subprocess.run(
+            ["git", *args], cwd=str(cwd or self.root), check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    def _run(self, *extra):
+        return _helpers.run_script(
+            "pr.py", "commit-push", "-m", "docs: add notes", "-m", "trailer", *extra, "notes.md", cwd=self.root
+        )
+
+    def test_stages_commits_and_pushes_a_branch(self):
+        self._git("switch", "-c", "docs/notes")
+        cp = self._run("--json")
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertEqual(self._git("log", "-1", "--format=%B").split("\n")[0], "docs: add notes")
+        self.assertEqual(self._git("rev-parse", "HEAD"), self._git("rev-parse", "docs/notes", cwd=self.remote))
+
+    def test_guard_blocks_a_commit_on_main_and_nothing_is_committed_or_pushed(self):
+        before = self._git("rev-parse", "HEAD")
+        cp = self._run()
+        self.assertEqual(cp.returncode, 1)
+        self.assertIn("R1", cp.stderr)
+        self.assertEqual(self._git("rev-parse", "HEAD"), before)
+        self.assertEqual(self._git("rev-parse", "main", cwd=self.remote), before)
+
+    def test_nothing_to_commit_fails(self):
+        self._git("switch", "-c", "docs/none")
+        cp = _helpers.run_script("pr.py", "commit-push", "-m", "docs: x", "Makefile", cwd=self.root)
+        self.assertEqual(cp.returncode, 1)
+        self.assertIn("git commit failed", cp.stderr)
 
 
 if __name__ == "__main__":

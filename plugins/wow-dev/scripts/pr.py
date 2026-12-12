@@ -10,6 +10,8 @@ docs/agent/decisions.md-style rationale (none lives here on purpose).
 import argparse
 import json
 import re
+import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -302,6 +304,43 @@ def cmd_create(args, root: Path) -> int:
     return C.OK
 
 
+def _guard(command: str, root: Path) -> None:
+    """Judge *command* as the PreToolUse hook would; die with its reason when it blocks."""
+    payload = json.dumps({"tool_name": "Bash", "cwd": str(root), "tool_input": {"command": command}})
+    proc = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve().parent / "guard_commit.py")],
+        input=payload,
+        capture_output=True,
+        text=True,
+        cwd=root,
+    )
+    if proc.returncode == 2:
+        C.die(f"blocked by the commit guard: {proc.stderr.strip()}", C.FAIL)
+
+
+def cmd_commit_push(args, root: Path) -> int:
+    """Stage *paths*, commit, push without force. The guard judges the commit and the push."""
+    commit = ["git", "commit"]
+    for message in args.message:
+        commit += ["-m", message]
+    push = ["git", "push", "--set-upstream", args.remote, "HEAD"]
+
+    proc = C.run(["git", "add", "--", *args.paths], cwd=root)
+    if proc.returncode != 0:
+        C.die(f"git add failed: {proc.stderr.strip()}", C.FAIL)
+    for argv in (commit, push):
+        # The commit is judged after staging (the checks record is compared with the
+        # staged files); the push is judged only once the commit exists.
+        _guard(shlex.join(argv), root)
+        proc = C.run(argv, cwd=root)
+        if proc.returncode != 0:
+            C.die(f"git {argv[1]} failed: {(proc.stderr or proc.stdout).strip()}", C.FAIL)
+    head = C.run(["git", "rev-parse", "--short", "HEAD"], cwd=root).stdout.strip()
+    result = {"commit": head, "pushed": True, "paths": list(args.paths)}
+    C.emit(result, args.json, lambda obj: print(f"committed {obj['commit']} and pushed"))
+    return C.OK
+
+
 def _common_parser() -> argparse.ArgumentParser:
     """A fresh --root/--json/--text parser, usable as a parent on the top-level
     parser and on every subparser, so ``--root``/``--json`` work whether given
@@ -345,6 +384,11 @@ def main() -> int:
     state.add_argument("--draft", action="store_true", help="the default; accepted for old callers")
     state.add_argument("--ready", action="store_true", help="open the PR ready for review")
 
+    p_cp = sub.add_parser("commit-push", parents=[_common_parser()])
+    p_cp.add_argument("--message", "-m", action="append", required=True, help="one per paragraph")
+    p_cp.add_argument("--remote", default="origin")
+    p_cp.add_argument("paths", nargs="+", metavar="PATH")
+
     args = parser.parse_args()
     root = args.root.resolve() if args.root else C.repo_root(Path.cwd())
 
@@ -358,6 +402,8 @@ def main() -> int:
         return cmd_labels(args, root)
     if args.command == "create":
         return cmd_create(args, root)
+    if args.command == "commit-push":
+        return cmd_commit_push(args, root)
     return C.USAGE  # pragma: no cover - argparse `required=True` prevents this
 
 

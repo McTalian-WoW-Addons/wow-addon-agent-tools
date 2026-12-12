@@ -1,6 +1,6 @@
 ---
 name: sv-config-sync
-description: Copy chosen addon settings from one game flavor's saved variables into other flavors on the device — diff the configs, pick the keys, back up each target, write only while that client is closed, verify. Use when a new flavor install starts with default settings, or to carry tuned settings between flavors.
+description: Copy chosen addon settings from one game flavor's saved variables into other flavors on the device — diff the configs, pick the keys, back up each target, write only while that client is closed, verify. Use when a new flavor install starts with default settings, or to carry tuned settings between flavors. Trigger on /wow-dev:sv-config-sync <from-flavor> <to-flavor,...>, or "copy my settings to another flavor".
 argument-hint: <from-flavor> <to-flavor,...>
 disable-model-invocation: true
 ---

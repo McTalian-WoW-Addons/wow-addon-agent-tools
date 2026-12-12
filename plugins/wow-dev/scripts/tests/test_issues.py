@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 import _helpers  # noqa: F401  (puts scripts/ on sys.path)
+import _gh
 import issues
 
 REPO = "McTalian-WoW-Addons/wow-addon-agent-tools"
@@ -34,7 +35,9 @@ class FakeGh:
     def on(self, predicate, stdout="", stderr="", code=0):
         self.rules.append((predicate, stdout, stderr, code))
 
-    def __call__(self, args):
+    def __call__(self, argv, cwd):
+        assert argv[0] == "gh"
+        args = argv[1:]
         self.calls.append(list(args))
         for predicate, stdout, stderr, code in self.rules:
             if predicate(args):
@@ -47,7 +50,7 @@ class FakeGh:
 class _Base(unittest.TestCase):
     def setUp(self):
         self.gh = FakeGh()
-        patcher = mock.patch.object(issues, "_gh", self.gh)
+        patcher = mock.patch.object(_gh, "RUNNER", self.gh)
         patcher.start()
         self.addCleanup(patcher.stop)
         tmp = tempfile.TemporaryDirectory()
@@ -228,11 +231,11 @@ class TestLink(_Base):
 class TestTree(_Base):
     def test_tree_across_repos_and_pages(self):
         pages = [[_issue_row(REPO, 26, "closed", "first")], [_issue_row(LIB, 8, "open", "second")]]
-        self.gh.on(lambda a: "/issues/25/sub_issues" in a[-1], stdout=json.dumps(pages))
-        self.gh.on(lambda a: f"{REPO}/issues/26/dependencies" in a[-1], stdout="[[]]")
+        self.gh.on(lambda a: "/issues/25/sub_issues" in a[-1], stdout="\n".join(json.dumps(p) for p in pages))
+        self.gh.on(lambda a: f"{REPO}/issues/26/dependencies" in a[-1], stdout="[]")
         self.gh.on(
             lambda a: f"{LIB}/issues/8/dependencies" in a[-1],
-            stdout=json.dumps([[_issue_row(REPO, 26), _issue_row(LIB, 9)]]),
+            stdout=json.dumps([_issue_row(REPO, 26), _issue_row(LIB, 9)]),
         )
         code, out, err = self.run_main("tree", "--issue", f"{REPO}#25", "--json")
         self.assertEqual(code, 0, err)
@@ -253,11 +256,11 @@ class TestTree(_Base):
         )
         self.assertEqual(
             self.gh.calls[0],
-            ["api", "--paginate", "--slurp", f"repos/{REPO}/issues/25/sub_issues?per_page=100"],
+            ["api", "--paginate", f"repos/{REPO}/issues/25/sub_issues?per_page=100"],
         )
 
     def test_blocker_read_failure_is_not_reported_as_unblocked(self):
-        self.gh.on(lambda a: "sub_issues" in a[-1], stdout=json.dumps([[_issue_row(REPO, 26)]]))
+        self.gh.on(lambda a: "sub_issues" in a[-1], stdout=json.dumps([_issue_row(REPO, 26)]))
         self.gh.on(lambda a: "blocked_by" in a[-1], stderr="HTTP 502", code=1)
         code, out, err = self.run_main("tree", "--issue", f"{REPO}#25", "--json")
         self.assertEqual(code, 1)

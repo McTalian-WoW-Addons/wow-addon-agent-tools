@@ -1,6 +1,6 @@
 ---
 name: deck-setup
-description: Set an addon repo up to deploy builds to a device that runs the game (a Steam Deck over SSH) and read back what the in-game tests saved — .env settings, SSH key check, flavor folders, BugGrabber and BugSack in every flavor, first deploy. Use once per repo and device, or when a new game flavor is installed on it.
+description: Set an addon repo up to deploy builds to a device that runs the game (a Steam Deck over SSH) and read back what the in-game tests saved — .env settings, SSH key check, flavor folders, BugGrabber and BugSack in every flavor, first deploy. Use once per repo and device, or when a new game flavor is installed on it. Trigger on /wow-dev:deck-setup, or "set up the deck", "connect this repo to the device".
 disable-model-invocation: true
 ---
 
