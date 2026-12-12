@@ -566,6 +566,72 @@ class TestLogOverSsh(DeckTestCase):
         self.assertNotIn("None", cp.stdout)
 
 
+class TestTransportFailures(DeckTestCase):
+    """Fake ssh (a stub on PATH): failures read as what they are, not as facts about the device."""
+
+    def run_with_ssh(self, body: str, *args: str):
+        self.install("_forever_", sv=SAVED)
+        bin_dir = self.device / "bin"
+        _helpers.shim(bin_dir, "ssh", body)
+        env = {
+            "DECK_HOST": "deck@fixture.invalid",
+            "DECK_ACCOUNT": ACCOUNT,
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        }
+        return _helpers.run_script("deck.py", *args, cwd=self.repo, env=env)
+
+    def test_unreachable_host_is_ssh_failed_for_status(self):
+        cp = self.run_with_ssh('echo "connection refused" >&2; exit 255', "status", "--flavors", "forever")
+        self.assertEqual(cp.returncode, 3, cp.stderr)
+        self.assertIn("ssh to deck@fixture.invalid failed: connection refused", cp.stderr)
+        self.assertNotIn("not running", cp.stdout + cp.stderr)
+
+    def test_unreachable_host_without_account_is_not_a_missing_account(self):
+        self.install("_forever_", sv=SAVED)
+        bin_dir = self.device / "bin"
+        _helpers.shim(bin_dir, "ssh", 'echo "no route" >&2; exit 255')
+        env = {"DECK_HOST": "deck@fixture.invalid", "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+        cp = _helpers.run_script("deck.py", "results", "--flavor", "forever", cwd=self.repo, env=env)
+        self.assertEqual(cp.returncode, 3, cp.stderr)
+        self.assertNotIn("WTF account", cp.stderr)
+
+    def test_unreachable_host_is_not_missing_saved_variables(self):
+        cp = self.run_with_ssh('exit 255', "results", "--flavor", "forever")
+        self.assertEqual(cp.returncode, 3, cp.stderr)
+        self.assertNotIn("no saved variables", cp.stderr)
+
+    def test_failed_pgrep_is_not_client_not_running(self):
+        body = 'for command; do :; done\ncase "$command" in\n  "pgrep "*) echo "pgrep: boom" >&2; exit 2 ;;\n  *) exit 0 ;;\nesac'
+        cp = self.run_with_ssh(body, "status", "--flavors", "forever")
+        self.assertEqual(cp.returncode, 4, cp.stderr)
+        self.assertIn("pgrep on deck@fixture.invalid failed (exit 2): pgrep: boom", cp.stderr)
+
+    def test_pgrep_no_match_is_not_running(self):
+        body = (
+            'for command; do :; done\ncase "$command" in\n  "pgrep "*) exit 1 ;;\n'
+            f'  *) cd "{self.device}" && eval "$command" ;;\nesac'
+        )
+        cp = self.run_with_ssh(body, "status", "--flavors", "forever", "--json")
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertIs(_helpers.json_out(cp)["flavors"][0]["running"], False)
+
+    def test_failed_cat_is_not_missing_saved_variables(self):
+        body = 'for command; do :; done\ncase "$command" in\n  "cat "*) echo "cat: io error" >&2; exit 2 ;;\n  *) exit 0 ;;\nesac'
+        cp = self.run_with_ssh(body, "results", "--flavor", "forever")
+        self.assertEqual(cp.returncode, 4, cp.stderr)
+        self.assertIn("failed (exit 2): cat: io error", cp.stderr)
+        self.assertNotIn("no saved variables", cp.stderr)
+
+    def test_truncated_saved_variables_is_unparseable_without_a_traceback(self):
+        self.install("_forever_", sv=SAVED)
+        sv = self.device / WOW / "_forever_" / "WTF" / "Account" / ACCOUNT / "SavedVariables" / "Addon.lua"
+        sv.write_text(sv.read_text(encoding="utf-8")[:40], encoding="utf-8")
+        cp = self.run_deck("results", "--flavor", "forever", DECK_ACCOUNT=ACCOUNT)
+        self.assertEqual(cp.returncode, 5, cp.stderr)
+        self.assertIn("is not valid Lua", cp.stderr)
+        self.assertNotIn("Traceback", cp.stderr)
+
+
 class TestMatrix(DeckTestCase):
     def test_clean_when_every_installed_flavor_passes(self):
         sv = {"AddonDB": {"global": {"testResults": {"Smoke Test": {"successes": 3, "failures": 0}}}}}

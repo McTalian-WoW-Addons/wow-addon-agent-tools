@@ -220,20 +220,33 @@ class LocalTransport(Transport):
         return parse_utc_offset(self.fake_utc_offset)
 
 
+SSH_FAILED = 3  # ssh itself could not run the command (exit 255)
+COMMAND_FAILED = 4  # the command ran and failed in a way that is not "no match" or "missing"
+UNPARSEABLE = 5  # a saved-variables file was read but is not valid Lua
+
+
 class SshTransport(Transport):
     def __init__(self, host: str) -> None:
         self.host = host
 
     def _ssh(self, command: str, data: bytes | None = None) -> subprocess.CompletedProcess:
-        return subprocess.run(
+        proc = subprocess.run(
             ["ssh", "-o", "BatchMode=yes", self.host, command],
             input=data,
             capture_output=True,
         )
+        if proc.returncode == 255:
+            detail = proc.stderr.decode(errors="replace").strip()
+            C.die(f"ssh to {self.host} failed: {detail or 'no detail'}", SSH_FAILED)
+        return proc
 
     def read(self, path: str) -> bytes | None:
         proc = self._ssh(f"cat -- {shlex.quote(path)}")
-        return proc.stdout if proc.returncode == 0 else None
+        if proc.returncode == 0:
+            return proc.stdout
+        if proc.returncode == 1:
+            return None  # cat: no such file
+        C.die(f"reading {path} on {self.host} failed (exit {proc.returncode}): {proc.stderr.decode(errors='replace').strip()}", COMMAND_FAILED)
 
     def write(self, path: str, data: bytes) -> None:
         parent = os.path.dirname(path) or "."
@@ -281,6 +294,8 @@ class SshTransport(Transport):
 
     def processes(self) -> list[str]:
         proc = self._ssh("pgrep -a -i wow")
+        if proc.returncode not in (0, 1):  # 1 is pgrep's "nothing matched"
+            C.die(f"pgrep on {self.host} failed (exit {proc.returncode}): {proc.stderr.decode(errors='replace').strip()}", COMMAND_FAILED)
         return [ln for ln in proc.stdout.decode(errors="replace").splitlines() if ln]
 
     def mtime(self, path: str) -> float | None:
@@ -396,7 +411,10 @@ class Device:
         raw = self.t.read(self.sv_path(flavor, name))
         if raw is None:
             return None
-        return luatable.loads(raw.decode("utf-8", errors="replace"))
+        try:
+            return luatable.loads(raw.decode("utf-8", errors="replace"))
+        except luatable.LuaSyntaxError as exc:
+            C.die(f"{self.sv_path(flavor, name)} is not valid Lua ({exc}); it may be truncated", UNPARSEABLE)
 
     def installed_version(self, flavor: dict, addon: str | None = None) -> str | None:
         name = addon or self.addon
