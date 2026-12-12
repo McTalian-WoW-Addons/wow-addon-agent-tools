@@ -15,6 +15,7 @@ from unittest import mock
 
 from _helpers import SCRIPTS_DIR, make_temp_repo, shim
 from test_review import check, commit, comment, git
+import _common as C
 import _gh
 import report
 import review
@@ -58,7 +59,14 @@ class ToolchainNoteTests(unittest.TestCase):
 
 
 class RoundTestCase(unittest.TestCase):
+    # The temp repo has no addon of its own; a profile says whether it counts as one.
+    addon = True
+
+    def profile(self, root: Path) -> dict:
+        return self.real_profile(root) | ({"addonDir": "Addon"} if self.addon else {})
+
     def setUp(self):
+        self.real_profile = C.load_profile
         self.root = make_temp_repo({"base.txt": "base\n"}, commits=[{"files": {"base.txt": "1\n"}}]).resolve()
         self.tmp = Path(tempfile.mkdtemp(prefix="wow-dev-test-"))
         for path in (self.root, self.tmp):
@@ -73,6 +81,7 @@ class RoundTestCase(unittest.TestCase):
         shim(self.tmp / "bin", "gh", f"echo '{labels}'")
         self.mergeable = "MERGEABLE"
         for patcher in (
+            mock.patch.object(C, "load_profile", side_effect=self.profile),
             mock.patch.object(_gh, "pr", side_effect=self.pr),
             mock.patch.object(_gh, "whoami", return_value="me"),
             mock.patch.object(_gh, "issue_comments", side_effect=lambda n, repo=None: self.comments),
@@ -247,6 +256,54 @@ class RenderTests(RoundTestCase):
         self.assertEqual(self.next_round(body), [line])
         self.head = commit(self.root, "notes.md", "x\n")
         self.assertEqual(self.next_round((self.work / "report.md").read_text(encoding="utf-8")), [line])
+
+    def test_a_file_an_earlier_round_reviewed_is_not_named_when_a_later_one_skips(self):
+        _, body = self.first_round(fanout())
+        self.head = commit(self.root, "notes.md", "x\n")
+        own = [{"name": "code-correctness-reviewer", "why": "nothing here was mine"}]
+        self.post(body)
+        scope = self.new_round()
+        self.mechanical()
+        self.write("fanout-1.json", fanout(reviewersSkipped=own))
+        self.plan()
+        self.assertEqual((scope["mode"], scope["sinceFiles"]), ("incremental", ["notes.md"]))
+        result, body = self.render()
+        self.assertEqual(result["unchecked"], [])
+        self.assertNotIn("did not review", body)
+
+    def test_a_skipped_round_adds_only_what_it_changed_to_one_line(self):
+        own = [{"name": "code-correctness-reviewer", "why": "nothing here was mine"}]
+        _, body = self.first_round(fanout(reviewersSkipped=own))
+        self.head = commit(self.root, "two.lua", "x\n")
+        self.post(body)
+        scope = self.new_round()
+        self.mechanical()
+        self.write("fanout-1.json", fanout(reviewersSkipped=own))
+        self.plan()
+        result, _ = self.render()
+        self.assertEqual(result["unchecked"], ["code-correctness-reviewer — did not review: one.lua, two.lua"])
+
+    def test_the_unchecked_lists_of_many_rounds_fit_the_comment_limit(self):
+        own = [{"name": "code-correctness-reviewer", "why": "nothing here was mine"}]
+        body = ""
+        for n in range(6):
+            files = {f"batch{n}/{'x' * 50}{i}.lua": "x\n" for i in range(300)}
+            for name, text in files.items():
+                path = self.root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            git(self.root, "add", "-A")
+            git(self.root, "commit", "-q", "-m", f"batch {n}")
+            self.head = git(self.root, "rev-parse", "HEAD")
+            if body:
+                self.post(body)
+            self.new_round()
+            self.mechanical()
+            self.write("fanout-1.json", fanout(reviewersSkipped=own))
+            self.plan()
+            result, body = self.render()
+            self.assertLessEqual(len(body), review._COMMENT_CAP)
+        self.assertEqual(len([u for u in result["unchecked"] if "did not review" in u]), 1)
 
     def test_every_unreviewed_file_but_docs_is_named(self):
         other = ["Makefile", "tool", "ui.xml", ".github/workflows/ci.yml", "a.java", "b.PY"]
@@ -844,6 +901,28 @@ class PrivatePathTests(RoundTestCase):
         self.assertIn(report.WITHHELD, body)
         self.assertIn("one.lua:1", body)
 
+    def test_findings_in_different_private_files_stay_distinct(self):
+        rows = [found("same problem") | {"file": f"/home/{who}/x.lua"} for who in ("alice", "bob")]
+        result, body = self.first_round(fanout(findings=rows))
+        self.assertEqual([f["id"] for f in result["findings"]], ["F1", "F2"])
+        self.assertNotIn("alice", body + json.dumps(result))
+
+    def test_plan_steps_that_differ_only_in_a_private_path_keep_different_keys(self):
+        def eyeball(name: str) -> dict:
+            return {"id": "S1", "title": "t", "kind": "eyeball", "flavors": ["retail"],
+                    "steps": [f"open /home/{name}/addon.lua"], "reason": "r"}  # fmt: skip
+
+        def step(name: str) -> dict:
+            return {"id": "S2", "title": "t", "kind": "proposed", "flavors": ["retail"],
+                    "suggestedStep": {"name": "n", "flavors": ["retail"],
+                                      "assertions": [f"reads /home/{name}/x.lua"]}}  # fmt: skip
+
+        for make in (eyeball, step):
+            plans = [report._clean_plan({"scenarios": [make(n)]}, str(self.root)) for n in ("alice", "bob")]
+            keys = [verify._key(p["scenarios"][0]) for p in plans]
+            self.assertNotEqual(keys[0], keys[1])
+            self.assertNotIn("alice", json.dumps(plans))
+
     def test_an_earlier_report_is_not_repeated(self):
         _, body = self.first_round(fanout(findings=[found("harmless")]))
         self.post(body.replace("harmless", "/home/someone/x holds SECRET-VALUE"))
@@ -1022,6 +1101,47 @@ class PrivatePathTests(RoundTestCase):
     def test_a_plural_source_file_is_not_a_transcript(self):
         row = report._redact_row(claim("git diff -- Transcripts.lua", "x"), "/tmp/fake-tree")
         self.assertEqual(row["verdict"], "proven")
+
+
+class NotAnAddonTests(RoundTestCase):
+    addon = False
+
+    def test_no_in_game_stage_is_planned_or_shown(self):
+        scope = self.new_round()
+        self.assertFalse(scope["inGame"])
+        self.mechanical()
+        self.write("fanout-1.json", fanout())
+        # No plan.json: the proposer never ran.
+        result, body = self.render()
+        self.assertEqual(result["verdict"], "clean")
+        self.assertNotIn("In-game verification", body)
+        self.assertNotIn("verify-plan", body)
+        self.assertNotIn("deck", body)
+        statuses = {s["context"]: s for s in _load_json(self.work / "verdict.json")["statuses"]}
+        self.assertEqual(statuses["wow-dev/in-game"]["state"], "success")
+        self.assertEqual(statuses["wow-dev/in-game"]["description"], "no in-game check needed: not an addon")
+
+    def test_an_unchanged_head_needs_no_plan_to_skip_the_agents(self):
+        self.new_round()
+        self.mechanical()
+        self.write("fanout-1.json", fanout())
+        _, body = self.render()
+        self.post(body)
+        scope = self.new_round()
+        self.assertTrue(scope["zeroAgent"])
+
+
+class AddonTests(RoundTestCase):
+    def test_an_addon_repo_keeps_its_in_game_stage(self):
+        self.assertTrue(self.new_round()["inGame"])
+        self.mechanical()
+        self.write("fanout-1.json", fanout())
+        self.plan()
+        self.assertIn("### In-game verification", self.render()[1])
+
+
+def _load_json(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 class MergeRowTests(RoundTestCase):

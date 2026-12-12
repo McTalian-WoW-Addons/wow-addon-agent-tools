@@ -57,11 +57,12 @@ CLAIMS_REVIEWER = "claim-evidence-reviewer"
 CORRECTNESS_REVIEWER = "code-correctness-reviewer"
 # Starts the Unchecked line that is worked out again each round.
 CORRECTNESS = "correctness"
+DID_NOT_REVIEW = "code-correctness-reviewer — did not review: "
 # Everything else a PR changes is named when no reviewer reads its logic.
 DOC_SUFFIXES = (".adoc", ".markdown", ".md", ".rst")
 DOC_NAMES = ("CHANGELOG", "LICENSE", "NOTICE")
 # Keeps one line from pushing the report past GitHub's comment limit.
-_NAMES_CAP = 20000
+_NAMES_CAP = 5000
 FALSE_CLAIM = "false claim: "
 ORCHESTRATOR_KEYS = ("resolved", "findings", "notes")
 _RANK = ("info", "should", "must")
@@ -173,10 +174,13 @@ def _cites_private(value: object, tree: str) -> bool:
     return _clean(value, tree) != _map_text(value, lambda s: _relative(s, tree))
 
 
-def _withheld(text: str, tree: str) -> str:
+def _withheld(text: str, tree: str, where: str = "") -> str:
     """The placeholder for *text*, tagged so that two different ones never read as
-    the same finding, in this round or a later one."""
+    the same finding, in this round or a later one. *where* is the original file,
+    which differs between findings that word a problem alike."""
     flat = " ".join(_relative(text, tree).lower().split()).rstrip(".!?;:,")
+    if where:
+        flat += "\0" + _relative(where, tree)
     return f"{WITHHELD} (#{hashlib.sha256(flat.encode()).hexdigest()[:6]})"
 
 
@@ -210,7 +214,7 @@ def _redact_row(row: dict, tree: str) -> dict:
     # What tells two rows apart.
     for key in ("problem", "note"):
         if key in cells:
-            out[key] = _withheld(row[key], tree)
+            out[key] = _withheld(row[key], tree, str(row.get("file") or ""))
     # A withheld proof proves nothing; a false claim must keep gating.
     if out.get("verdict") == "proven":
         out["verdict"] = "unproven"
@@ -219,21 +223,38 @@ def _redact_row(row: dict, tree: str) -> dict:
     return out
 
 
+def _distinct(value: object, tree: str) -> object:
+    """*value* cleaned like ``_clean``, each string that held a private path tagged
+    with a hash of the original: a plan step or assertion is keyed by its text, so
+    two that differ only in that path must not read alike."""
+
+    def one(text: str) -> str:
+        kept = _relative(text, tree)
+        cleaned = _PRIVATE_RE.sub(PRIVATE, kept)
+        if cleaned == kept:
+            return cleaned
+        return f"{cleaned} (#{hashlib.sha256(kept.encode()).hexdigest()[:6]})"
+
+    return _map_text(value, one)
+
+
 def _clean_plan(plan: dict, tree: str) -> dict:
     """*plan* with private paths replaced in its prose. Names, kinds, tags and
     cases are read back and compared, so they stay as written."""
     out = copy.deepcopy(plan)
 
-    def clean(obj: dict, *keys: str) -> None:
+    def clean(obj: dict, *keys: str, clean_with=_clean) -> None:
         for key in keys:
             if obj.get(key):
-                obj[key] = _clean(obj[key], tree)
+                obj[key] = clean_with(obj[key], tree)
 
     clean(out, "reason")
     for scenario in out.get("scenarios", []):
-        clean(scenario, "title", "reason", "steps")
+        clean(scenario, "title", "reason")
+        clean(scenario, "steps", clean_with=_distinct)
         if scenario.get("suggestedStep"):
-            clean(scenario["suggestedStep"], "name", "assertions")
+            clean(scenario["suggestedStep"], "name")
+            clean(scenario["suggestedStep"], "assertions", clean_with=_distinct)
     for flavor in out.get("flavors", []):
         clean(flavor, "why")
     return out
@@ -286,6 +307,9 @@ def scope(root: Path, number: int, work: Path, rescope: bool) -> dict:
     review._git(root, "fetch", "--quiet", "origin", info["baseRef"])
     base = f"origin/{info['baseRef']}"
     zero = False
+    profile = C.load_profile(root)
+    # A repo with no addon and no flavors has nothing to check in game.
+    in_game = bool(profile["addonDir"] or profile["flavors"])
     if rescope:
         out = _load(work / "scope.json")
         if out["sha"] == sha:
@@ -299,11 +323,12 @@ def scope(root: Path, number: int, work: Path, rescope: bool) -> dict:
         ranges = review.ranges(root, base, since)
         if ranges["incrementalSkipped"] == "no-change":
             plan, _ = verify.extract(number)
-            if plan is None:
+            if plan is None and in_game:
                 since, ranges = None, review.ranges(root, base)
             else:
                 zero = True
-                C.write_json(work / "plan.json", plan | {"sha": sha})
+                if plan is not None:
+                    C.write_json(work / "plan.json", plan | {"sha": sha})
         unchanged = zero
         incremental = zero or ranges["incrementalRange"] is not None
         issue = _gh.issue_comments(number)
@@ -334,8 +359,13 @@ def scope(root: Path, number: int, work: Path, rescope: bool) -> dict:
             },
             "skipped": None,
         }
-    profile = C.load_profile(root)
     out["files"] = ranges["files"]
+    out["inGame"] = in_game
+    # Files changed since the last review; None for a full round.
+    if not rescope:
+        out["sinceFiles"] = ranges["incrementalFiles"] if incremental else None
+    elif out.get("sinceFiles") is not None:
+        out["sinceFiles"] = _sorted_union(out["sinceFiles"], ranges["incrementalFiles"])
     # Once a fork, a fork for the whole round.
     out["fork"] = out.get("fork", False) or info["isFork"] or C.is_fork_tree(root)
     out.update(sha=sha, ownPr=info["ownPr"], isDraft=info["isDraft"], workflowArgs=None)
@@ -360,7 +390,7 @@ def scope(root: Path, number: int, work: Path, rescope: bool) -> dict:
         else:
             ran = {r["name"] for r in chosen["reviewers"]}
             out["skipped"] = [r for r in out["skipped"] if r["name"] not in ran]
-    elif out["zeroAgent"] and rescope:
+    elif out["zeroAgent"] and rescope and in_game:
         C.write_json(work / "plan.json", _load(work / "plan.json") | {"sha": sha})
     out["skipped"] = out["skipped"] or []
     out["proposer"] = {
@@ -778,7 +808,9 @@ def _mechanical_section(mech: dict, scope_: dict) -> list[str]:
     ]
 
 
-def _toolchain(env: dict, flavors: list[dict], checks: list[dict], limit: str | None = None) -> list[str]:
+def _toolchain(
+    env: dict, flavors: list[dict], checks: list[dict], limit: str | None = None, in_game: bool = True
+) -> list[str]:
     passed = {c["name"] for c in checks if c["status"] == "PASS"}
     out = [
         why
@@ -787,8 +819,8 @@ def _toolchain(env: dict, flavors: list[dict], checks: list[dict], limit: str | 
             ("wbt", "toc", "wow-build-tools is not on PATH: TOC checks that need it cannot run"),
             ("deckConfigured", None, "no deck is configured: in-game checks cannot be deployed from here"),
         )
-        # No warning that a check cannot run when it passed.
-        if not env[key] and check not in passed
+        # No warning that a check cannot run when it passed, or about a stage that is skipped.
+        if not env[key] and check not in passed and (in_game or key != "deckConfigured")
     ]
     out += [
         f"the {verify._cell(c['name'])} check counts as not run: `{verify._cell(c['cmd'])}` ended in "
@@ -817,8 +849,10 @@ def _named(paths: list[str]) -> str:
     return ", ".join(names[:kept]) + more
 
 
-def _no_logic_review(files: list[str], skipped: list[dict]) -> list[str]:
-    """Unchecked lines naming the PR's files that nothing reviewed for logic."""
+def _no_logic_review(files: list[str], skipped: list[dict], new: list[str] | None = None) -> list[str]:
+    """Unchecked lines naming the PR's files that nothing reviewed for logic.
+    *new* is what this round's reviewers read: the files changed since the last
+    review, or None for a full round."""
     rows = review.parse_reviewers(review.ROSTER_PATH.read_text(encoding="utf-8"))
     globs = next(r["globs"] for r in rows if r["name"] == CORRECTNESS_REVIEWER)
     covered, rest = [], []
@@ -829,15 +863,54 @@ def _no_logic_review(files: list[str], skipped: list[dict]) -> list[str]:
             rest.append(path)
     out = [f"{CORRECTNESS} — no reviewer for the logic of: {_named(rest)}"] if rest else []
     # Under the reviewer's name, so it carries until the reviewer reads the whole PR.
+    if new is not None:
+        covered = [p for p in covered if p in new]
     if covered and any(r["name"] == CORRECTNESS_REVIEWER for r in skipped):
-        out.append(f"{CORRECTNESS_REVIEWER} — did not review: {_named(covered)}")
+        out.append(f"{DID_NOT_REVIEW}{_named(covered)}")
+    return out
+
+
+def _merge_unreviewed(lines: list[str], read: list[str] | None, ran: bool) -> list[str]:
+    """One ``did not review`` line: earlier rounds' files, less those this round's
+    reviewer read (*read*, when it ran), plus the new ones. The count of files
+    hidden by the cap adds up."""
+    names, hidden, merged, out = [], 0, False, []
+    for line in lines:
+        if not line.startswith(DID_NOT_REVIEW):
+            out.append(line)
+            continue
+        text = line[len(DID_NOT_REVIEW) :]
+        more = re.search(r" and (\d+) more$", text)
+        if more:
+            hidden += int(more[1])
+            text = text[: more.start()]
+        names += [n for n in text.split(", ") if n and not (ran and read is not None and n in read)]
+        if not merged:
+            out.append(DID_NOT_REVIEW)
+            merged = True
+    if merged:
+        names = list(dict.fromkeys(names))
+        shown = _named(names)
+        cut = re.search(r" and (\d+) more$", shown)
+        if cut:
+            hidden += int(cut[1])
+            shown = shown[: cut.start()]
+        tail = f" and {hidden} more" if hidden else ""
+        if shown or hidden:
+            out[out.index(DID_NOT_REVIEW)] = f"{DID_NOT_REVIEW}{shown}{tail}"
+        else:
+            out.remove(DID_NOT_REVIEW)
     return out
 
 
 def render(work: Path) -> dict:
     scope_, mech = _load(work / "scope.json"), _load(work / "mechanical.json")
-    plan = _load(work / "plan.json")
-    errors = verify.check_plan(plan)
+    in_game = scope_.get("inGame", True)
+    if in_game:
+        plan = _load(work / "plan.json")
+    else:
+        plan = {"pr": scope_["pr"], "sha": scope_["sha"], "flavors": [], "scenarios": []}
+    errors = verify.check_plan(plan) if in_game else []
     if not errors and (plan["pr"], plan["sha"]) != (scope_["pr"], scope_["sha"]):
         errors = [f"it is for PR #{plan['pr']} at {plan['sha']}, not {scope_['sha']}"]
     if errors:
@@ -859,7 +932,7 @@ def render(work: Path) -> dict:
     # Not a reviewer: it leaves the digest and what was covered alone.
     unrun = [FORK_CHECKS] if mech.get("fork") else []
     unrun += [f"{c['name']} check" for c in mech["checks"] if c["status"] == C.CHECK_NOT_RUN]
-    result = review.verdict(findings, plan, did_not_run + unrun, bool(pending))
+    result = review.verdict(findings, plan, did_not_run + unrun, bool(pending), in_game)
 
     sha, since, zero = scope_["sha"], scope_["since"], scope_["zeroAgent"]
     cell = verify._cell
@@ -877,7 +950,10 @@ def render(work: Path) -> dict:
     unchecked = _sorted_union(
         carried,
         [f"{cell(u['reviewer'])} — {cell(u['note'])}" for u in fanout["unchecked"]]
-        + _no_logic_review(scope_["files"], skipped),
+        + _no_logic_review(scope_["files"], skipped, scope_.get("sinceFiles")),
+    )
+    unchecked = _merge_unreviewed(
+        unchecked, scope_.get("sinceFiles"), all(r["name"] != CORRECTNESS_REVIEWER for r in skipped)
     )
     # An earlier report may predate the redaction.
     unchecked = [_redact_line(line, tree) for line in unchecked]
@@ -964,7 +1040,7 @@ def render(work: Path) -> dict:
             ],
         ),
         "Skipped reviewers": _bullets(skipped_lines),
-        "Toolchain": _bullets(_toolchain(mech["env"], scope_["proposer"]["flavors"], mech["checks"], mech.get("limit")), "Nothing missing."),
+        "Toolchain": _bullets(_toolchain(mech["env"], scope_["proposer"]["flavors"], mech["checks"], mech.get("limit"), in_game), "Nothing missing."),
         "Notes": _bullets(notes),
     }
     head = [
@@ -974,13 +1050,14 @@ def render(work: Path) -> dict:
         _markers.render("reviewed", **digest),
     ]
     # The proposer writes the plan, so it is cleaned like a row.
-    plan_markdown = verify.render_plan(_clean_plan(plan, tree)).rstrip("\n")
+    plan_markdown = verify.render_plan(_clean_plan(plan, tree)).rstrip("\n") if in_game else ""
 
     def assemble() -> str:
         lines = list(head)
         for title, content in sections.items():
             if title == "In-game verification":
-                lines += ["", plan_markdown]
+                if in_game:
+                    lines += ["", plan_markdown]
             elif title == "Dismissed" and not dismissed:
                 continue
             else:
