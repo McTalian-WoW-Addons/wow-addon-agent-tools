@@ -288,6 +288,35 @@ class TestLintCommits(unittest.TestCase):
         self.assertEqual(unparsable["mismatch"], ["unparsable"])
         self.assertFalse(out["rebaseValid"])
 
+    def test_a_commit_the_base_already_holds_under_another_sha_is_left_out(self):
+        root = _addon_repo(commits=[{"message": "chore: init"}])
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+
+        def git(*a):
+            _helpers.subprocess.run(
+                ["git", "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                cwd=str(root), check=True, capture_output=True,
+            )
+
+        (root / "docs").mkdir()
+        git("checkout", "-q", "-b", "topic")
+        (root / "docs/a.md").write_text("a\n", encoding="utf-8")
+        git("add", "docs/a.md")
+        git("commit", "-q", "-m", "not conventional at all")
+        (root / "docs/b.md").write_text("b\n", encoding="utf-8")
+        git("add", "docs/b.md")
+        git("commit", "-q", "-m", "docs: add b")
+        git("checkout", "-q", "main")
+        (root / "docs").mkdir(exist_ok=True)
+        (root / "docs/c.md").write_text("c\n", encoding="utf-8")
+        git("add", "docs/c.md")
+        git("commit", "-q", "-m", "docs: add c")
+        git("cherry-pick", "topic~1")  # the base takes the first commit by rebase
+        git("checkout", "-q", "topic")
+        cp = _helpers.run_script("pr.py", "lint-commits", "main..topic", "--json", cwd=root)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertEqual([c["subject"] for c in _helpers.json_out(cp)["commits"]], ["docs: add b"])
+
     def test_empty_range_is_valid_and_publishes_nothing(self):
         root = _addon_repo(commits=[{"message": "chore: init"}])
         self.addCleanup(shutil.rmtree, root, ignore_errors=True)

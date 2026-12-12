@@ -348,6 +348,21 @@ class TestBugs(DeckTestCase):
         obj = _helpers.json_out(self.run_deck("bugs", "--flavor", "retail", "--since", "2026-06-01", "--json"))
         self.assertEqual([m["count"] for m in obj["matching"]], [2, 3, 4])
 
+    def test_since_counts_the_entries_kept_for_want_of_a_time(self):
+        self.install("_retail_", bugs=self.mixed_times())
+        args = ("--flavor", "retail", "--since", "2026-06-01")
+        obj = _helpers.json_out(self.run_deck("bugs", *args, "--json"))
+        self.assertEqual(obj["undated"], 2)
+        self.assertIn("2 of these have no readable time", self.run_deck("bugs", *args).stdout)
+        self.assertEqual(_helpers.json_out(self.run_deck("bugs", "--flavor", "retail", "--json"))["undated"], 0)
+
+    def test_matrix_counts_the_entries_kept_for_want_of_a_time(self):
+        sv = {"AddonDB": {"global": {"testResults": {"Smoke Test": {"successes": 3, "failures": 0}}}}}
+        self.install("_retail_", sv=sv, bugs=self.mixed_times())
+        cp = self.run_deck("matrix", "--since", "2026-06-01", "--json")
+        self.assertEqual(_helpers.json_out(cp)["flavors"][0]["bugsUndated"], 2)
+        self.assertIn("2 of those have no readable time", self.run_deck("matrix", "--since", "2026-06-01").stdout)
+
     def test_string_times_are_read_in_the_device_zone(self):
         self.install("_retail_", bugs=bug_db({"message": "Addon: x", "stack": "", "time": "2026/06/01 12:00:00", "counter": 1}))
         since = ("bugs", "--flavor", "retail", "--since", "2026-06-01T15:00:00Z", "--json")

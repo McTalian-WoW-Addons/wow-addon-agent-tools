@@ -121,7 +121,13 @@ def cmd_lint_commits(args, root: Path) -> int:
     profile = C.load_profile(root)
     guard_paths = profile["guardPaths"]
 
-    proc = C.run(["git", "log", "--format=%H%x1f%s", args.range], cwd=root)
+    # A commit the base already holds under another SHA (an earlier rebase-merge) is not this PR's.
+    base, sep, head = args.range.partition("..")
+    if sep and base and head and not head.startswith("."):
+        spec = ["--cherry-pick", "--right-only", f"{base}...{head}"]
+    else:
+        spec = [args.range]
+    proc = C.run(["git", "log", "--format=%H%x1f%s", *spec], cwd=root)
     commits = []
     for line in _lines(proc.stdout):
         sha, _, subject = line.partition("\x1f")

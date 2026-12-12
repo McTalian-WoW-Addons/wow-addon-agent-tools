@@ -628,6 +628,7 @@ def collect_bugs(dev: Device, flavor: dict, matches: list[str], since: float | N
         return None
     errors = _listify(sv["BugGrabberDB"].get("errors"))
     matching = []
+    undated = 0
     zone: list[timedelta] = []
 
     def offset() -> timedelta:  # asked of the device only when a string time needs it
@@ -641,6 +642,8 @@ def collect_bugs(dev: Device, flavor: dict, matches: list[str], since: float | N
         if since is not None and when is not None and when < since:
             continue
         if any(match in text for match in matches):
+            if since is not None and when is None:
+                undated += 1
             try:
                 iso = datetime.fromtimestamp(when, timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ") if when else None
             except (ValueError, OverflowError, OSError):
@@ -648,7 +651,7 @@ def collect_bugs(dev: Device, flavor: dict, matches: list[str], since: float | N
             matching.append(
                 {"time": iso, "count": err.get("counter"), "message": str(err.get("message", ""))[:300]}
             )
-    return {"total": len(errors), "matching": matching}
+    return {"total": len(errors), "matching": matching, "undated": undated}
 
 
 def cmd_results(args: argparse.Namespace) -> int:
@@ -691,6 +694,8 @@ def cmd_bugs(args: argparse.Namespace) -> int:
         print(f"{o['flavor']}: {o['total']} error(s) saved, {len(o['matching'])} mention {o['match']!r}")
         for m in o["matching"]:
             print(f"  [{m['time']}] x{m['count']} {m['message']}")
+        if o["undated"]:
+            print(f"  {o['undated']} of these have no readable time and were not filtered by --since")
 
     C.emit(obj, args.json, _text)
     return C.OK if not bugs["matching"] else C.FAIL
@@ -898,6 +903,7 @@ def cmd_matrix(args: argparse.Namespace) -> int:
                 "saved": results is not None,
                 "suites": suites,
                 "bugs": None if bugs is None else len(bugs["matching"]),
+                "bugsUndated": 0 if bugs is None else bugs["undated"],
             }
         )
     ok = all(
@@ -913,6 +919,8 @@ def cmd_matrix(args: argparse.Namespace) -> int:
             parts = [f"{n} {s['successes']}/{s['failures']}" for n, s in sorted(r["suites"].items())]
             bugs = "n/a" if r["bugs"] is None else str(r["bugs"])
             print(f"{r['flavor']:16} " + " | ".join(parts) + f" | errors naming the addon: {bugs}")
+            if r["bugsUndated"]:
+                print(f"{'':16} {r['bugsUndated']} of those have no readable time and were not filtered by --since")
         print("all clean" if o["ok"] else "needs attention")
 
     C.emit({"addon": dev.addon, "flavors": rows, "ok": ok}, args.json, _text)
