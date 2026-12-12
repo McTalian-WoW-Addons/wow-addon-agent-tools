@@ -288,6 +288,32 @@ class RenderTests(RoundTestCase):
         self.assertIn("| false |", body)
         self.assertIn("it is guarded", body)
 
+    def test_proven_claims_fold_and_the_rest_stay_visible(self):
+        rows = [
+            {"claim": f"{v} claim", "probe": "p", "result": "r", "verdict": v, "probeKind": "diff"}
+            for v in ("proven", "proven", "unproven", "false")
+        ]
+        _, body = self.first_round(fanout(findings=[found("a")], claims=rows, outOfRange=[found("old", line=9)]))
+        claims = body.split("### Claims")[1].split("\n### ")[0]
+        shown, folded = claims.split("<details>")
+        self.assertIn("| false |", shown)
+        self.assertIn("| unproven |", shown)
+        self.assertNotIn("| proven |", shown)
+        self.assertIn("<summary>2 proven</summary>", folded)
+        self.assertEqual(folded.count("| proven |"), 2)
+        # The parsers still read the findings; an out-of-range finding is no finding.
+        self.assertEqual([r["id"] for r in review.report_findings(body)], ["F1", "F2"])
+        self.assertEqual(review.report_unchecked(body), [])
+
+    def test_only_proven_claims_are_all_folded(self):
+        row = {"claim": "ok", "probe": "p", "result": "r", "verdict": "proven", "probeKind": "diff"}
+        result, body = self.first_round(fanout(claims=[row]))
+        self.assertEqual(result["verdict"], "clean")
+        self.assertIn("No claim is false or unproven.", body)
+        self.assertIn("<summary>1 proven</summary>", body)
+        live = review.live_report(comment(1, "me", body))
+        self.assertEqual(live["verdict"], "clean")
+
     def test_claim_verdict_refuted_is_rejected(self):
         self.new_round()
         self.mechanical()

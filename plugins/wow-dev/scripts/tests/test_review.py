@@ -1075,6 +1075,52 @@ class WorkCleanupTests(unittest.TestCase):
             review.make_home(self.tmp)
 
 
+class InPlaceBranchTests(RepoTestCase):
+    """``checkout`` in place records the branch; ``cleanup`` returns to it."""
+
+    def setUp(self):
+        super().setUp()
+        self.tmp = Path(tempfile.mkdtemp(prefix="review-test-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        patch = mock.patch.object(tempfile, "tempdir", str(self.tmp))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def checked_out(self) -> Path:
+        work = Path(review.make_work()["work"])
+        detach = lambda n: git(self.root, "checkout", "--quiet", "--detach", "main")  # noqa: E731
+        with contextlib.chdir(self.root), mock.patch.object(review, "intake", return_value={"isFork": False}), \
+                mock.patch.object(review._gh, "checkout_pr", side_effect=detach):  # fmt: skip
+            review.checkout(self.root, 7, work)
+        self.assertEqual(git(self.root, "branch", "--show-current").strip(), "")
+        return work
+
+    def clean_up(self, work: Path) -> dict:
+        with contextlib.chdir(self.root):
+            return review.cleanup(work)
+
+    def test_a_clean_tree_returns_to_its_starting_branch(self):
+        work = self.checked_out()
+        result = self.clean_up(work)
+        self.assertEqual(git(self.root, "branch", "--show-current").strip(), "feature")
+        self.assertEqual(result["branchRestored"], "feature")
+        self.assertFalse(work.exists())
+
+    def test_a_dirty_tree_is_left_alone_and_reported(self):
+        work = self.checked_out()
+        (self.root / "base.txt").write_text("edited\n")
+        result = self.clean_up(work)
+        self.assertEqual(git(self.root, "branch", "--show-current").strip(), "")
+        self.assertEqual(result["branchNotRestored"], "feature")
+        self.assertEqual((self.root / "base.txt").read_text(), "edited\n")
+        self.assertFalse(work.exists())
+
+    def test_a_work_dir_with_no_checkout_changes_no_branch(self):
+        work = Path(review.make_work()["work"])
+        self.assertEqual(self.clean_up(work), {"removed": str(work)})
+        self.assertEqual(git(self.root, "branch", "--show-current").strip(), "feature")
+
+
 class NoBareMktempTests(unittest.TestCase):
     def test_probe_homes_always_come_from_review_py(self):
         plugin = Path(__file__).resolve().parents[2]

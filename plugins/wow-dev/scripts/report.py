@@ -736,6 +736,18 @@ def _collapsed(summary: str, header: list[str], rows: list[list[str]]) -> list[s
     return [f"<details><summary>{len(rows)} {summary}</summary>", "", *verify._table(header, rows), "", "</details>"]
 
 
+def _claims_section(claims: list[dict], cell, empty: str) -> list[str]:
+    """Claims that need action first; proven rows fold into a counted ``<details>``."""
+    if not claims:
+        return [empty]
+    header = ["Claim", "Probe", "Result", "Verdict"]
+    row = lambda c: [cell(c["claim"]), cell(c["probe"]), cell(c["result"]), cell(c["verdict"])]  # noqa: E731
+    open_ = [row(c) for c in claims if c["verdict"] != "proven"]
+    proven = [row(c) for c in claims if c["verdict"] == "proven"]
+    lines = verify._table(header, open_) if open_ else ["No claim is false or unproven."]
+    return lines + ([""] + _collapsed("proven", header, proven) if proven else [])
+
+
 def _mechanical_section(mech: dict, scope_: dict) -> list[str]:
     cell = verify._cell
     sha7, base, behind = scope_["sha"][:7], scope_["base"], mech["behind"]
@@ -912,9 +924,6 @@ def render(work: Path) -> dict:
             for f in findings
         ],
     )
-    claims = [
-        [cell(c["claim"]), cell(c["probe"]), cell(c["result"]), cell(c["verdict"])] for c in fanout["claims"]
-    ]
     skipped_lines = [f"{cell(r['name'])} — **did not run**: {cell(r['why'])}" for r in stopped]
     skipped_lines += [
         f"{cell(r['name'])} — {cell(r['why'])}"
@@ -944,9 +953,9 @@ def render(work: Path) -> dict:
         ),  # fmt: skip
         "Unchecked": _bullets(unchecked),
         "In-game verification": [],
-        "Claims": verify._table(["Claim", "Probe", "Result", "Verdict"], claims)
-        if claims
-        else [f"Not re-run: {nothing}." if zero else "No checkable claims returned."],
+        "Claims": _claims_section(
+            fanout["claims"], cell, f"Not re-run: {nothing}." if zero else "No checkable claims returned."
+        ),
         "Refuted": _collapsed(
             "refuted",
             ["Sev", "Where", "Problem", "Reviewer", "Why refuted"],

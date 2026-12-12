@@ -177,6 +177,5 @@ Exit 1 with blockers is an answer, not a failure: report them.
 
 ## 8. Teardown
 
-Run `run review.py cleanup --work WORK`. Call `ExitWorktree` only if stage 1 called `EnterWorktree`. In place, leave the checkout:
-the worktree belongs to the session. Report the report URL, the verdict, the finding
+Run `run review.py cleanup --work WORK`. Call `ExitWorktree` only if stage 1 called `EnterWorktree`. In place, `cleanup` switches back to the starting branch if the tree is clean; report `branchNotRestored`. Report the report URL, the verdict, the finding
 counts, reviewers that did not run, unchecked items, and whether the PR was marked ready.
