@@ -189,6 +189,8 @@ const outOfRange = []
 const reviewersSkipped = []
 const unadjudicated = []
 const unchecked = []
+// "Unchecked: none among the changed files" lists nothing; an unknown phrasing still counts.
+const SAYS_NONE = /^(?:(?:none|nothing)(?:\s+among\s+the\s+(?:changed\s+)?(?:\w+\s+){0,2}files?)?|no\s+(?:changed\s+)?(?:\w+\s+)?(?:files?|paths?|items?)\s+(?:were\s+)?(?:left\s+)?unchecked)[.!]?$/i
 
 const adjudicate = async (r, group, index) => {
   if (A.refute === false) return { group }
@@ -232,7 +234,10 @@ const review = async (r) => {
     return []
   }
   for (const note of res.checked) {
-    if (/^unchecked:/i.test(note.trim())) unchecked.push({ reviewer: r.name, note: note.trim() })
+    const text = note.trim()
+    if (/^unchecked:/i.test(text) && !SAYS_NONE.test(text.slice(text.indexOf(':') + 1).trim())) {
+      unchecked.push({ reviewer: r.name, note: text })
+    }
   }
   if (!res.findings.length && res.skipped) reviewersSkipped.push({ name: r.name, why: res.skipped })
 
