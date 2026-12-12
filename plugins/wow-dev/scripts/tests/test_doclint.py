@@ -576,6 +576,27 @@ class TestCli(TempDirMixin, unittest.TestCase):
         self.assertIn("CLAUDE.md:1", cp.stdout)
         self.assertIn(" — ", cp.stdout)
 
+    def _plugin_under(self, tmp: Path, manifest: bool) -> None:
+        plugin = tmp / "plugins" / "demo"
+        (plugin / "skills" / "roster-test").mkdir(parents=True)
+        shutil.copy(FIXTURES / "roster_uncited.md", plugin / "skills" / "roster-test" / "SKILL.md")
+        if manifest:
+            (plugin / ".claude-plugin").mkdir()
+
+    def test_root_flag_lints_a_plugin_under_plugins(self):
+        tmp = self.make_tmp()
+        self._plugin_under(tmp, manifest=True)
+        cp = self._run(["--root", str(tmp)], tmp)
+        self.assertEqual(cp.returncode, doclint.FAIL, cp.stdout + cp.stderr)
+        self.assertIn("plugins/demo/skills/roster-test/SKILL.md", cp.stdout)
+
+    def test_root_flag_ignores_a_plugins_dir_without_a_plugin_manifest(self):
+        tmp = self.make_tmp()
+        self._plugin_under(tmp, manifest=False)
+        cp = self._run(["--root", str(tmp)], tmp)
+        self.assertEqual(cp.returncode, doclint.OK, cp.stdout + cp.stderr)
+        self.assertEqual(cp.stdout, "")
+
     def test_explicit_file_rationale_finding(self):
         cp = self._run([str(FIXTURES / "rationale_because.md")], Path.cwd())
         self.assertEqual(cp.returncode, doclint.FAIL)

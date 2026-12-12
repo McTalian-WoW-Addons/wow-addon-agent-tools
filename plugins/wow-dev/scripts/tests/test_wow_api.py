@@ -508,6 +508,35 @@ class TestShow(SyntheticRepoTestCase):
         self.assertEqual(obj["flavor"], "live")
 
 
+class TestBareCarriageReturn(SyntheticRepoTestCase):
+    """A bare CR in doc content must not add lines, or the block is misnumbered."""
+
+    def setUp(self):
+        super().setUp()
+        doc = LIVE_DOC.replace('FooAPI = {', '-- ' + 'x\r' * 20 + 'y\nFooAPI = {', 1)
+        doc = doc.replace("Bar", "Qux")
+        _write(
+            self.wow_root,
+            "Interface/AddOns/Blizzard_APIDocumentationGenerated/QuxDocumentation.lua",
+            doc,
+        )
+        _git(self.wow_root, "add", "-A")
+        _git(self.wow_root, "commit", "-q", "-m", "live: bare CR")
+
+    def test_show_block_is_the_function_table(self):
+        cp = _run(
+            "show", "C_Foo.Qux", "--flavor", "retail", "--json",
+            cwd=self.wow_root, wow_root=self.wow_root,
+        )
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        obj = _helpers.json_out(cp)
+        self.assertTrue(obj["found"])
+        self.assertTrue(obj["block"].lstrip().startswith("{"), obj["block"])
+        self.assertIn('Name = "Qux"', obj["block"])
+        self.assertIn("Arguments", obj["block"])
+        self.assertEqual(obj["block"].count("{"), obj["block"].count("}"))
+
+
 class TestEvents(SyntheticRepoTestCase):
     def test_event_found_and_typed(self):
         cp = _run(

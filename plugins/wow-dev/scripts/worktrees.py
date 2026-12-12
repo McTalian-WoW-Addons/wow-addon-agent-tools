@@ -338,9 +338,30 @@ def _gate(row: dict, main: Path, ctx: dict) -> dict:
     branch, sha = row["branch"], row["sha"]
     try:
         prs = _gh.prs_for_head(branch) if branch else []
-        prs = sorted(prs, key=lambda p: p["number"], reverse=True)
-        newest = prs[0] if prs else None
-        if _unpushed(main, branch, sha, prs):
+        looked_up = False
+
+        def with_tip_prs() -> None:
+            # A PR opened from another branch name has this tip as its head.
+            nonlocal prs, looked_up
+            if not looked_up:
+                looked_up = True
+                known = {p["number"] for p in prs}
+                prs += [p for p in _gh.prs_for_commit(sha) if p["number"] not in known]
+
+        def ordered() -> tuple[dict | None, dict | None]:
+            """The newest PR, and the newest one whose head is this tip."""
+            ranked = sorted(prs, key=lambda p: p["number"], reverse=True)
+            return (ranked[0] if ranked else None), next(
+                (p for p in ranked if p["headRefOid"] == sha), None
+            )
+
+        newest, tip = ordered()
+        unpushed = _unpushed(main, branch, sha, prs)
+        if unpushed and not tip:
+            with_tip_prs()
+            newest, tip = ordered()
+            unpushed = _unpushed(main, branch, sha, prs)
+        if unpushed:
             return _set(row, "report", "unpushed", newest)
         opened = next((p for p in prs if p["state"] == "OPEN"), None)
         if opened:
@@ -353,15 +374,18 @@ def _gate(row: dict, main: Path, ctx: dict) -> dict:
         if _is_ancestor(main, sha, BASE_REF):
             reason = "no-commits" if _on_base_line(main, sha) else "merged"
             return _set(row, "removable", reason, newest)
-        if newest and newest["headRefOid"] == sha:
-            if newest["state"] == "MERGED":
-                into = newest["baseRefName"]
+        if not tip:
+            with_tip_prs()
+            newest, tip = ordered()
+        if tip:
+            if tip["state"] == "MERGED":
+                into = tip["baseRefName"]
                 if into != ctx["default"] and not _on_origin(main, sha):
                     why = f"pr-merged-elsewhere: into {into}, commit on no origin ref"
-                    return _set(row, "report", why, newest)
-                return _set(row, "removable", "pr-merged", newest)
-            if newest["state"] == "CLOSED":
-                return _set(row, "report", "pr-closed", newest)
+                    return _set(row, "report", why, tip)
+                return _set(row, "removable", "pr-merged", tip)
+            if tip["state"] == "CLOSED":
+                return _set(row, "report", "pr-closed", tip)
         return _set(row, "report", "unclassified", newest)
     except _gh.GhError:
         return _set(row, "keep", "gh-failed")

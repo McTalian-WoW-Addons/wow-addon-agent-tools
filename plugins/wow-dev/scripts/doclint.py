@@ -431,6 +431,17 @@ def discover_plugin(root: Path) -> list[tuple[Path, bool]]:
     return out
 
 
+def discover_repo_plugins(root: Path) -> list[tuple[Path, bool]]:
+    """Hot-path files of each plugin under ``root/plugins/`` that has a ``.claude-plugin/`` manifest dir."""
+    out: list[tuple[Path, bool]] = []
+    plugins = root / "plugins"
+    if plugins.is_dir():
+        for p in sorted(plugins.iterdir()):
+            if p.is_dir() and (p / ".claude-plugin").is_dir() and not _excluded(p / "x", plugins):
+                out.extend(discover_plugin(p))
+    return out
+
+
 def collect_targets(paths: list[str]) -> list[tuple[Path, bool]]:
     targets: list[tuple[Path, bool]] = []
     for raw in paths:
@@ -509,7 +520,7 @@ def run(argv: list[str] | None = None) -> int:
             root = git_toplevel(Path.cwd())
             if root is None:
                 die("not inside a git repository; pass PATH or --root", USAGE)
-        targets = discover_repo(root)
+        targets = discover_repo(root) + discover_repo_plugins(root)
 
     findings: list[dict] = []
     for path, explicit in targets:

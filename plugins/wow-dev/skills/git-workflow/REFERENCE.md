@@ -124,13 +124,14 @@ names it) get no branch row and are never deleted. Actions are `removable`, `kee
 | HEAD commit or worktree directory touched within `--idle-days` (default 3) | keep | `recent` |
 | HEAD is on the first-parent history of base | removable | `no-commits` |
 | HEAD is otherwise an ancestor of base | removable | `merged` |
-| newest PR merged, its head is HEAD, and it merged into origin's default branch or an `origin` ref still holds HEAD | removable | `pr-merged` |
-| newest PR merged elsewhere, its head is HEAD, and no `origin` ref holds it | report | `pr-merged-elsewhere: …` |
-| newest PR closed unmerged, and its head is HEAD | report | `pr-closed` |
+| the newest PR whose head is HEAD (found by branch name, else by commit) is merged, and it merged into origin's default branch or an `origin` ref still holds HEAD | removable | `pr-merged` |
+| that PR merged elsewhere, and no `origin` ref holds it | report | `pr-merged-elsewhere: …` |
+| that PR is closed unmerged | report | `pr-closed` |
 | anything else | report | `unclassified` |
 | `gh` or git could not answer | keep | `gh-failed`, `unreadable` |
 
 - Merged status for a squash merge comes from the PR state; ancestry cannot show it.
+- PRs are listed by branch name; only when none has HEAD as its head, one search by commit finds PRs opened from another branch name.
 - An untracked `.claude/.last-checks.json` on its own is not dirt; `--apply` deletes it so
   that `git worktree remove` accepts the tree.
 - No upstream means none configured, one that is gone, a local one, or `origin/main` itself.
