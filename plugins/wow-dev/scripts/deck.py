@@ -573,6 +573,26 @@ def _selection(saved: Any) -> dict | None:
     return {key: _listify(saved.get(key)) for key in SELECTION_KEYS}
 
 
+def _selection_lines(selection: dict | None) -> list[str]:
+    """Text lines for a saved selection: what ran, and each skipped, errored or timed-out step with its reason."""
+    if not selection:
+        return []
+    lines = [f"   selection: {len(selection['ran'])} ran, {len(selection['notRun'])} not run"]
+    for key, label, why in (("skipped", "skipped", "reason"), ("errored", "errored", "error"), ("timedOut", "timed out", None)):
+        entries = selection[key]
+        if not entries:
+            continue
+        lines.append(f"   {label}: {len(entries)}")
+        for entry in entries:
+            if isinstance(entry, dict):
+                name = entry.get("name", "?")
+                detail = entry.get(why) if why else None
+                lines.append(f"     - {name}" + (f": {detail}" if detail else ""))
+            else:
+                lines.append(f"     - {entry}")
+    return lines
+
+
 def parse_since(text: str | None) -> float | None:
     """Epoch seconds for an ISO date or datetime; a time with no zone is read as UTC."""
     if not text:
@@ -586,6 +606,20 @@ def parse_since(text: str | None) -> float | None:
     return when.timestamp()
 
 
+def _bug_time(raw: Any) -> float | None:
+    """Epoch seconds for a BugGrabber time: a number as is, an older "%Y/%m/%d %H:%M:%S" string as local time, else None."""
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        return raw or None
+    if isinstance(raw, str):
+        try:
+            return datetime.strptime(raw.strip(), "%Y/%m/%d %H:%M:%S").timestamp()
+        except (ValueError, OverflowError, OSError):
+            return None
+    return None
+
+
 def collect_bugs(dev: Device, flavor: dict, matches: list[str], since: float | None = None) -> dict | None:
     """Saved errors whose message or stack contains any of *matches*."""
     sv = dev.load_sv(flavor, BUGGRABBER_FILE)
@@ -595,11 +629,14 @@ def collect_bugs(dev: Device, flavor: dict, matches: list[str], since: float | N
     matching = []
     for err in errors:
         text = f"{err.get('message', '')}\n{err.get('stack', '')}"
-        if since is not None and (err.get("time") or 0) < since:
+        when = _bug_time(err.get("time"))
+        if since is not None and when is not None and when < since:
             continue
         if any(match in text for match in matches):
-            when = err.get("time")
-            iso = datetime.fromtimestamp(when, timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ") if when else None
+            try:
+                iso = datetime.fromtimestamp(when, timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ") if when else None
+            except (ValueError, OverflowError, OSError):
+                iso = None
             matching.append(
                 {"time": iso, "count": err.get("counter"), "message": str(err.get("message", ""))[:300]}
             )
@@ -623,6 +660,8 @@ def cmd_results(args: argparse.Namespace) -> int:
                 print(f"   successes={s['successes']} failures={s['failures']}")
             for f in s["failed"]:
                 print(f"   FAILED: {f}")
+            for line in _selection_lines(s.get("selection")):
+                print(line)
             if not args.quiet:
                 for n in s["notes"]:
                     print(f"   note: {n}")
