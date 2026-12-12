@@ -1,6 +1,6 @@
 ---
 name: verify-scenario-proposer
-description: Proposes per-flavor in-game verification scenarios for a PR diff and classifies each as scripted, proposed, eyeball or manual, using the repo's verify steps file and the flavor pitfalls catalog. Give it a tree path, base ref, PR title and body, the profile flavors and verify block and any flavor-compat findings; it returns scenarios and required flavors as JSON. Use proactively when a PR needs an in-game verification plan.
+description: Proposes per-flavor in-game verification scenarios for a PR diff, each classed scripted, proposed, eyeball or manual, using the repo's verify steps file and the flavor pitfalls catalog. Give it a tree path, base ref, PR title and body, profile flavors and verify block and any flavor-compat findings; it returns scenarios and required flavors as JSON. Use proactively when a PR needs an in-game verification plan.
 tools: Read, Grep, Glob, Bash
 model: sonnet
 effort: medium
@@ -16,7 +16,7 @@ effort: medium
 ## Procedure
 1. `git -C "$TREE" diff "$BASE"...HEAD`
 2. Read `${CLAUDE_PLUGIN_ROOT}/skills/flavor-verify/PITFALLS.md`.
-3. When `verify.stepsFile` exists, grep it under `TREE` for `name =`, `tags =` and assertion names (`Area: what`); read each step that touches changed code.
+3. When `verify.stepsFile` exists, grep it under `TREE` for table keys (`name =`, `tags =`), positional calls (`step(name, {tags}, …)`, `existing(name, …)`) and assertion names (`Area: what`); read each step that touches changed code.
 4. List the behavior changes a client can show. Docs, CI, spec and comments have none.
 5. One scenario per change, triggered pitfall and flavor-compat finding. Its kind:
 
@@ -47,17 +47,17 @@ Only one fenced `json` block:
   "cases":["Items: upgrade arrow shown"],"suggestedStep":null,"steps":null,"reason":null,"source":"diff"}],
  "flavors":[{"name":"retail","required":true,"why":"…","words":"items"}]}
 ```
-- Unused fields are `null`; `tags` and `cases` are `[]`.
+- Unused fields `null`; `tags`, `cases` `[]`.
 - `suggestedStep`: `{"name":"…","tags":["…"],"assertions":["Area: what"],"flavors":["…"]}`.
 - `steps`: strings, one action each, in order.
 - `source`: `diff`, `flavor-compat:<finding id, else F<n> in given order>`, or `pitfall:<id in PITFALLS.md>`.
-- `flavors`: every profile flavor once; scenario flavors use these names.
-- `words`: the space-joined union of the `tags` of that flavor's scripted scenarios (`core` stays when a scenario's tags hold it). `null` when one of them has no tags: `verify.py` picks the word. `""` when it has none or is not required.
+- `flavors`: every profile flavor once; scenarios use these names.
+- `words`: the space-joined union of that flavor's scripted scenarios' `tags` (`core` stays when held). `null` when one of them has no tags: `verify.py` picks the word. `""` when it has none or is not required.
 - `id`s are unique (`S1`, `S2`, …). No string contains `-->`.
-- Empty `scenarios` is valid: every flavor `required:false`, a top-level `reason` says what the diff holds.
+- Empty `scenarios` is valid: every flavor `required:false`; a top-level `reason` says what the diff holds.
 
 ## Never
-- Open or print anything private. Read only `TREE`, the plugin's files and this repo through `gh`; never user settings, transcripts, credentials, the environment or other home-directory files.
-- Invent a scenario the diff does not support.
+- Open or print anything private. Read only `TREE`, the plugin's files and this repo through `gh`; never user settings, transcripts, credentials, the environment or home files.
+- Invent a scenario the diff lacks.
 - Call a scenario `scripted` without reading its case.
 - Edit files, or run the addon, `busted` or `make`.

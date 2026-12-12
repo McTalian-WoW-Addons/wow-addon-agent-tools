@@ -327,6 +327,41 @@ class TestBugs(DeckTestCase):
         self.install("_retail_", bugs=self.bugs())
         self.assertEqual(self.run_deck("bugs", "--flavor", "retail", "--since", "yesterday-ish").returncode, 2)
 
+    def mixed_times(self):
+        return bug_db(
+            {"message": "Addon: old string", "stack": "", "time": "2025/12/13 19:33:52", "counter": 1},
+            {"message": "Addon: new number", "stack": "", "time": self.NEW, "counter": 2},
+            {"message": "Addon: no time", "stack": "", "counter": 3},
+            {"message": "Addon: odd time", "stack": "", "time": "last tuesday", "counter": 4},
+        )
+
+    def test_string_and_numeric_times_mix_without_since(self):
+        self.install("_retail_", bugs=self.mixed_times())
+        obj = _helpers.json_out(self.run_deck("bugs", "--flavor", "retail", "--json"))
+        self.assertEqual([m["count"] for m in obj["matching"]], [1, 2, 3, 4])
+        times = {m["count"]: m["time"] for m in obj["matching"]}
+        self.assertIsNotNone(times[1])
+        self.assertIsNone(times[4])
+
+    def test_since_filters_string_times_and_keeps_unknown_ones(self):
+        self.install("_retail_", bugs=self.mixed_times())
+        obj = _helpers.json_out(self.run_deck("bugs", "--flavor", "retail", "--since", "2026-06-01", "--json"))
+        self.assertEqual([m["count"] for m in obj["matching"]], [2, 3, 4])
+
+    def test_string_times_are_read_in_the_device_zone(self):
+        self.install("_retail_", bugs=bug_db({"message": "Addon: x", "stack": "", "time": "2026/06/01 12:00:00", "counter": 1}))
+        since = ("bugs", "--flavor", "retail", "--since", "2026-06-01T15:00:00Z", "--json")
+        # 12:00 at -0700 is 19:00Z (kept); 12:00 at +0000 is before 15:00Z (dropped).
+        self.assertEqual(len(_helpers.json_out(self.run_deck(*since, DECK_FAKE_UTC_OFFSET="-0700"))["matching"]), 1)
+        self.assertEqual(len(_helpers.json_out(self.run_deck(*since, DECK_FAKE_UTC_OFFSET="+0000"))["matching"]), 0)
+
+    def test_matrix_reads_string_times(self):
+        sv = {"AddonDB": {"global": {"testResults": {"Smoke Test": {"successes": 3, "failures": 0}}}}}
+        self.install("_retail_", sv=sv, bugs=self.mixed_times())
+        cp = self.run_deck("matrix", "--since", "2026-06-01", "--json")
+        self.assertIn(cp.returncode, (0, 1), cp.stderr)
+        self.assertNotIn("Traceback", cp.stderr)
+
     def test_missing_buggrabber_is_a_failure(self):
         self.install("_retail_")
         self.assertEqual(self.run_deck("bugs", "--flavor", "retail").returncode, 1)
@@ -810,6 +845,28 @@ class TestCheck(DeckTestCase):
         self.assertFalse(suite["running"])
         self.assertEqual([c["name"] for c in suite["cases"]], CASES)
         self.assertEqual(suite["selection"]["tags"], ["items"])
+
+
+class TestResultsText(DeckTestCase):
+    def test_text_shows_skipped_errored_and_timed_out_with_reasons(self):
+        run = saved_run(not_run=("Other",))
+        run["selection"].update(
+            skipped=lua_list({"name": "Sound", "reason": "no audio"}),
+            errored=lua_list({"name": "Bags", "error": "boom"}),
+            timedOut=lua_list("Slow"),
+        )
+        sv = {"AddonDB": {"global": {"testResults": {"Verify": run}}}}
+        self.install("_retail_", sv=sv)
+        out = self.run_deck("results", "--flavor", "retail").stdout
+        for text in ("1 ran, 1 not run", "skipped: 1", "- Sound: no audio", "errored: 1", "- Bags: boom", "timed out: 1", "- Slow"):
+            self.assertIn(text, out)
+
+    def test_suites_without_a_selection_print_as_before(self):
+        sv = {"AddonDB": {"global": {"testResults": {"Smoke Test": {"successes": 3, "failures": 0}}}}}
+        self.install("_retail_", sv=sv)
+        out = self.run_deck("results", "--flavor", "retail").stdout
+        self.assertNotIn("selection", out)
+        self.assertIn("successes=3 failures=0", out)
 
 
 class TestCompanions(DeckTestCase):
