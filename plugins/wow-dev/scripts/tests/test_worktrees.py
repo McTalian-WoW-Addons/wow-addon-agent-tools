@@ -25,7 +25,7 @@ DAY = 86400
 
 
 class FakeGh:
-    """Answers ``gh pr list --head <branch>`` from a dict; ``fail`` exits 1."""
+    """Answers ``gh pr list --head <branch>`` and ``--search <sha> is:pr`` from a dict; ``fail`` exits 1."""
 
     def __init__(self):
         self.prs: dict[str, list[dict]] = {}
@@ -36,6 +36,10 @@ class FakeGh:
         self.calls.append(argv)
         if self.fail:
             return subprocess.CompletedProcess(argv, 1, "", "HTTP 502")
+        if "--search" in argv:
+            sha = argv[argv.index("--search") + 1].split()[0]
+            found = [p for prs in self.prs.values() for p in prs if p["headRefOid"] == sha]
+            return subprocess.CompletedProcess(argv, 0, json.dumps(found), "")
         branch = argv[argv.index("--head") + 1]
         return subprocess.CompletedProcess(argv, 0, json.dumps(self.prs.get(branch, [])), "")
 
@@ -221,6 +225,36 @@ class ClassifyTest(SweepCase):
         self.push(path, "closed")
         self.gh.add("closed", 6, "CLOSED", sha)
         self.assertEqual(self.verdict(self.sweep(), "closed"), ("report", "pr-closed"))
+
+    def test_pr_head_under_another_branch_name_is_found(self):
+        path = self.tree("renamed")
+        sha = self.commit(path, "r.txt")
+        self.gh.add("other-name", 11, "MERGED", sha)
+        self.assertEqual(self.verdict(self.sweep(), "renamed"), ("removable", "pr-merged"))
+
+    def test_closed_pr_under_another_branch_name_is_only_reported(self):
+        path = self.tree("renamed")
+        self.gh.add("other-name", 12, "CLOSED", self.commit(path, "r.txt"))
+        row = self.row(self.sweep(), "renamed")
+        self.assertEqual((row["action"], row["reason"]), ("report", "pr-closed"))
+        self.assertEqual(row["pr"]["number"], 12)
+
+    def test_open_pr_under_another_branch_name_keeps(self):
+        path = self.tree("renamed")
+        self.gh.add("other-name", 13, "OPEN", self.commit(path, "r.txt"))
+        self.assertEqual(self.verdict(self.sweep(), "renamed"), ("keep", "open-pr"))
+
+    def test_reused_branch_name_matches_the_older_merged_pr(self):
+        _, sha = self.squashed("reused")
+        self.gh.add("reused", 14, "CLOSED", "0" * 40)
+        row = self.row(self.sweep(), "reused")
+        self.assertEqual((row["action"], row["reason"]), ("removable", "pr-merged"))
+        self.assertEqual(row["pr"]["number"], 7)
+
+    def test_a_lookup_by_commit_only_happens_when_the_name_gives_no_match(self):
+        self.squashed("plain")
+        self.sweep()
+        self.assertFalse(any("--search" in c for c in self.gh.calls))
 
     def test_pushed_without_pr_is_unclassified(self):
         path = self.tree("pushed")

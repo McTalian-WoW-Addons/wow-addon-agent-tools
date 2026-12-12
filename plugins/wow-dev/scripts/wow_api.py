@@ -16,6 +16,7 @@ classic_beta, classic_era_ptr, ...).
 import argparse
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -117,11 +118,29 @@ def rev_list_count(src: Path, range_expr: str) -> int | None:
         return None
 
 
+def _git_bytes(src: Path, *args: str) -> tuple[int, str]:
+    """Run git and return (returncode, stdout).
+
+    Output is read as bytes and decoded without newline translation: text mode
+    would turn a bare CR in file content into a line break.
+    """
+    try:
+        proc = subprocess.run(["git", *args], cwd=str(src), capture_output=True, timeout=600)
+    except subprocess.TimeoutExpired:
+        return 124, ""
+    return proc.returncode, proc.stdout.decode("utf-8", "replace")
+
+
+def _lines(text: str) -> list[str]:
+    """Split on ``\\n`` only, dropping the CR of a CRLF pair."""
+    return [line[:-1] if line.endswith("\r") else line for line in text.split("\n")]
+
+
 def git_show(src: Path, ref: str, path: str) -> str | None:
-    proc = C.run(["git", "show", f"{ref}:{path}"], cwd=src)
-    if proc.returncode != 0:
+    code, out = _git_bytes(src, "show", f"{ref}:{path}")
+    if code != 0:
         return None
-    return proc.stdout
+    return out
 
 
 def read_version_txt(src: Path, ref: str) -> str | None:
@@ -143,11 +162,11 @@ def git_grep(
     (git grep exit 1) or any other error occurs.
     """
     cmd = ["git", "grep", "-n", "-F" if fixed else "-E", "-e", pattern, ref, "--", *paths]
-    proc = C.run(cmd, cwd=src)
-    if proc.returncode not in (0, 1):
+    code, out = _git_bytes(src, *cmd[1:])
+    if code not in (0, 1):
         return []
     hits: list[tuple[str, int, str]] = []
-    for line in proc.stdout.splitlines():
+    for line in _lines(out):
         parts = line.split(":", 3)
         if len(parts) < 4:
             continue
@@ -179,7 +198,7 @@ def split_symbol(symbol: str) -> tuple[str | None, str]:
 
 def enclosing_namespace(text: str, line_no: int) -> str | None:
     """Return the nearest ``Namespace = "..."`` at or before *line_no* (1-indexed)."""
-    lines = text.splitlines()
+    lines = _lines(text)
     for i in range(min(line_no, len(lines)) - 1, -1, -1):
         m = _NAMESPACE_LINE_RE.search(lines[i])
         if m:
@@ -195,7 +214,7 @@ def find_block_bounds(text: str, line_no: int) -> tuple[int, int] | None:
     opening brace (Blizzard's generated docs put each table entry on its own
     ``{`` line), then counts braces forward to the matching close.
     """
-    lines = text.splitlines()
+    lines = _lines(text)
     start_idx = None
     for i in range(min(line_no, len(lines)) - 1, -1, -1):
         if lines[i].strip() == "{":
@@ -220,7 +239,7 @@ def extract_balanced_table(text: str, line_no: int) -> str | None:
     bounds = find_block_bounds(text, line_no)
     if bounds is None:
         return None
-    lines = text.splitlines()
+    lines = _lines(text)
     return "\n".join(lines[bounds[0] : bounds[1] + 1])
 
 
@@ -599,7 +618,7 @@ def cmd_events(args: argparse.Namespace) -> int:
 
             for hit_block in dedupe_hits_by_block(hits, read_file):
                 block = "\n".join(
-                    hit_block["text"].splitlines()[
+                    _lines(hit_block["text"])[
                         hit_block["blockStart"] : hit_block["blockEnd"] + 1
                     ]
                 )

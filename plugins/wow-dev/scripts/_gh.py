@@ -271,6 +271,16 @@ def prs_for_head(branch: str, repo: str | None = None) -> list[dict]:
     return _json(argv)
 
 
+def prs_for_commit(sha: str, repo: str | None = None) -> list[dict]:
+    """Every PR, in any state, whose head commit is *sha*, whatever its branch is named.
+
+    The search also finds PRs that merely contain *sha*; the head is compared here.
+    """
+    argv = ["gh", "pr", "list", "--search", f"{sha} is:pr", "--state", "all", "--limit", "100"]
+    argv += ["--json", "number,state,headRefOid,baseRefName,mergedAt", *_repo_flag(repo)]
+    return [p for p in _json(argv) if p["headRefOid"] == sha]
+
+
 def _review_comment(raw: dict) -> dict:
     line = raw.get("line")
     return {
