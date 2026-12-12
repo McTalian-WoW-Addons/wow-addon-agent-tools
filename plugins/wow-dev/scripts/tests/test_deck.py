@@ -348,6 +348,13 @@ class TestBugs(DeckTestCase):
         obj = _helpers.json_out(self.run_deck("bugs", "--flavor", "retail", "--since", "2026-06-01", "--json"))
         self.assertEqual([m["count"] for m in obj["matching"]], [2, 3, 4])
 
+    def test_string_times_are_read_in_the_device_zone(self):
+        self.install("_retail_", bugs=bug_db({"message": "Addon: x", "stack": "", "time": "2026/06/01 12:00:00", "counter": 1}))
+        since = ("bugs", "--flavor", "retail", "--since", "2026-06-01T15:00:00Z", "--json")
+        # 12:00 at -0700 is 19:00Z (kept); 12:00 at +0000 is before 15:00Z (dropped).
+        self.assertEqual(len(_helpers.json_out(self.run_deck(*since, DECK_FAKE_UTC_OFFSET="-0700"))["matching"]), 1)
+        self.assertEqual(len(_helpers.json_out(self.run_deck(*since, DECK_FAKE_UTC_OFFSET="+0000"))["matching"]), 0)
+
     def test_matrix_reads_string_times(self):
         sv = {"AddonDB": {"global": {"testResults": {"Smoke Test": {"successes": 3, "failures": 0}}}}}
         self.install("_retail_", sv=sv, bugs=self.mixed_times())

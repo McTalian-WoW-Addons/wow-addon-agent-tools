@@ -40,6 +40,7 @@ import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -606,15 +607,15 @@ def parse_since(text: str | None) -> float | None:
     return when.timestamp()
 
 
-def _bug_time(raw: Any) -> float | None:
-    """Epoch seconds for a BugGrabber time: a number as is, an older "%Y/%m/%d %H:%M:%S" string as local time, else None."""
+def _bug_time(raw: Any, offset: Callable[[], timedelta]) -> float | None:
+    """Epoch seconds for a BugGrabber time: a number as is, an older "%Y/%m/%d %H:%M:%S" string in the device's zone, else None."""
     if isinstance(raw, bool):
         return None
     if isinstance(raw, (int, float)):
         return raw or None
     if isinstance(raw, str):
         try:
-            return datetime.strptime(raw.strip(), "%Y/%m/%d %H:%M:%S").timestamp()
+            return datetime.strptime(raw.strip(), "%Y/%m/%d %H:%M:%S").replace(tzinfo=timezone(offset())).timestamp()
         except (ValueError, OverflowError, OSError):
             return None
     return None
@@ -627,9 +628,16 @@ def collect_bugs(dev: Device, flavor: dict, matches: list[str], since: float | N
         return None
     errors = _listify(sv["BugGrabberDB"].get("errors"))
     matching = []
+    zone: list[timedelta] = []
+
+    def offset() -> timedelta:  # asked of the device only when a string time needs it
+        if not zone:
+            zone.append(dev.t.utc_offset())
+        return zone[0]
+
     for err in errors:
         text = f"{err.get('message', '')}\n{err.get('stack', '')}"
-        when = _bug_time(err.get("time"))
+        when = _bug_time(err.get("time"), offset)
         if since is not None and when is not None and when < since:
             continue
         if any(match in text for match in matches):
