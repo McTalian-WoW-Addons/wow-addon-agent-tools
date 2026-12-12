@@ -15,7 +15,7 @@
 | CI: <name>, one row per check on the head | <PASS \| FAIL \| PENDING \| SKIP> |
 | CI, when the head has none | NONE — nothing reported on <sha7> |
 
-Commit lint: rebaseValid <true \| false> · releaseType <minor \| patch \| none> · merge labels <labels>
+Commit lint: rebaseValid <true \| false> · releaseType <minor \| patch \| none> · merge labels <labels \| not used in this repo>
 
 ### Findings
 
