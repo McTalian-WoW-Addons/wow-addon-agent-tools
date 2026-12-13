@@ -1,6 +1,6 @@
 ---
 name: ingame-tests
-description: Add in-game smoke and integration tests to a WoW addon repo with LibGameTest-1.0 — embed the library for alpha builds only, lay out the GameTesting files, save results to the SavedVariables for the flavor matrix, wait for items to load, and run long checks from debug buttons. Use when a repo has no in-game tests yet or a new suite is needed.
+description: Add in-game smoke and integration tests to a WoW addon repo with LibGameTest-1.0 — embed the library for alpha builds only, lay out the GameTesting files, save results to the SavedVariables for the flavor matrix, wait for items to load, and run long checks from debug buttons. Use when a repo has no in-game tests yet or a new suite is needed. Trigger on /wow-dev:ingame-tests, or "add in-game tests", "set up LibGameTest".
 disable-model-invocation: true
 ---
 

@@ -247,10 +247,19 @@ class TestCheckFrontmatterSkill(unittest.TestCase):
         findings = doclint.check_frontmatter(Path("x.md"), "skill", fm)
         self.assertTrue(any("461" in f["excerpt"] for f in findings))
 
+    def test_description_without_trigger_clause(self):
+        fm = doclint.Frontmatter(
+            fields={"name": "x", "description": pad_to("d", 300)},
+            order=["name", "description"],
+        )
+        findings = doclint.check_frontmatter(Path("x.md"), "skill", fm)
+        self.assertEqual(len(findings), 1)
+        self.assertIn("Trigger on", findings[0]["excerpt"])
+
     def test_description_boundaries_are_clean(self):
         for n in (150, 460):
             fm = doclint.Frontmatter(
-                fields={"name": "x", "description": pad_to("d", n)},
+                fields={"name": "x", "description": "Trigger on x. " + pad_to("d", n - 14)},
                 order=["name", "description"],
             )
             findings = doclint.check_frontmatter(Path("x.md"), "skill", fm)

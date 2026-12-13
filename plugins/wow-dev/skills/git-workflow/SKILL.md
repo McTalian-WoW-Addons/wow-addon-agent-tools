@@ -7,7 +7,7 @@ description: Branch, commit-type, PR-title and merge-strategy mechanics for McTa
 
 ## Branch
 
-Never commit on `main` — the pre-commit hook blocks it.
+Never commit on `main`; the hook blocks it.
 
 ```bash
 git fetch origin && git switch -c <type>/<issue>-<slug> origin/main
@@ -21,27 +21,16 @@ Does this change touch a packaged addon directory (any `addons[].dir`)?
 uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" touches-packaged --staged
 ```
 
-| Type | Release |
+| Release | Types |
 |---|---|
-| `feat` | minor |
-| `fix` | patch |
-| `perf` | patch |
-| `locale` | patch |
-| `toc` | patch |
-| `build` | none |
-| `chore` | none |
-| `ci` | none |
-| `docs` | none |
-| `refactor` | none |
-| `style` | none |
-| `test` | none |
-| `revert` | none |
+| minor | `feat` |
+| patch | `fix` `perf` `locale` `toc` |
+| none | `build` `chore` `ci` `docs` `refactor` `style` `test` `revert` |
 
 Rules:
 
 - `packaged:false` → only `build chore ci docs refactor style test` are valid types.
-- A bug introduced and fixed on the same unreleased branch is not `fix:` — squash it
-  into the commit that introduced it, or type the fix `chore:`.
+- A bug introduced and fixed on one unreleased branch is not `fix:`: squash it, or type it `chore:`.
 - Repairing a dev tool (`.scripts/`, `_spec/`, `.github/`, `docs/`) is `build:`, never `fix:`.
 - `toc:` is only for `## Interface:` version bumps.
 
@@ -53,21 +42,20 @@ Rules:
 uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" lint-title "<title>"
 ```
 
-A commit authored by Claude ends with the `Co-Authored-By` trailer from the session's
-attribution instructions.
+A commit authored by Claude ends with the `Co-Authored-By` trailer from the session's attribution.
 
 ## Squash vs rebase
 
-Decide before the first commit: it sets which messages must parse.
+Decide before the first commit; it sets which messages must parse.
 
-- Default to rebase merge for a multi-commit branch. Every commit in the range must pass:
+- Rebase merge for a multi-commit branch: every commit must pass:
 
 ```bash
 uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" lint-commits origin/main..HEAD
 ```
 
-- Squash-merge branches: only the PR title must pass `lint-title`.
-- Before pushing a rebase branch, autosquash any `fixup!`/`wip` commits:
+- Squash merge: only the PR title must pass `lint-title`.
+- Before pushing a rebase branch, autosquash `fixup!`/`wip` commits:
 
 ```bash
 git rebase -i --autosquash origin/main
@@ -81,18 +69,16 @@ uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" create --t
 
 - PRs open as drafts (`create` adds `--draft`; `--ready` opts out).
 - Body follows `.github/pull_request_template.md` headings.
-- No test counts or pass/fail results that CI enforces, even under a template heading.
+- No test counts or pass/fail results that CI enforces.
 - `Closes #N` goes in the body only, never the title.
-- Write bodies with `--body-file`; never inline `--body`.
-- Never `gh pr comment --edit-last`.
+- Use `--body-file`, never inline `--body`; never `gh pr comment --edit-last`.
 
 ## Resolve the locale placeholder
 
-Only when the diff adds keys under `--#region next` in any addon's `enUS.lua`. Needs the PR and its
+Only when the diff adds keys under `--#region next` in an addon's `enUS.lua`. Needs the PR and its
 `release:*` label first; `next` must never merge.
 
-> **Needs `wbt` v1.9.0 or newer (`wbt locale resolve`).** If the installed `wbt` lacks it, stop
-> after step 1 and tell the user `next` is still pending.
+> Needs `wbt` v1.9.0+ (`wbt locale resolve`); without it, stop after step 1 and say `next` is pending.
 
 1. Read the label:
 
@@ -100,16 +86,15 @@ Only when the diff adds keys under `--#region next` in any addon's `enUS.lua`. N
 uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" labels <pr-number>
 ```
 
-2. `release` is `minor`, `patch` or `major` → resolve (the next version is the latest tag plus
-   that bump). One run covers one directory: run it once per `addons[].localeDir` that has an
-   `enUS.lua`. All addons release under one tag, so each resolves to the same version.
+2. `release` is `minor`, `patch` or `major` → resolve (next version = latest tag plus that bump),
+   once per `addons[].localeDir` that has an `enUS.lua`; all resolve to the same version.
 
 ```bash
 wbt locale resolve --dir <localeDir> --bump <release>
 ```
 
-3. `release` is `none` or empty → no version exists to name; do not guess. Report that new
-   keys need a publishing type (retype the PR) or the keys must wait.
+3. `release` is `none` or empty → no version to name; do not guess. Report that the PR needs a
+   publishing type or the keys must wait.
 4. Confirm no `--#region next` remains in any of those directories; if one does, stop and
    report it. `wbt locale resolve --check` also takes one `--dir` per run. Then stage each
    directory, run `/wow-dev:run-checks`, commit, push:
@@ -118,9 +103,8 @@ wbt locale resolve --dir <localeDir> --bump <release>
 git add <localeDir> && git diff --cached --stat
 ```
 
-   Stage only those `addons[].localeDir`; never `commit -a`. Commit with a
-   `chore:` subject (never `locale:`), ending with the
-   `## Message format` trailer:
+   Stage only those `addons[].localeDir`; never `commit -a`. Commit with a `chore:` subject
+   (never `locale:`), ending with the `## Message format` trailer:
 
 ```
 chore: resolve the locale next region to <version>
@@ -137,9 +121,8 @@ uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" labels <pr
 ```
 
 - `rebaseValid:false` → squash merge only.
-- `mismatchSuspected:true` → title and commits disagree on release type; fix before merge.
-- A draft is marked ready (`gh pr ready <pr-number>`) once review and CI are clean; the
-  owner decides, so ask first.
+- `mismatchSuspected:true` → title and commits disagree on release type; fix first.
+- Mark a draft ready (`gh pr ready <pr-number>`) once review and CI are clean; ask the owner first.
 
 ## Stale worktrees
 
@@ -148,26 +131,11 @@ uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/worktrees.py" swe
 ```
 
 - Dry run; read each row's reason (REFERENCE.md §worktree-sweep).
-- Add `--apply` only with the owner's OK. Allowlist the dry run only.
+- `--apply` only with the owner's OK.
 
-## Hook gates: commit, push, PR
+## Hook gates
 
-The hook (`guard_commit.py`) blocks `git commit` on any of:
-
-- **R1** current branch is `main` → create a branch first (`## Branch` above).
-- **R2** `--no-verify`/`-n` is present → not permitted.
-- **R3** untracked files sit under a packaged dir → `git add` or gitignore them first.
-- **R4** staged packaged-dir content has no fresh passing check run → run `/wow-dev:run-checks`
-  then retry.
-- **R5** `-m` type is a publishing type with no packaged file staged → use a dev type instead.
-- **R6** `git add`/`rm`/`mv` runs before `git commit` in one command → run the commit separately.
-
-It also blocks:
-
-- **R7** `gh pr create` without `--draft` → add it.
-- **R8** a literal `gh pr create`/`edit` title that fails `lint-title` → fix the title.
-- **R9** `git commit --amend` with `HEAD` on `origin/main` → make a new commit.
-- **R10** a force push over `main`/`master` or a branch tip on `origin/main` → never
-  rewrite published history.
-
-Rationale: REFERENCE.md
+`guard_commit.py` blocks a commit on `main`, with `--no-verify`, over untracked or unchecked
+packaged files, with a publishing type and no packaged file, or with staging in the same
+command; and a PR without `--draft`, a bad title, an amend of a published commit or a force
+push over `main`. A block names its rule; the rules: REFERENCE.md §Hook gates.

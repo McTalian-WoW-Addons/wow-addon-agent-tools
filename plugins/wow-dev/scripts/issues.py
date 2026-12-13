@@ -4,18 +4,17 @@
 """GitHub issues across repos: create, link parent and blockers natively, read a tracker tree.
 
 Issues are addressed as ``owner/repo#number``; no git checkout is needed.
-Every ``gh`` call goes through ``_gh`` so tests can replace it.
+Every ``gh`` call goes through the shared ``_gh`` helper so tests can replace it.
 """
 
 import argparse
-import json
 import re
-import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _common as C
+import _gh
 from pr import _lint_title
 
 _REPO = r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+"
@@ -51,24 +50,16 @@ LABEL_COLORS: dict[str, str] = {
 GREY = "ededed"
 
 
-def _gh(args: list[str]) -> subprocess.CompletedProcess[str]:
-    """Run ``gh <args>``. The only place this script talks to GitHub."""
+def _gh_ok(call, *args):
+    """Run a ``_gh`` helper that must succeed; die with FAIL otherwise."""
     try:
-        return C.run(["gh", *args], cwd=Path.cwd(), timeout=120)
-    except FileNotFoundError:
-        return subprocess.CompletedProcess(["gh", *args], 127, "", "gh not found on PATH")
+        return call(*args)
+    except _gh.GhError as exc:
+        C.die(f"{' '.join(exc.argv[1:3])} failed: {_error_text(exc)}", C.FAIL)
 
 
-def _error_text(proc: subprocess.CompletedProcess[str]) -> str:
-    return proc.stderr.strip() or proc.stdout.strip() or f"gh exited {proc.returncode}"
-
-
-def _gh_ok(args: list[str]) -> str:
-    """Return stdout of a ``gh`` call that must succeed; die with FAIL otherwise."""
-    proc = _gh(args)
-    if proc.returncode != 0:
-        C.die(f"gh {' '.join(args[:2])} failed: {_error_text(proc)}", C.FAIL)
-    return proc.stdout
+def _error_text(exc: "_gh.GhError") -> str:
+    return exc.stderr.strip() or f"gh exited {exc.returncode}"
 
 
 def _parse_repo(text: str) -> str:
@@ -90,9 +81,11 @@ def _url(ref: str) -> str:
 
 
 def _link(repo: str, number: int, flag: str, ref: str) -> dict:
-    proc = _gh(["issue", "edit", str(number), "--repo", repo, flag, _url(ref)])
-    linked = proc.returncode == 0
-    return {"ref": ref, "linked": linked, "error": None if linked else _error_text(proc)}
+    try:
+        _gh.edit_issue(repo, number, flag, _url(ref))
+    except _gh.GhError as exc:
+        return {"ref": ref, "linked": False, "error": _error_text(exc)}
+    return {"ref": ref, "linked": True, "error": None}
 
 
 def _links_ok(result: dict) -> bool:
@@ -112,13 +105,12 @@ def _print_links(result: dict) -> None:
 
 
 def _create_missing_labels(repo: str, labels: list[str]) -> None:
-    out = _gh_ok(["label", "list", "--repo", repo, "--limit", "1000", "--json", "name"])
-    have = {row["name"].lower() for row in json.loads(out or "[]")}
+    have = {name.lower() for name in _gh_ok(_gh.label_names, repo)}
     for name in labels:
         if name.lower() in have:
             continue
         color = LABEL_COLORS.get(name, GREY)
-        _gh_ok(["label", "create", "--repo", repo, name, "--color", color])
+        _gh_ok(_gh.create_label, repo, name, color)
         have.add(name.lower())
 
 
@@ -136,11 +128,7 @@ def cmd_create(args) -> int:
     if args.create_labels:
         _create_missing_labels(repo, args.label)
 
-    cmd = ["issue", "create", "--repo", repo, "--title", args.title]
-    cmd += ["--body-file", str(args.body_file.resolve())]
-    for name in args.label:
-        cmd += ["--label", name]
-    out = _gh_ok(cmd)
+    out = _gh_ok(_gh.create_issue, repo, args.title, args.body_file.resolve(), args.label)
     found = [m for line in out.splitlines() if (m := ISSUE_URL_RE.match(line.strip()))]
     if not found:
         C.die(f"gh issue create printed no issue URL: {out.strip()}", C.FAIL)
@@ -182,8 +170,7 @@ def cmd_link(args) -> int:
 
 
 def _api_list(path: str) -> list[dict]:
-    out = _gh_ok(["api", "--paginate", "--slurp", f"{path}?per_page=100"])
-    return [row for page in json.loads(out or "[]") for row in page]
+    return _gh_ok(_gh.api_rows, f"{path}?per_page=100")
 
 
 def _row_ref(row: dict) -> str:

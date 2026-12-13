@@ -260,6 +260,10 @@ def check_frontmatter(path: Path, kind: str, fm: Frontmatter | None) -> list[dic
                         f"description is {len(desc)} chars, need {lo}-{hi}",
                     )
                 )
+            if "Trigger on" not in desc and "Use proactively" not in desc:
+                out.append(
+                    _finding(path, 1, "FRONTMATTER", "description has no 'Trigger on' or 'Use proactively' clause")
+                )
         return out
 
     if kind == "agent":

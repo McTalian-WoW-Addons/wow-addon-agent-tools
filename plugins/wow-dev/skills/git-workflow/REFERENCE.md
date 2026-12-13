@@ -170,3 +170,23 @@ Limits:
   such a tree reads clean and `--apply` deletes the edits with it.
 - A restore needs the commit to still exist. After `git gc` drops a squash-merged one, fetch it
   first with `git fetch origin pull/<pr>/head`, using that removal's `pr`.
+
+## Hook gates
+
+`guard_commit.py` blocks `git commit` on any of:
+
+- **R1** current branch is `main` → create a branch first (`## Branch`).
+- **R2** `--no-verify`/`-n` is present → not permitted.
+- **R3** untracked files sit under a packaged dir → `git add` or gitignore them first.
+- **R4** staged packaged-dir content has no fresh passing check run → run `/wow-dev:run-checks`
+  then retry.
+- **R5** `-m` type is a publishing type with no packaged file staged → use a dev type instead.
+- **R6** `git add`/`rm`/`mv` runs before `git commit` in one command → run the commit separately.
+
+It also blocks:
+
+- **R7** `gh pr create` without `--draft` → add it.
+- **R8** a literal `gh pr create`/`edit` title that fails `lint-title` → fix the title.
+- **R9** `git commit --amend` with `HEAD` on `origin/main` → make a new commit.
+- **R10** a force push over `main`/`master` or a branch tip on `origin/main` → never
+  rewrite published history.
