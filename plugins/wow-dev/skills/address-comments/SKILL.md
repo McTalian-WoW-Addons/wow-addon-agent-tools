@@ -176,5 +176,5 @@ finding is fixed or shown false.
 run review.py cleanup --work WORK
 ```
 
-Call `ExitWorktree` only if stage 1 called `EnterWorktree`. Report the summary URL, the
+Call `ExitWorktree` only if stage 1 called `EnterWorktree`. In place, `cleanup` switches back to the starting branch if the tree is clean; report `branchNotRestored`. Report the summary URL, the
 pushed SHA, the CI state and every `needs owner` item.

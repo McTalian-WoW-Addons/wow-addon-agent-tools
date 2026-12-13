@@ -317,6 +317,9 @@ def checkout(root: Path, number: int, work: Path) -> dict:
     if C.is_fork_tree(root):
         tree = root
     elif not info["isFork"]:
+        start = _git(root, "branch", "--show-current").strip()
+        if start and work.is_dir() and not (work / START_BRANCH_FILE).exists():
+            (work / START_BRANCH_FILE).write_text(start + "\n", encoding="utf-8")
         _gh.checkout_pr(number)
         return {"tree": str(root), "fork": False, "sha": _git(root, "rev-parse", "HEAD").strip()}
     else:
@@ -508,6 +511,7 @@ def finish(number: int, body: str) -> dict:
 
 
 WORK_MARKER = ".wow-dev-review-work"
+START_BRANCH_FILE = ".wow-dev-start-branch"
 WORK_PREFIX = "wow-dev-review-"
 
 
@@ -575,12 +579,34 @@ def cleanup(work: Path) -> dict:
     """Remove a directory ``make_work`` created, read-only entries included
     (Go's module cache). Nothing outside it is touched."""
     path = _own_work(work)
+    restored = _restore_branch(path)
     parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
         _remove(path.name, parent)
     finally:
         os.close(parent)
-    return {"removed": str(path)}
+    return {"removed": str(path)} | restored
+
+
+def _restore_branch(path: Path) -> dict:
+    """Switch the current checkout back to the branch ``checkout`` started on, only
+    when the tree is clean; a dirty tree is left alone and reported."""
+    record = path / START_BRANCH_FILE
+    try:
+        if not stat.S_ISREG(record.lstat().st_mode):
+            return {}
+        branch = record.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return {}
+    root = Path.cwd()
+    if not branch or _git(root, "branch", "--show-current").strip() == branch:
+        return {}
+    if _git(root, "status", "--porcelain").strip():
+        return {"branchNotRestored": branch, "why": "the working tree has changes"}
+    proc = subprocess.run(["git", "switch", "--quiet", branch], cwd=root, capture_output=True)
+    if proc.returncode != 0:
+        return {"branchNotRestored": branch, "why": proc.stderr.decode("utf-8", "replace").strip()}
+    return {"branchRestored": branch}
 
 
 def abort(number: int) -> dict:

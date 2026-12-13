@@ -220,20 +220,33 @@ class LocalTransport(Transport):
         return parse_utc_offset(self.fake_utc_offset)
 
 
+SSH_FAILED = 3  # ssh itself could not run the command (exit 255)
+COMMAND_FAILED = 4  # the command ran and failed in a way that is not "no match" or "missing"
+UNPARSEABLE = 5  # a saved-variables file was read but is not valid Lua
+
+
 class SshTransport(Transport):
     def __init__(self, host: str) -> None:
         self.host = host
 
     def _ssh(self, command: str, data: bytes | None = None) -> subprocess.CompletedProcess:
-        return subprocess.run(
+        proc = subprocess.run(
             ["ssh", "-o", "BatchMode=yes", self.host, command],
             input=data,
             capture_output=True,
         )
+        if proc.returncode == 255:
+            detail = proc.stderr.decode(errors="replace").strip()
+            C.die(f"ssh to {self.host} failed: {detail or 'no detail'}", SSH_FAILED)
+        return proc
 
     def read(self, path: str) -> bytes | None:
         proc = self._ssh(f"cat -- {shlex.quote(path)}")
-        return proc.stdout if proc.returncode == 0 else None
+        if proc.returncode == 0:
+            return proc.stdout
+        if proc.returncode == 1:
+            return None  # cat: no such file
+        C.die(f"reading {path} on {self.host} failed (exit {proc.returncode}): {proc.stderr.decode(errors='replace').strip()}", COMMAND_FAILED)
 
     def write(self, path: str, data: bytes) -> None:
         parent = os.path.dirname(path) or "."
@@ -281,6 +294,8 @@ class SshTransport(Transport):
 
     def processes(self) -> list[str]:
         proc = self._ssh("pgrep -a -i wow")
+        if proc.returncode not in (0, 1):  # 1 is pgrep's "nothing matched"
+            C.die(f"pgrep on {self.host} failed (exit {proc.returncode}): {proc.stderr.decode(errors='replace').strip()}", COMMAND_FAILED)
         return [ln for ln in proc.stdout.decode(errors="replace").splitlines() if ln]
 
     def mtime(self, path: str) -> float | None:
@@ -396,7 +411,10 @@ class Device:
         raw = self.t.read(self.sv_path(flavor, name))
         if raw is None:
             return None
-        return luatable.loads(raw.decode("utf-8", errors="replace"))
+        try:
+            return luatable.loads(raw.decode("utf-8", errors="replace"))
+        except luatable.LuaSyntaxError as exc:
+            C.die(f"{self.sv_path(flavor, name)} is not valid Lua ({exc}); it may be truncated", UNPARSEABLE)
 
     def installed_version(self, flavor: dict, addon: str | None = None) -> str | None:
         name = addon or self.addon
@@ -628,6 +646,7 @@ def collect_bugs(dev: Device, flavor: dict, matches: list[str], since: float | N
         return None
     errors = _listify(sv["BugGrabberDB"].get("errors"))
     matching = []
+    undated = 0
     zone: list[timedelta] = []
 
     def offset() -> timedelta:  # asked of the device only when a string time needs it
@@ -641,6 +660,8 @@ def collect_bugs(dev: Device, flavor: dict, matches: list[str], since: float | N
         if since is not None and when is not None and when < since:
             continue
         if any(match in text for match in matches):
+            if since is not None and when is None:
+                undated += 1
             try:
                 iso = datetime.fromtimestamp(when, timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ") if when else None
             except (ValueError, OverflowError, OSError):
@@ -648,7 +669,7 @@ def collect_bugs(dev: Device, flavor: dict, matches: list[str], since: float | N
             matching.append(
                 {"time": iso, "count": err.get("counter"), "message": str(err.get("message", ""))[:300]}
             )
-    return {"total": len(errors), "matching": matching}
+    return {"total": len(errors), "matching": matching, "undated": undated}
 
 
 def cmd_results(args: argparse.Namespace) -> int:
@@ -691,6 +712,8 @@ def cmd_bugs(args: argparse.Namespace) -> int:
         print(f"{o['flavor']}: {o['total']} error(s) saved, {len(o['matching'])} mention {o['match']!r}")
         for m in o["matching"]:
             print(f"  [{m['time']}] x{m['count']} {m['message']}")
+        if o["undated"]:
+            print(f"  {o['undated']} of these have no readable time and were not filtered by --since")
 
     C.emit(obj, args.json, _text)
     return C.OK if not bugs["matching"] else C.FAIL
@@ -898,6 +921,7 @@ def cmd_matrix(args: argparse.Namespace) -> int:
                 "saved": results is not None,
                 "suites": suites,
                 "bugs": None if bugs is None else len(bugs["matching"]),
+                "bugsUndated": 0 if bugs is None else bugs["undated"],
             }
         )
     ok = all(
@@ -913,6 +937,8 @@ def cmd_matrix(args: argparse.Namespace) -> int:
             parts = [f"{n} {s['successes']}/{s['failures']}" for n, s in sorted(r["suites"].items())]
             bugs = "n/a" if r["bugs"] is None else str(r["bugs"])
             print(f"{r['flavor']:16} " + " | ".join(parts) + f" | errors naming the addon: {bugs}")
+            if r["bugsUndated"]:
+                print(f"{'':16} {r['bugsUndated']} of those have no readable time and were not filtered by --since")
         print("all clean" if o["ok"] else "needs attention")
 
     C.emit({"addon": dev.addon, "flavors": rows, "ok": ok}, args.json, _text)
