@@ -566,6 +566,9 @@ def read_fanouts(work: Path, passes: int, tree: str) -> tuple[dict, list[dict]]:
         for key in FANOUT_KEYS:
             for row in data[key]:
                 _check_row(path, key, row)
+        # Absent in a result from before the merge pass.
+        if not isinstance(data.get("merge", {}), dict) or not isinstance(data.get("merge", {}).get("status", ""), str):
+            C.die(f"{path}: merge needs a status string", C.USAGE)
         for key in FANOUT_KEYS:
             data[key] = [_redact_row(row, tree) for row in data[key]]
             joined[key] += data[key]
@@ -633,6 +636,25 @@ def moved_where(tree: str, old: str, new: str, where: str) -> str:
     return f"{path}:{line + offset}"
 
 
+def _names(*cells: str) -> str:
+    """The sorted union of ``, ``-joined names, so one merge reads the same each round."""
+    return ", ".join(sorted({n for c in cells for n in c.split(", ") if n}))
+
+
+def _merged(members: list[dict]) -> dict:
+    """One row for findings the merge pass found to share a cause: the highest
+    severity, every reviewer and location, and the fix of each distinct one. The
+    row is worded after its most severe member, so it reads the same each round."""
+    first = sorted(members, key=lambda m: (-_RANK.index(m["severity"]), m["where"]))[0]
+    fixes = list(dict.fromkeys(m["fix"] for m in members))
+    return first | {
+        "severity": max((m["severity"] for m in members), key=_RANK.index),
+        "reviewer": _names(*(m["reviewer"] for m in members)),
+        "where": _names(*(m["where"] for m in members)),
+        "fix": " / ".join(fixes),
+    }
+
+
 def _key(f: dict) -> tuple[str, str, str]:
     """Two findings with one key are the same finding."""
     return f["reviewer"], f["where"], " ".join(f["problem"].lower().split()).rstrip(".!?;:,")
@@ -688,7 +710,7 @@ def standing_findings(
         for f in _carried({"findings": [r for r in prior.get("dismissed", []) if r.get("reviewer") != MECHANICAL]})
     ]
     for f in carried:
-        f["where"] = moved_where(tree, prior["reviewedSha"], sha, f["where"])
+        f["where"] = ", ".join(moved_where(tree, prior["reviewedSha"], sha, w) for w in f["where"].split(", "))
     # Mechanical rows are measured again; resolving one means nothing.
     measured = {
         (r.get("where"), r.get("problem")): r.get("id", "")
@@ -703,33 +725,62 @@ def standing_findings(
     ]
     last_id = max([prior.get("lastId", 0), *(_number(r.get("id", "")) for r in rows)])
 
-    fresh: list[tuple[dict, bool]] = []
+    # (row, from an earlier pass, keys of the findings it merges)
+    fresh: list[tuple[dict, bool, list[tuple]]] = []
+    merges: dict[str, str] = {}
     for n, (result, pass_sha) in enumerate(zip(results, scope_["passShas"]), 1):
         # Only an earlier pass can have been overtaken by a later commit.
         earlier = n < len(results)
+        groups: dict[int, list[dict]] = {}
         for f in result["findings"]:
             row = _finding(f["reviewer"], f["severity"], _where(f), f["problem"], f["fix"])
             row["where"] = moved_where(tree, pass_sha, sha, row["where"])
-            fresh.append((row, earlier))
-        fresh += [(row, earlier) for row in _false_claims(result["claims"])]
+            if isinstance(f.get("group"), int) and not isinstance(f["group"], bool):
+                groups.setdefault(f["group"], []).append(row | {"why": f.get("mergeWhy", "")})
+            else:
+                fresh.append((row, earlier, []))
+        for members in groups.values():
+            if len(members) == 1:
+                fresh.append((members[0], earlier, []))
+                continue
+            row = _merged(members)
+            why = next((m["why"] for m in members if m["why"]), "")
+            row.pop("why", None)
+            merges[_key(row)] = why
+            fresh.append((row, earlier, [_key(m) for m in members]))
+        fresh += [(row, earlier, []) for row in _false_claims(result["claims"])]
     fresh += [
-        (_finding(ORCHESTRATOR, f["severity"], _where(f), f["problem"], f["fix"]), False)
+        (_finding(ORCHESTRATOR, f["severity"], _where(f), f["problem"], f["fix"]), False, [])
         for f in own["findings"]
     ]
 
     known = {_key(f): f for f in carried if f["id"] not in resolved}
     resolvable = {f["id"] for f in carried}
+    notes_merge: list[tuple[str, str]] = []
     numbered = []
-    for f, earlier in fresh:
-        row = known.get(_key(f))
+    retired: dict[str, str] = {}
+    for f, earlier, members in fresh:
+        # A merge that takes in a finding a carried row already holds keeps that row's id
+        # (the lowest, when it holds several): ids are never reused, so the others retire.
+        hits = list({h["id"]: h for h in (known[k] for k in dict.fromkeys([_key(f), *members]) if k in known)}.values())
+        row = min(hits, key=lambda h: _number(h["id"]), default=None)
         if row is None:
             last_id += 1
             row = known[_key(f)] = f | {"id": f"F{last_id}"}
             numbered.append(row)
             if earlier:
                 resolvable.add(row["id"])
+            if _key(f) in merges and merges[_key(f)]:
+                notes_merge.append((row["id"], merges[_key(f)]))
             continue
-        row["severity"] = max(row["severity"], f["severity"], key=_RANK.index)
+        for other in hits:
+            if other is not row:
+                retired[other["id"]] = row["id"]
+        if members or len(hits) > 1:
+            row["reviewer"] = _names(row["reviewer"], f["reviewer"], *(h["reviewer"] for h in hits))
+            row["where"] = _names(row["where"], f["where"], *(h["where"] for h in hits))
+            row["fix"] = " / ".join(dict.fromkeys([*row["fix"].split(" / "), *f["fix"].split(" / ")]))
+        row["severity"] = max(row["severity"], f["severity"], *(h["severity"] for h in hits), key=_RANK.index)
         if not earlier and row in numbered:
             resolvable.discard(row["id"])
     for f in _mechanical_findings(mech, scope_["base"]):
@@ -744,8 +795,11 @@ def standing_findings(
         C.die(f"orchestrator.json cannot resolve {', '.join(unknown)}: not a carried finding", C.USAGE)
     notes = [f"{verify._cell(key)} resolved: {verify._cell(why)}" for key, why in resolved.items()]
     notes += [f"{i} not dismissed: not a finding of the previous report" for i in dict.fromkeys(ignored)]
+    notes += [f"{old} merged into {new}: one cause" for old, new in retired.items()]
+    for finding_id, why in notes_merge:
+        notes.append(f"{finding_id} merges findings that share one cause: {WITHHELD if _cites_private(why, tree) else verify._cell(_clean(why, tree))}")
     standing, accepted = [], []
-    for f in (f for f in [*carried, *numbered] if f["id"] not in resolved):
+    for f in (f for f in [*carried, *numbered] if f["id"] not in resolved and f["id"] not in retired):
         held = dismissed.get(f["id"])
         if held and _RANK.index(f["severity"]) <= _RANK.index(_SEVERITIES.get(held["sev"], "info")):
             accepted.append(f | {"by": held["by"], "reason": held["reason"]})
@@ -1033,6 +1087,8 @@ def render(work: Path) -> dict:
         skipped_lines = [f"all reviewers — {nothing}"]
         notes.insert(0, f"Nothing changed since {since[:7]}: findings and plan are carried over.")
     notes += [cell(n) for n in own["notes"]]
+    if any(r.get("merge", {}).get("status") == "failed" for r in results):
+        notes.append("The merge pass failed: findings that share one cause may be listed separately.")
     notes += [
         f"Not adjudicated, so it stands: {cell(u['reviewer'])} — {cell(u['problem'])}"
         for u in fanout["unadjudicated"]
