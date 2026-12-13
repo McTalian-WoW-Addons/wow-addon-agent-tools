@@ -455,6 +455,12 @@ class FanoutTests(unittest.TestCase):
         self.assertIn("needs an arg", call["prompt"])
         self.assertNotIn("TREE", call["prompt"])
 
+    def test_two_findings_can_merge_but_a_group_of_all_three_cannot(self) -> None:
+        two = {LUA: report(finding(5, "a"), finding(6, "b"))}
+        result = self.run_fanout({**two, "merge": {"groups": [{"ids": [1, 2], "why": "x"}]}}, LUA, merge=True)["result"]
+        self.assertEqual(result["merge"]["status"], "merged")
+        self.assertEqual([f["group"] for f in result["findings"]], [1, 1])
+
     def test_no_group_leaves_findings_separate(self) -> None:
         result = self.merge_run({"groups": []})["result"]
         self.assertEqual(result["merge"]["status"], "none")

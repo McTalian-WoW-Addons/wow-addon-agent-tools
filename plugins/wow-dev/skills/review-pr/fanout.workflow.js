@@ -207,7 +207,7 @@ ${data('Findings', JSON.stringify(list.map((f, i) => ({ id: i + 1, reviewer: f.r
 - Each id is in at most one group. Return no groups when nothing shares a cause.`
 
 // Marks each member of a valid group with `group` and `mergeWhy`. A group that is not an object, is
-// too small, holds every finding, repeats an id used by an earlier group, or names an unknown id is
+// too small, holds every finding of a round of more than two, repeats an id used by an earlier group, or names an unknown id is
 // ignored whole.
 const applyMerge = (list, res) => {
   const used = new Set()
@@ -216,7 +216,7 @@ const applyMerge = (list, res) => {
     if (!g || typeof g !== 'object') continue
     const ids = [...new Set(Array.isArray(g.ids) ? g.ids : [])]
     const why = String(g.why || '').trim()
-    if (ids.length < 2 || ids.length >= list.length || !why || ids.some((i) => !Number.isInteger(i) || i < 1 || i > list.length || used.has(i))) continue
+    if (ids.length < 2 || (list.length > 2 && ids.length >= list.length) || !why || ids.some((i) => !Number.isInteger(i) || i < 1 || i > list.length || used.has(i))) continue
     ids.forEach((i) => used.add(i))
     ids.forEach((i) => Object.assign(list[i - 1], { group: groups.length + 1, mergeWhy: why }))
     groups.push({ ids, why })
