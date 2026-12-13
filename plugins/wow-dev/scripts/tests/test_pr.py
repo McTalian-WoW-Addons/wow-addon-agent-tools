@@ -317,6 +317,28 @@ class TestLintCommits(unittest.TestCase):
         self.assertEqual(cp.returncode, 0, cp.stderr)
         self.assertEqual([c["subject"] for c in _helpers.json_out(cp)["commits"]], ["docs: add b"])
 
+    def test_an_empty_commit_in_the_pr_is_linted_when_the_base_holds_one(self):
+        root = _addon_repo(commits=[{"message": "chore: init"}])
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+
+        def git(*a):
+            _helpers.subprocess.run(
+                ["git", "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                cwd=str(root), check=True, capture_output=True,
+            )
+
+        git("checkout", "-q", "-b", "topic")
+        git("commit", "-q", "--allow-empty", "-m", "feat: nothing packaged")
+        git("checkout", "-q", "main")
+        git("commit", "-q", "--allow-empty", "-m", "chore: empty on main")
+        git("checkout", "-q", "topic")
+        cp = _helpers.run_script("pr.py", "lint-commits", "main..topic", "--json", cwd=root)
+        out = _helpers.json_out(cp)
+        self.assertEqual([c["subject"] for c in out["commits"]], ["feat: nothing packaged"])
+        self.assertIn("publishing-type-without-packaged-change", out["commits"][0]["mismatch"])
+        self.assertFalse(out["rebaseValid"])
+        self.assertEqual(out["releaseType"], "minor")
+
     def test_empty_range_is_valid_and_publishes_nothing(self):
         root = _addon_repo(commits=[{"message": "chore: init"}])
         self.addCleanup(shutil.rmtree, root, ignore_errors=True)

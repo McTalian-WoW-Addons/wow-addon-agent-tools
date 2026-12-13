@@ -128,8 +128,20 @@ def cmd_lint_commits(args, root: Path) -> int:
     else:
         spec = [args.range]
     proc = C.run(["git", "log", "--format=%H%x1f%s", *spec], cwd=root)
+    listed = _lines(proc.stdout)
+    if spec != [args.range]:
+        # Every empty commit has the same patch, so --cherry-pick cannot tell them apart: keep them all.
+        every = _lines(C.run(["git", "log", "--format=%H%x1f%s", f"{base}..{head}"], cwd=root).stdout)
+        have = {line.partition("\x1f")[0] for line in listed}
+        empty = [
+            line
+            for line in every
+            if line.partition("\x1f")[0] not in have
+            and not _lines(C.git("diff-tree", "--no-commit-id", "--name-only", "-r", "--root", line.partition("\x1f")[0], cwd=root))
+        ]
+        listed = [line for line in every if line in listed or line in empty]
     commits = []
-    for line in _lines(proc.stdout):
+    for line in listed:
         sha, _, subject = line.partition("\x1f")
         m = TITLE_RE.match(subject)
         type_ = m.group(1) if m else None
