@@ -614,6 +614,36 @@ class TestCommitPush(unittest.TestCase):
         self.assertEqual(cp.returncode, 1)
         self.assertIn("git commit failed", cp.stderr)
 
+    def test_other_staged_files_are_refused_and_the_named_paths_unstaged(self):
+        self._git("switch", "-c", "docs/other")
+        (self.root / "other.md").write_text("x\n", encoding="utf-8")
+        self._git("add", "other.md")
+        before = self._git("rev-parse", "HEAD")
+        cp = self._run()
+        self.assertEqual(cp.returncode, 1)
+        self.assertIn("other.md", cp.stderr)
+        self.assertEqual(self._git("rev-parse", "HEAD"), before)
+        self.assertEqual(self._git("diff", "--cached", "--name-only"), "other.md")
+
+    def test_paths_are_literal_not_globs(self):
+        self._git("switch", "-c", "docs/glob")
+        before = self._git("rev-parse", "HEAD")
+        cp = _helpers.run_script("pr.py", "commit-push", "-m", "docs: x", "*.md", cwd=self.root)
+        self.assertEqual(cp.returncode, 1)
+        self.assertEqual(self._git("rev-parse", "HEAD"), before)
+        self.assertEqual(self._git("diff", "--cached", "--name-only"), "")
+
+    def test_a_guard_block_unstages_the_named_paths(self):
+        cp = self._run()
+        self.assertEqual(cp.returncode, 1)
+        self.assertEqual(self._git("diff", "--cached", "--name-only"), "")
+
+    def test_remote_starting_with_a_dash_is_refused(self):
+        self._git("switch", "-c", "docs/dash")
+        cp = self._run("--remote=--force")
+        self.assertEqual(cp.returncode, 2)
+        self.assertEqual(self._git("log", "--oneline", "-1").split(" ", 1)[1], "chore: init")
+
 
 if __name__ == "__main__":
     unittest.main()

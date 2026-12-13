@@ -9,6 +9,7 @@ docs/agent/decisions.md-style rationale (none lives here on purpose).
 
 import argparse
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -325,13 +326,33 @@ def cmd_commit_push(args, root: Path) -> int:
         commit += ["-m", message]
     push = ["git", "push", "--set-upstream", args.remote, "HEAD"]
 
-    proc = C.run(["git", "add", "--", *args.paths], cwd=root)
+    if args.remote.startswith("-"):
+        C.die(f"not a remote name: {args.remote}", C.USAGE)
+    # Names are files, not pathspecs: no globs, no ':' magic.
+    env = dict(os.environ, GIT_LITERAL_PATHSPECS="1")
+
+    def unstage() -> None:
+        C.run(["git", "restore", "--staged", "--", *args.paths], cwd=root, env=env)
+
+    proc = C.run(["git", "add", "--", *args.paths], cwd=root, env=env)
     if proc.returncode != 0:
+        unstage()
         C.die(f"git add failed: {proc.stderr.strip()}", C.FAIL)
+    # The guard judges the whole index, so it must hold only the named paths.
+    staged = C.run(["git", "diff", "--cached", "--name-only", "-z"], cwd=root).stdout.split("\0")
+    wanted = [p.rstrip("/") for p in args.paths]
+    extra = [f for f in staged if f and not any(f == w or f.startswith(w + "/") for w in wanted)]
+    if extra:
+        unstage()
+        C.die(f"other files are already staged: {', '.join(extra)}", C.FAIL)
     for argv in (commit, push):
         # The commit is judged after staging (the checks record is compared with the
         # staged files); the push is judged only once the commit exists.
-        _guard(shlex.join(argv), root)
+        try:
+            _guard(shlex.join(argv), root)
+        except SystemExit:
+            unstage()
+            raise
         proc = C.run(argv, cwd=root)
         if proc.returncode != 0:
             C.die(f"git {argv[1]} failed: {(proc.stderr or proc.stdout).strip()}", C.FAIL)
