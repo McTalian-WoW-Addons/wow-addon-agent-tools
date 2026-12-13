@@ -1,6 +1,5 @@
 import os
 import shutil
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -620,122 +619,6 @@ class TestCreate(unittest.TestCase):
             cwd=self.root,
         )
         self.assertEqual(cp.returncode, C.USAGE)
-
-
-class TestCommitPush(unittest.TestCase):
-    def setUp(self):
-        self.root = _addon_repo(commits=[{"add": ["Makefile", "Addon/Addon.toc", "Addon/Core.lua"], "message": "chore: init"}])
-        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
-        remote = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, remote, ignore_errors=True)
-        self.remote = remote
-        subprocess.run(["git", "init", "--bare", "-b", "main", str(remote)], check=True, capture_output=True)
-        self._git("remote", "add", "origin", str(remote))
-        self._git("push", "origin", "main")
-        (self.root / "notes.md").write_text("hi\n", encoding="utf-8")
-
-    def _git(self, *args, cwd=None):
-        return subprocess.run(
-            ["git", *args], cwd=str(cwd or self.root), check=True, capture_output=True, text=True
-        ).stdout.strip()
-
-    def _run(self, *extra):
-        return _helpers.run_script(
-            "pr.py", "commit-push", "-m", "docs: add notes", "-m", "trailer", *extra, "notes.md", cwd=self.root
-        )
-
-    def test_stages_commits_and_pushes_a_branch(self):
-        self._git("switch", "-c", "docs/notes")
-        cp = self._run("--json")
-        self.assertEqual(cp.returncode, 0, cp.stderr)
-        self.assertEqual(self._git("log", "-1", "--format=%B").split("\n")[0], "docs: add notes")
-        self.assertEqual(self._git("rev-parse", "HEAD"), self._git("rev-parse", "docs/notes", cwd=self.remote))
-
-    def test_guard_blocks_a_commit_on_main_and_nothing_is_committed_or_pushed(self):
-        before = self._git("rev-parse", "HEAD")
-        cp = self._run()
-        self.assertEqual(cp.returncode, 1)
-        self.assertIn("R1", cp.stderr)
-        self.assertEqual(self._git("rev-parse", "HEAD"), before)
-        self.assertEqual(self._git("rev-parse", "main", cwd=self.remote), before)
-
-    def test_nothing_to_commit_fails(self):
-        self._git("switch", "-c", "docs/none")
-        cp = _helpers.run_script("pr.py", "commit-push", "-m", "docs: x", "Makefile", cwd=self.root)
-        self.assertEqual(cp.returncode, 1)
-        self.assertIn("git commit failed", cp.stderr)
-
-    def test_other_staged_files_are_refused_and_the_named_paths_unstaged(self):
-        self._git("switch", "-c", "docs/other")
-        (self.root / "other.md").write_text("x\n", encoding="utf-8")
-        self._git("add", "other.md")
-        before = self._git("rev-parse", "HEAD")
-        cp = self._run()
-        self.assertEqual(cp.returncode, 1)
-        self.assertIn("other.md", cp.stderr)
-        self.assertEqual(self._git("rev-parse", "HEAD"), before)
-        self.assertEqual(self._git("diff", "--cached", "--name-only"), "other.md")
-
-    def test_paths_are_literal_not_globs(self):
-        self._git("switch", "-c", "docs/glob")
-        before = self._git("rev-parse", "HEAD")
-        cp = _helpers.run_script("pr.py", "commit-push", "-m", "docs: x", "*.md", cwd=self.root)
-        self.assertEqual(cp.returncode, 1)
-        self.assertEqual(self._git("rev-parse", "HEAD"), before)
-        self.assertEqual(self._git("diff", "--cached", "--name-only"), "")
-
-    def test_a_guard_block_unstages_the_named_paths(self):
-        cp = self._run()
-        self.assertEqual(cp.returncode, 1)
-        self.assertEqual(self._git("diff", "--cached", "--name-only"), "")
-
-    def test_remote_starting_with_a_dash_is_refused(self):
-        self._git("switch", "-c", "docs/dash")
-        cp = self._run("--remote=--force")
-        self.assertEqual(cp.returncode, 2)
-        self.assertEqual(self._git("log", "--oneline", "-1").split(" ", 1)[1], "chore: init")
-
-    def _commit_push(self, *paths):
-        return _helpers.run_script("pr.py", "commit-push", "-m", "docs: add notes", *paths, cwd=self.root)
-
-    def test_every_spelling_of_a_named_path_commits(self):
-        spellings = {
-            "dot-slash": lambda: ["./notes.md"],
-            "subdirectory": lambda: ["sub/a.md"],
-            "directory": lambda: ["sub"],
-            "dot": lambda: ["."],
-            "absolute": lambda: [str(self.root / "notes.md")],
-        }
-        for name, paths in spellings.items():
-            with self.subTest(name):
-                self._git("switch", "-q", "-c", f"docs/{name}", "main")
-                (self.root / "sub").mkdir(exist_ok=True)
-                if name in ("subdirectory", "directory"):
-                    (self.root / "sub" / "a.md").write_text(name, encoding="utf-8")
-                cp = self._commit_push(*paths())
-                self.assertEqual(cp.returncode, 0, cp.stderr)
-                self.assertEqual(self._git("rev-parse", "HEAD"), self._git("rev-parse", f"docs/{name}", cwd=self.remote))
-                self._git("switch", "-q", "main")
-                self._git("reset", "-q", "--hard", "origin/main")
-                (self.root / "notes.md").write_text("hi\n", encoding="utf-8")
-
-    def test_a_staged_rename_is_refused_when_only_the_new_name_is_named(self):
-        self._git("switch", "-c", "docs/rename")
-        (self.root / "old.md").write_text("old\n", encoding="utf-8")
-        self._git("add", "old.md")
-        self._git("commit", "-q", "-m", "docs: old")
-        self._git("mv", "old.md", "new.md")
-        before = self._git("rev-parse", "HEAD")
-        cp = self._commit_push("new.md")
-        self.assertEqual(cp.returncode, 1)
-        self.assertIn("old.md", cp.stderr)
-        self.assertEqual(self._git("rev-parse", "HEAD"), before)
-
-    def test_entries_staged_before_the_call_stay_staged_when_it_fails(self):
-        self._git("add", "notes.md")
-        cp = self._commit_push("notes.md")  # on main: the guard blocks
-        self.assertEqual(cp.returncode, 1)
-        self.assertEqual(self._git("diff", "--cached", "--name-only"), "notes.md")
 
 
 if __name__ == "__main__":

@@ -96,16 +96,21 @@ wbt locale resolve --dir <localeDir> --bump <release>
 3. `release` is `none` or empty → no version to name; do not guess. Report that the PR needs a
    publishing type or the keys must wait.
 4. Confirm no `--#region next` remains in any of those directories; if one does, stop and
-   report it. `wbt locale resolve --check` also takes one `--dir` per run. Run
-   `/wow-dev:run-checks`, then stage those `localeDir` paths, commit and push in one call
-   (a `chore:` subject, never `locale:`; the second `-m` is the `## Message format` trailer):
+   report it. `wbt locale resolve --check` also takes one `--dir` per run. Then stage each
+   directory, run `/wow-dev:run-checks`, commit, push:
 
 ```bash
-uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" commit-push -m "chore: resolve the locale next region to <version>" -m "<trailer>" <localeDir>...
+git add <localeDir> && git diff --cached --stat
 ```
 
-   `commit-push` stages only the named paths, never force-pushes, and the guard judges its
-   commit and push (REFERENCE.md §Hook gates).
+   Stage only those `addons[].localeDir`; never `commit -a`. Commit with a `chore:` subject
+   (never `locale:`), ending with the `## Message format` trailer:
+
+```
+chore: resolve the locale next region to <version>
+```
+
+   Then `git push`.
 
 Hooks and CI do not block a leftover `next` in every repo: REFERENCE.md §Locale checks.
 

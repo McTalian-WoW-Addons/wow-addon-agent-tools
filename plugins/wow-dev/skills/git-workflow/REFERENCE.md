@@ -190,9 +190,3 @@ It also blocks:
 - **R9** `git commit --amend` with `HEAD` on `origin/main` → make a new commit.
 - **R10** a force push over `main`/`master` or a branch tip on `origin/main` → never
   rewrite published history.
-
-`pr.py commit-push -m <subject> [-m <paragraph>...] <path>...` runs `git add`, `git commit`
-and `git push --set-upstream origin HEAD`. It feeds each git command to `guard_commit.py` before
-running it, so R1–R5 and R9–R10 apply as for a typed command; R6 does not, because the staging
-is the script's own and happens before the commit is judged. A block stops the run with the
-rule's message.
