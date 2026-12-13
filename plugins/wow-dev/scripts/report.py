@@ -636,22 +636,34 @@ def moved_where(tree: str, old: str, new: str, where: str) -> str:
     return f"{path}:{line + offset}"
 
 
-def _names(*cells: str) -> str:
-    """The sorted union of ``, ``-joined names, so one merge reads the same each round."""
-    return ", ".join(sorted({n for c in cells for n in c.split(", ") if n}))
+MERGED = "merged#"
+
+
+def _is_merged(f: dict) -> bool:
+    """Whether the row is a merge. Only this code writes a reviewer cell that starts so:
+    a reviewer is a registered name, and no file name or problem text reaches that cell."""
+    return f["reviewer"].startswith(MERGED)
+
+
+def _member(m: dict) -> str:
+    file = re.sub(r":\d+$", "", m["where"])
+    return "\0".join((m["reviewer"], file, " ".join(m["problem"].lower().split()).rstrip(".!?;:,")))
 
 
 def _merged(members: list[dict]) -> dict:
     """One row for findings the merge pass found to share a cause: the highest
-    severity, every reviewer and location, and the fix of each distinct one. The
-    row is worded after its most severe member, so it reads the same each round."""
+    severity, every location, and the fix of each distinct one. The row is worded
+    after its most severe member. Its reviewer cell starts with ``merged#`` and a
+    digest of every member (reviewer, file, problem), so two merges with different
+    members never share a key, and no single finding's key can equal a merge's."""
     first = sorted(members, key=lambda m: (-_RANK.index(m["severity"]), m["where"]))[0]
-    fixes = list(dict.fromkeys(m["fix"] for m in members))
+    digest = hashlib.sha256("\n".join(sorted(_member(m) for m in members)).encode()).hexdigest()[:8]
+    names = ", ".join(sorted({m["reviewer"] for m in members}))
     return first | {
         "severity": max((m["severity"] for m in members), key=_RANK.index),
-        "reviewer": _names(*(m["reviewer"] for m in members)),
-        "where": _names(*(m["where"] for m in members)),
-        "fix": " / ".join(fixes),
+        "reviewer": f"{MERGED}{digest}: {names}",
+        "where": ", ".join(sorted({m["where"] for m in members})),
+        "fix": " / ".join(dict.fromkeys(m["fix"] for m in members)),
     }
 
 
@@ -710,7 +722,9 @@ def standing_findings(
         for f in _carried({"findings": [r for r in prior.get("dismissed", []) if r.get("reviewer") != MECHANICAL]})
     ]
     for f in carried:
-        f["where"] = ", ".join(moved_where(tree, prior["reviewedSha"], sha, w) for w in f["where"].split(", "))
+        # Only a merge names several locations.
+        places = f["where"].split(", ") if _is_merged(f) else [f["where"]]
+        f["where"] = ", ".join(moved_where(tree, prior["reviewedSha"], sha, w) for w in places)
     # Mechanical rows are measured again; resolving one means nothing.
     measured = {
         (r.get("where"), r.get("problem")): r.get("id", "")
