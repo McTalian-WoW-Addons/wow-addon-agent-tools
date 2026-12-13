@@ -959,6 +959,24 @@ class MergedFindingTests(RoundTestCase):
         result, _ = self.round_again(body, self.unmerged())
         self.assertEqual([f["id"] for f in result["findings"]], ["F1", "F2", "F3"])
 
+    def same_spot_group(self) -> dict:
+        rows = [found("p1", 1) | {"file": "a.lua"}, found("p2", 1, severity="should") | {"file": "a.lua"}]
+        return fanout(findings=[r | {"group": 1, "mergeWhy": "x"} for r in rows])
+
+    def test_a_group_at_one_reviewer_and_location_stays_separate_findings(self):
+        first = fanout(findings=[found("p1", 1) | {"file": "a.lua"}])
+        for extra, expected in (([], "changes"), ([self.dismiss()], "changes")):
+            with self.subTest(dismissed=bool(extra)):
+                result, _ = self.round_with(*extra, first=first, new=self.same_spot_group())
+                self.assertEqual(result["verdict"], expected)
+                self.assertIn("p2", [f["problem"] for f in result["findings"]])
+                self.assertEqual(len(result["findings"]), 2 - len(extra))
+
+    def test_two_reviewers_at_one_location_still_merge(self):
+        rows = [found("p1", 1) | {"file": "a.lua"}, found("p1 again", 1, reviewer=self.CALLEE) | {"file": "a.lua"}]
+        result, _ = self.first_round(fanout(findings=[r | {"group": 1, "mergeWhy": "x"} for r in rows]))
+        self.assertEqual(len(result["findings"]), 1)
+
 
 class PrivatePathTests(RoundTestCase):
     def test_a_claim_proved_from_a_private_file_is_unproven_and_says_nothing(self):

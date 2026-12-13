@@ -461,6 +461,12 @@ class FanoutTests(unittest.TestCase):
         self.assertEqual(result["merge"]["status"], "merged")
         self.assertEqual([f["group"] for f in result["findings"]], [1, 1])
 
+    def test_a_group_of_one_reviewer_at_one_location_is_refused(self) -> None:
+        same = {LUA: report(finding(5, "p1"), finding(5, "p2", severity="should"), finding(9, "other"))}
+        result = self.run_fanout({**same, "merge": {"groups": [{"ids": [1, 2], "why": "x"}]}}, LUA, merge=True)["result"]
+        self.assertFalse(any("group" in f for f in result["findings"]))
+        self.assertEqual(result["merge"]["status"], "none")
+
     def test_no_group_leaves_findings_separate(self) -> None:
         result = self.merge_run({"groups": []})["result"]
         self.assertEqual(result["merge"]["status"], "none")

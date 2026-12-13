@@ -6,6 +6,8 @@ Grouping merged only findings of one reviewer with one problem text, so two revi
 
 **Merges do not carry across rounds.** A merged row is built from one round's findings and numbered like any other finding: an earlier row is matched only by the same reviewer, location and problem text, as before this change. Members merged in one round are not matched to a carried row in the next, and members reported unmerged later are new findings beside the carried merged row. A group that changes between rounds is a new row. Matching members to a carried merge by reviewer and location alone would let a dismissal or a retired id hide an unrelated finding at one of those locations; a tool that reviews code must not hide a real bug when it is unsure, so it does not merge across rounds and does not carry.
 
+A group whose members share one reviewer and one location is refused (in the script and again when the row is built): its row would carry the key of an earlier single finding there. Any other merged row names two reviewers or two locations, so its key cannot equal a single finding's.
+
 Limitation: a `/dismiss` on a merged id holds only while that same merged row is reported again (same reviewers, locations and problem); it does not follow its members into a later round. A merged row stays until `resolved` names it, so resolve it only when every location is fixed (SKILL.md).
 
 Not taken: a merged row losing a location when one member is fixed (the row stays until the orchestrator resolves it, as for any carried finding); a timeout on the pass (the script API's option was not checked; a throw or empty reply counts as failed); merging `mechanical`, false-claim and orchestrator rows.

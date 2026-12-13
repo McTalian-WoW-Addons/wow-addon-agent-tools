@@ -740,8 +740,10 @@ def standing_findings(
             else:
                 fresh.append((row, earlier))
         for members in groups.values():
-            if len(members) == 1:
-                fresh.append(({k: v for k, v in members[0].items() if k != "why"}, earlier))
+            # One reviewer at one location is not a merge: its row would share a key with
+            # an earlier single finding there, and a dismissal of that one would hide it.
+            if len({(m["reviewer"], m["where"]) for m in members}) == 1:
+                fresh += [({k: v for k, v in m.items() if k != "why"}, earlier) for m in members]
                 continue
             row = _merged(members)
             why = next((m["why"] for m in members if m["why"]), "")
