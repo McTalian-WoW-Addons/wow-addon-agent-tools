@@ -695,6 +695,48 @@ class TestCommitPush(unittest.TestCase):
         self.assertEqual(cp.returncode, 2)
         self.assertEqual(self._git("log", "--oneline", "-1").split(" ", 1)[1], "chore: init")
 
+    def _commit_push(self, *paths):
+        return _helpers.run_script("pr.py", "commit-push", "-m", "docs: add notes", *paths, cwd=self.root)
+
+    def test_every_spelling_of_a_named_path_commits(self):
+        spellings = {
+            "dot-slash": lambda: ["./notes.md"],
+            "subdirectory": lambda: ["sub/a.md"],
+            "directory": lambda: ["sub"],
+            "dot": lambda: ["."],
+            "absolute": lambda: [str(self.root / "notes.md")],
+        }
+        for name, paths in spellings.items():
+            with self.subTest(name):
+                self._git("switch", "-q", "-c", f"docs/{name}", "main")
+                (self.root / "sub").mkdir(exist_ok=True)
+                if name in ("subdirectory", "directory"):
+                    (self.root / "sub" / "a.md").write_text(name, encoding="utf-8")
+                cp = self._commit_push(*paths())
+                self.assertEqual(cp.returncode, 0, cp.stderr)
+                self.assertEqual(self._git("rev-parse", "HEAD"), self._git("rev-parse", f"docs/{name}", cwd=self.remote))
+                self._git("switch", "-q", "main")
+                self._git("reset", "-q", "--hard", "origin/main")
+                (self.root / "notes.md").write_text("hi\n", encoding="utf-8")
+
+    def test_a_staged_rename_is_refused_when_only_the_new_name_is_named(self):
+        self._git("switch", "-c", "docs/rename")
+        (self.root / "old.md").write_text("old\n", encoding="utf-8")
+        self._git("add", "old.md")
+        self._git("commit", "-q", "-m", "docs: old")
+        self._git("mv", "old.md", "new.md")
+        before = self._git("rev-parse", "HEAD")
+        cp = self._commit_push("new.md")
+        self.assertEqual(cp.returncode, 1)
+        self.assertIn("old.md", cp.stderr)
+        self.assertEqual(self._git("rev-parse", "HEAD"), before)
+
+    def test_entries_staged_before_the_call_stay_staged_when_it_fails(self):
+        self._git("add", "notes.md")
+        cp = self._commit_push("notes.md")  # on main: the guard blocks
+        self.assertEqual(cp.returncode, 1)
+        self.assertEqual(self._git("diff", "--cached", "--name-only"), "notes.md")
+
 
 if __name__ == "__main__":
     unittest.main()

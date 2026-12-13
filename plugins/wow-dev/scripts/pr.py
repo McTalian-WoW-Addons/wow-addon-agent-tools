@@ -349,17 +349,25 @@ def cmd_commit_push(args, root: Path) -> int:
     # Names are files, not pathspecs: no globs, no ':' magic.
     env = dict(os.environ, GIT_LITERAL_PATHSPECS="1")
 
+    def staged(*limit: str) -> set[str]:
+        out = C.run(["git", "diff", "--cached", "--name-only", "-z", "--no-renames", *(["--", *limit] if limit else [])], cwd=root, env=env)
+        return {f for f in out.stdout.split("\0") if f}
+
+    before = staged()
+
     def unstage() -> None:
-        C.run(["git", "restore", "--staged", "--", *args.paths], cwd=root, env=env)
+        # Only what this call staged; entries staged before it stay.
+        added = sorted(staged() - before)
+        if added:
+            C.run(["git", "restore", "--staged", "--", *added], cwd=root, env=env)
 
     proc = C.run(["git", "add", "--", *args.paths], cwd=root, env=env)
     if proc.returncode != 0:
         unstage()
         C.die(f"git add failed: {proc.stderr.strip()}", C.FAIL)
-    # The guard judges the whole index, so it must hold only the named paths.
-    staged = C.run(["git", "diff", "--cached", "--name-only", "-z"], cwd=root).stdout.split("\0")
-    wanted = [p.rstrip("/") for p in args.paths]
-    extra = [f for f in staged if f and not any(f == w or f.startswith(w + "/") for w in wanted)]
+    # The guard judges the whole index, so it must hold only the named paths; git
+    # resolves how each path is spelled.
+    extra = sorted(staged() - staged(*args.paths))
     if extra:
         unstage()
         C.die(f"other files are already staged: {', '.join(extra)}", C.FAIL)
