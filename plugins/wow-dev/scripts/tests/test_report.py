@@ -17,6 +17,7 @@ from _helpers import SCRIPTS_DIR, make_temp_repo, shim
 from test_review import check, commit, comment, git
 import _common as C
 import _gh
+import comments
 import report
 import review
 import verify
@@ -869,6 +870,144 @@ class ReviewFindingTests(RoundTestCase):
 
 def claim(probe: str, result: str, verdict: str = "proven", text: str = "the setting is on") -> dict:
     return {"claim": text, "probe": probe, "result": result, "verdict": verdict, "probeKind": "other"}
+
+
+class MergedFindingTests(RoundTestCase):
+    """One cause found by two reviewers is one finding."""
+
+    CALLEE = "flavor-compat-reviewer"
+    round_with = DismissalTests.round_with
+    dismiss = DismissalTests.dismiss
+
+    def pair(self, **extra) -> dict:
+        caller = found("caller omits the argument", line=2, severity="should", reviewer=self.CALLEE) | {"file": "b.lua"}
+        callee = found("function now needs an argument", line=1) | {"file": "a.lua"}
+        return fanout(findings=[caller | {"group": 1, "mergeWhy": "one missing argument"}, callee | {"group": 1}], **extra)
+
+    def test_two_reviewers_for_one_cause_are_one_finding(self):
+        result, body = self.first_round(self.pair())
+        self.assertEqual(
+            [(f["id"], f["severity"], f["where"], f["reviewer"].split(": ")[1]) for f in result["findings"]],
+            [("F1", "must", "a.lua:1, b.lua:2", "flavor-compat-reviewer, lua-convention-reviewer")],
+        )
+        self.assertIn("1 ⛔ · 0 ⚠️", body.split("\n")[1])
+        self.assertIn("F1 merges findings that share one cause: one missing argument", body)
+        row = comments.findings(body)[0]
+        self.assertEqual((row["id"], row["severity"], row["file"], row["line"]), ("F1", "must", "a.lua", 1))
+
+    def test_distinct_bugs_on_one_line_stay_separate(self):
+        result, _ = self.first_round(fanout(findings=[found("bad call"), found("wrong type", reviewer=self.CALLEE)]))
+        self.assertEqual([f["id"] for f in result["findings"]], ["F1", "F2"])
+
+    def test_a_group_of_one_is_not_merged(self):
+        result, _ = self.first_round(fanout(findings=[found("bad") | {"group": 1, "mergeWhy": "x"}]))
+        self.assertEqual([(f["id"], f["where"]) for f in result["findings"]], [("F1", "one.lua:1")])
+
+    def test_a_failed_merge_pass_is_said(self):
+        _, body = self.first_round(self.pair() | {"merge": {"status": "failed", "groups": []}})
+        self.assertIn("The merge pass failed", body)
+        _, body = self.first_round(fanout(findings=[found("bad")], merge={"status": "none", "groups": []}))
+        self.assertNotIn("merge pass failed", body)
+
+    def test_the_merged_id_is_dismissed_as_one_and_stays_dismissed(self):
+        result, body = self.round_with(self.dismiss(), first=self.pair(), new=self.pair())
+        self.assertEqual((result["findings"], result["dismissed"]), ([], ["F1"]))
+        self.assertEqual(result["verdict"], "clean")
+
+    def test_the_same_merge_next_round_keeps_its_id(self):
+        _, body = self.first_round(self.pair())
+        reversed_ = self.pair()
+        reversed_["findings"].reverse()
+        result, _ = self.round_again(body, reversed_)
+        self.assertEqual([(f["id"], f["where"]) for f in result["findings"]], [("F1", "a.lua:1, b.lua:2")])
+
+    def round_again(self, body: str, new: dict):
+        self.post(body)
+        self.head = commit(self.root, "two.lua", f"{self.rounds}\n")
+        self.new_round()
+        self.mechanical()
+        self.write("fanout-1.json", new)
+        self.plan()
+        return self.render()
+
+    def unmerged(self) -> dict:
+        return fanout(
+            findings=[{k: v for k, v in f.items() if k not in ("group", "mergeWhy")} for f in self.pair()["findings"]]
+        )
+
+
+    def test_an_unrelated_finding_at_a_dismissed_merge_location_still_counts(self):
+        other = found("something else", line=1) | {"file": "a.lua"}
+        result, _ = self.round_with(self.dismiss(), first=self.pair(), new=fanout(findings=[other]))
+        self.assertEqual((result["verdict"], result["dismissed"]), ("changes", ["F1"]))
+        self.assertEqual([f["problem"] for f in result["findings"]], ["something else"])
+
+    def test_dismissing_one_finding_does_not_hide_the_other_when_they_merge(self):
+        separate = fanout(findings=self.pair()["findings"])
+        for f in separate["findings"]:
+            f.pop("group"), f.pop("mergeWhy", None)
+        # F1 is a.lua:1 (must), F2 b.lua:2 (should): numbered in the order given.
+        result, _ = self.round_with(self.dismiss("/dismiss F2 fine"), first=fanout(findings=list(reversed(separate["findings"]))), new=self.pair())
+        self.assertEqual(result["dismissed"], ["F2"])
+        self.assertEqual(result["verdict"], "changes")
+        self.assertIn("F1", [f["id"] for f in result["findings"]])
+        merged = [f for f in result["findings"] if ", " in f["where"]]
+        self.assertEqual([f["id"] for f in merged], ["F3"])
+
+    def test_members_unmerged_after_a_merge_are_new_findings_beside_the_carried_row(self):
+        _, body = self.first_round(self.pair())
+        result, _ = self.round_again(body, self.unmerged())
+        self.assertEqual([f["id"] for f in result["findings"]], ["F1", "F2", "F3"])
+
+    def same_spot_group(self) -> dict:
+        rows = [found("p1", 1) | {"file": "a.lua"}, found("p2", 1, severity="should") | {"file": "a.lua"}]
+        return fanout(findings=[r | {"group": 1, "mergeWhy": "x"} for r in rows])
+
+    def test_a_group_at_one_reviewer_and_location_stays_separate_findings(self):
+        first = fanout(findings=[found("p1", 1) | {"file": "a.lua"}])
+        for extra, expected in (([], "changes"), ([self.dismiss()], "changes")):
+            with self.subTest(dismissed=bool(extra)):
+                result, _ = self.round_with(*extra, first=first, new=self.same_spot_group())
+                self.assertEqual(result["verdict"], expected)
+                self.assertIn("p2", [f["problem"] for f in result["findings"]])
+                self.assertEqual(len(result["findings"]), 2 - len(extra))
+
+    def test_two_reviewers_at_one_location_still_merge(self):
+        rows = [found("p1", 1) | {"file": "a.lua"}, found("p1 again", 1, reviewer=self.CALLEE) | {"file": "a.lua"}]
+        result, _ = self.first_round(fanout(findings=[r | {"group": 1, "mergeWhy": "x"} for r in rows]))
+        self.assertEqual(len(result["findings"]), 1)
+
+    def test_a_dismissed_finding_in_a_file_named_with_a_comma_stays_dismissed(self):
+        self.head = commit(self.root, "a, b.lua", "l1\nl2\nl3\n")
+        at = lambda line: fanout(findings=[found("bad", line) | {"file": "a, b.lua"}])  # noqa: E731
+        _, body = self.first_round(at(3))
+        self.post(body)
+        self.comments.append(self.dismiss())
+        self.head = commit(self.root, "a, b.lua", "new\nl1\nl2\nl3\n")
+        self.new_round()
+        self.mechanical()
+        self.write("fanout-1.json", at(4))
+        self.plan()
+        result, _ = self.render()
+        self.assertEqual((result["findings"], result["dismissed"]), ([], ["F1"]))
+
+    def test_merges_that_differ_in_a_later_member_are_two_rows(self):
+        def pair(other: str) -> dict:
+            top = found("top problem", 1) | {"file": "a.lua", "group": 1, "mergeWhy": "x"}
+            low = found(other, 2, severity="should", reviewer=self.CALLEE) | {"file": "b.lua", "group": 1}
+            return fanout(findings=[top, low])
+
+        result, _ = self.round_with(self.dismiss(), first=pair("one"), new=pair("two"))
+        self.assertEqual(result["dismissed"], ["F1"])
+        self.assertEqual((result["verdict"], [f["id"] for f in result["findings"]]), ("changes", ["F2"]))
+
+    def test_a_merge_never_takes_a_single_findings_key(self):
+        single = found("bad", 3) | {"file": "a, b.lua"}
+        rows = [found("bad", 3) | {"file": "a, b.lua"}, found("bad", 3) | {"file": "b.lua"}]
+        merged = [r | {"group": 1, "mergeWhy": "x"} for r in rows]
+        result, _ = self.round_with(self.dismiss(), first=fanout(findings=[single]), new=fanout(findings=merged))
+        self.assertEqual((result["dismissed"], result["verdict"]), (["F1"], "changes"))
+        self.assertEqual([f["id"] for f in result["findings"]], ["F2"])
 
 
 class PrivatePathTests(RoundTestCase):

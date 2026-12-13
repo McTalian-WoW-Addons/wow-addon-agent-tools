@@ -566,6 +566,9 @@ def read_fanouts(work: Path, passes: int, tree: str) -> tuple[dict, list[dict]]:
         for key in FANOUT_KEYS:
             for row in data[key]:
                 _check_row(path, key, row)
+        # Absent in a result from before the merge pass.
+        if not isinstance(data.get("merge", {}), dict) or not isinstance(data.get("merge", {}).get("status", ""), str):
+            C.die(f"{path}: merge needs a status string", C.USAGE)
         for key in FANOUT_KEYS:
             data[key] = [_redact_row(row, tree) for row in data[key]]
             joined[key] += data[key]
@@ -633,6 +636,37 @@ def moved_where(tree: str, old: str, new: str, where: str) -> str:
     return f"{path}:{line + offset}"
 
 
+MERGED = "merged#"
+
+
+def _is_merged(f: dict) -> bool:
+    """Whether the row is a merge. Only this code writes a reviewer cell that starts so:
+    a reviewer is a registered name, and no file name or problem text reaches that cell."""
+    return f["reviewer"].startswith(MERGED)
+
+
+def _member(m: dict) -> str:
+    file = re.sub(r":\d+$", "", m["where"])
+    return "\0".join((m["reviewer"], file, " ".join(m["problem"].lower().split()).rstrip(".!?;:,")))
+
+
+def _merged(members: list[dict]) -> dict:
+    """One row for findings the merge pass found to share a cause: the highest
+    severity, every location, and the fix of each distinct one. The row is worded
+    after its most severe member. Its reviewer cell starts with ``merged#`` and a
+    digest of every member (reviewer, file, problem), so two merges with different
+    members never share a key, and no single finding's key can equal a merge's."""
+    first = sorted(members, key=lambda m: (-_RANK.index(m["severity"]), m["where"]))[0]
+    digest = hashlib.sha256("\n".join(sorted(_member(m) for m in members)).encode()).hexdigest()[:8]
+    names = ", ".join(sorted({m["reviewer"] for m in members}))
+    return first | {
+        "severity": max((m["severity"] for m in members), key=_RANK.index),
+        "reviewer": f"{MERGED}{digest}: {names}",
+        "where": ", ".join(sorted({m["where"] for m in members})),
+        "fix": " / ".join(dict.fromkeys(m["fix"] for m in members)),
+    }
+
+
 def _key(f: dict) -> tuple[str, str, str]:
     """Two findings with one key are the same finding."""
     return f["reviewer"], f["where"], " ".join(f["problem"].lower().split()).rstrip(".!?;:,")
@@ -688,7 +722,9 @@ def standing_findings(
         for f in _carried({"findings": [r for r in prior.get("dismissed", []) if r.get("reviewer") != MECHANICAL]})
     ]
     for f in carried:
-        f["where"] = moved_where(tree, prior["reviewedSha"], sha, f["where"])
+        # Only a merge names several locations.
+        places = f["where"].split(", ") if _is_merged(f) else [f["where"]]
+        f["where"] = ", ".join(moved_where(tree, prior["reviewedSha"], sha, w) for w in places)
     # Mechanical rows are measured again; resolving one means nothing.
     measured = {
         (r.get("where"), r.get("problem")): r.get("id", "")
@@ -703,13 +739,30 @@ def standing_findings(
     ]
     last_id = max([prior.get("lastId", 0), *(_number(r.get("id", "")) for r in rows)])
 
+    # (row, from an earlier pass)
     fresh: list[tuple[dict, bool]] = []
+    merges: dict[str, str] = {}
     for n, (result, pass_sha) in enumerate(zip(results, scope_["passShas"]), 1):
         # Only an earlier pass can have been overtaken by a later commit.
         earlier = n < len(results)
+        groups: dict[int, list[dict]] = {}
         for f in result["findings"]:
             row = _finding(f["reviewer"], f["severity"], _where(f), f["problem"], f["fix"])
             row["where"] = moved_where(tree, pass_sha, sha, row["where"])
+            if isinstance(f.get("group"), int) and not isinstance(f["group"], bool):
+                groups.setdefault(f["group"], []).append(row | {"why": f.get("mergeWhy", "")})
+            else:
+                fresh.append((row, earlier))
+        for members in groups.values():
+            # One reviewer at one location is not a merge: its row would share a key with
+            # an earlier single finding there, and a dismissal of that one would hide it.
+            if len({(m["reviewer"], m["where"]) for m in members}) == 1:
+                fresh += [({k: v for k, v in m.items() if k != "why"}, earlier) for m in members]
+                continue
+            row = _merged(members)
+            why = next((m["why"] for m in members if m["why"]), "")
+            row.pop("why", None)
+            merges[_key(row)] = why
             fresh.append((row, earlier))
         fresh += [(row, earlier) for row in _false_claims(result["claims"])]
     fresh += [
@@ -719,6 +772,7 @@ def standing_findings(
 
     known = {_key(f): f for f in carried if f["id"] not in resolved}
     resolvable = {f["id"] for f in carried}
+    notes_merge: list[tuple[str, str]] = []
     numbered = []
     for f, earlier in fresh:
         row = known.get(_key(f))
@@ -728,6 +782,8 @@ def standing_findings(
             numbered.append(row)
             if earlier:
                 resolvable.add(row["id"])
+            if merges.get(_key(f)):
+                notes_merge.append((row["id"], merges[_key(f)]))
             continue
         row["severity"] = max(row["severity"], f["severity"], key=_RANK.index)
         if not earlier and row in numbered:
@@ -744,6 +800,8 @@ def standing_findings(
         C.die(f"orchestrator.json cannot resolve {', '.join(unknown)}: not a carried finding", C.USAGE)
     notes = [f"{verify._cell(key)} resolved: {verify._cell(why)}" for key, why in resolved.items()]
     notes += [f"{i} not dismissed: not a finding of the previous report" for i in dict.fromkeys(ignored)]
+    for finding_id, why in notes_merge:
+        notes.append(f"{finding_id} merges findings that share one cause: {WITHHELD if _cites_private(why, tree) else verify._cell(_clean(why, tree))}")
     standing, accepted = [], []
     for f in (f for f in [*carried, *numbered] if f["id"] not in resolved):
         held = dismissed.get(f["id"])
@@ -1033,6 +1091,8 @@ def render(work: Path) -> dict:
         skipped_lines = [f"all reviewers — {nothing}"]
         notes.insert(0, f"Nothing changed since {since[:7]}: findings and plan are carried over.")
     notes += [cell(n) for n in own["notes"]]
+    if any(r.get("merge", {}).get("status") == "failed" for r in results):
+        notes.append("The merge pass failed: findings that share one cause may be listed separately.")
     notes += [
         f"Not adjudicated, so it stands: {cell(u['reviewer'])} — {cell(u['problem'])}"
         for u in fanout["unadjudicated"]

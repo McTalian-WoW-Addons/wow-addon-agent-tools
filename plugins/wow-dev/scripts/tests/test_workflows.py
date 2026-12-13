@@ -212,6 +212,8 @@ class FanoutTests(unittest.TestCase):
             "reviewers": [{"name": n, "surface": "merge-base"} for n in reviewers],
             "prBody": "tests pass",
             "commits": ["fix: x"],
+            # The merge pass has its own tests; it is one more call to every count here.
+            "merge": False,
         }
         args.update(overrides)
         replies = {SWEEP: {"claims": []}, **replies}
@@ -434,6 +436,84 @@ class FanoutTests(unittest.TestCase):
         out = self.run_fanout({SWEEP: {"claims": [row]}})
         self.assertEqual(out["result"]["claims"], [row])
         self.assertIn("tests pass", out["calls"][0]["prompt"])
+
+
+    def merge_run(self, reply: object, names: tuple = (LUA, FLAVOR), found: dict | None = None) -> dict:
+        found = found or {
+            LUA: report(finding(5, "needs an arg")),
+            FLAVOR: report(finding(6, "caller omits it", severity="should"), finding(7, "unrelated")),
+        }
+        return self.run_fanout({**found, "merge": reply}, *names, merge=True)
+
+    def test_a_valid_group_marks_its_members(self) -> None:
+        out = self.merge_run({"groups": [{"ids": [1, 2], "why": "one arg"}]})
+        result = out["result"]
+        self.assertEqual([(f.get("group"), f.get("mergeWhy")) for f in result["findings"]], [(1, "one arg")] * 2 + [(None, None)])
+        self.assertEqual(result["merge"], {"status": "merged", "groups": [{"ids": [1, 2], "why": "one arg"}]})
+        call = next(c for c in out["calls"] if c["label"] == "merge")
+        self.assertEqual(call["model"], "sonnet")
+        self.assertIn("needs an arg", call["prompt"])
+        self.assertNotIn("TREE", call["prompt"])
+
+    def test_two_findings_can_merge_but_a_group_of_all_three_cannot(self) -> None:
+        two = {LUA: report(finding(5, "a"), finding(6, "b"))}
+        result = self.run_fanout({**two, "merge": {"groups": [{"ids": [1, 2], "why": "x"}]}}, LUA, merge=True)["result"]
+        self.assertEqual(result["merge"]["status"], "merged")
+        self.assertEqual([f["group"] for f in result["findings"]], [1, 1])
+
+    def test_a_group_of_one_reviewer_at_one_location_is_refused(self) -> None:
+        same = {LUA: report(finding(5, "p1"), finding(5, "p2", severity="should"), finding(9, "other"))}
+        result = self.run_fanout({**same, "merge": {"groups": [{"ids": [1, 2], "why": "x"}]}}, LUA, merge=True)["result"]
+        self.assertFalse(any("group" in f for f in result["findings"]))
+        self.assertEqual(result["merge"]["status"], "none")
+
+    def test_no_group_leaves_findings_separate(self) -> None:
+        result = self.merge_run({"groups": []})["result"]
+        self.assertEqual(result["merge"]["status"], "none")
+        self.assertFalse(any("group" in f for f in result["findings"]))
+
+    def test_a_group_that_is_wrong_is_ignored_whole(self) -> None:
+        bad = (
+            [{"ids": [1], "why": "alone"}],
+            [{"ids": [1, 9], "why": "unknown id"}],
+            [{"ids": [1, 2], "why": " "}],
+            [{"ids": [1, 2, 3], "why": "everything is one cause: the pass is unsure"}],
+            [None, "x", 3, {"ids": "12", "why": "x"}],
+            [{"ids": [1, 1], "why": "same id twice"}],
+        )
+        for groups in bad:
+            with self.subTest(groups=groups):
+                result = self.merge_run({"groups": groups})["result"]
+                self.assertFalse(any("group" in f for f in result["findings"]))
+        overlap = self.merge_run({"groups": [{"ids": [1, 2], "why": "a"}, {"ids": [2, 1], "why": "b"}]})["result"]
+        self.assertEqual(len(overlap["merge"]["groups"]), 1)
+
+    def test_a_failed_pass_leaves_findings_unmerged_and_says_so(self) -> None:
+        for reply in ("throw", None):
+            with self.subTest(reply=reply):
+                result = self.merge_run(reply)["result"]
+                self.assertEqual(result["merge"], {"status": "failed", "groups": []})
+                self.assertEqual(len(result["findings"]), 3)
+                self.assertFalse(any("group" in f for f in result["findings"]))
+
+    def test_a_null_entry_is_ignored_and_keeps_the_fan_out_result(self) -> None:
+        result = self.merge_run({"groups": [None, {"ids": [1, 2], "why": "x"}, 7]})["result"]
+        self.assertEqual(result["merge"]["status"], "merged")
+        self.assertEqual(len(result["findings"]), 3)
+
+    def test_no_call_for_one_finding_or_when_switched_off(self) -> None:
+        one = self.run_fanout({LUA: report(finding())}, LUA, merge=True)
+        self.assertEqual(one["result"]["merge"]["status"], "skipped")
+        off = self.run_fanout({LUA: report(finding(5, "a"), finding(6, "b"))}, LUA)
+        self.assertEqual(off["result"]["merge"]["status"], "skipped")
+        for out in (one, off):
+            self.assertNotIn("merge", [c["label"] for c in out["calls"]])
+
+    def test_a_refuted_finding_is_not_offered(self) -> None:
+        refuted = verdict(refuted=True, control="grep found it", fired=True)
+        out = self.merge_run({"groups": []}, found={f"refute:{LUA}:1": refuted, LUA: report(finding(5, "x")), FLAVOR: report(finding(6, "y"))})
+        call = next((c for c in out["calls"] if c["label"] == "merge"), None)
+        self.assertIsNone(call)
 
 
 if __name__ == "__main__":
