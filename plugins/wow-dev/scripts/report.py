@@ -655,6 +655,15 @@ def _merged(members: list[dict]) -> dict:
     }
 
 
+def _holds(row: dict, member: dict) -> bool:
+    """Whether *row* is the finding *member*, or a merge that names its reviewer and location."""
+    if _key(row) == _key(member):
+        return True
+    return (", " in row["reviewer"] or ", " in row["where"]) and (
+        member["reviewer"] in row["reviewer"].split(", ") and member["where"] in row["where"].split(", ")
+    )
+
+
 def _key(f: dict) -> tuple[str, str, str]:
     """Two findings with one key are the same finding."""
     return f["reviewer"], f["where"], " ".join(f["problem"].lower().split()).rstrip(".!?;:,")
@@ -725,8 +734,8 @@ def standing_findings(
     ]
     last_id = max([prior.get("lastId", 0), *(_number(r.get("id", "")) for r in rows)])
 
-    # (row, from an earlier pass, keys of the findings it merges)
-    fresh: list[tuple[dict, bool, list[tuple]]] = []
+    # (row, from an earlier pass, the findings it merges)
+    fresh: list[tuple[dict, bool, list[dict]]] = []
     merges: dict[str, str] = {}
     for n, (result, pass_sha) in enumerate(zip(results, scope_["passShas"]), 1):
         # Only an earlier pass can have been overtaken by a later commit.
@@ -747,39 +756,47 @@ def standing_findings(
             why = next((m["why"] for m in members if m["why"]), "")
             row.pop("why", None)
             merges[_key(row)] = why
-            fresh.append((row, earlier, [_key(m) for m in members]))
+            fresh.append((row, earlier, members))
         fresh += [(row, earlier, []) for row in _false_claims(result["claims"])]
     fresh += [
         (_finding(ORCHESTRATOR, f["severity"], _where(f), f["problem"], f["fix"]), False, [])
         for f in own["findings"]
     ]
 
-    known = {_key(f): f for f in carried if f["id"] not in resolved}
+    pool = [f for f in carried if f["id"] not in resolved]
     resolvable = {f["id"] for f in carried}
     notes_merge: list[tuple[str, str]] = []
     numbered = []
     retired: dict[str, str] = {}
     for f, earlier, members in fresh:
-        # A merge that takes in a finding a carried row already holds keeps that row's id
-        # (the lowest, when it holds several): ids are never reused, so the others retire.
-        hits = list({h["id"]: h for h in (known[k] for k in dict.fromkeys([_key(f), *members]) if k in known)}.values())
+        # A row holds a finding when it is that finding, or is a merge naming its reviewer
+        # and its location. The oldest row holding any member keeps its id; the others
+        # retire (ids are never reused) and a dismissal of one passes to it.
+        hits = [
+            c
+            for c in pool
+            if c["id"] not in retired
+            and any(_holds(c, m) for m in [f, *members])
+        ]
         row = min(hits, key=lambda h: _number(h["id"]), default=None)
         if row is None:
             last_id += 1
-            row = known[_key(f)] = f | {"id": f"F{last_id}"}
+            row = f | {"id": f"F{last_id}"}
+            pool.append(row)
             numbered.append(row)
             if earlier:
                 resolvable.add(row["id"])
-            if _key(f) in merges and merges[_key(f)]:
+            if merges.get(_key(f)):
                 notes_merge.append((row["id"], merges[_key(f)]))
             continue
         for other in hits:
             if other is not row:
                 retired[other["id"]] = row["id"]
-        if members or len(hits) > 1:
-            row["reviewer"] = _names(row["reviewer"], f["reviewer"], *(h["reviewer"] for h in hits))
-            row["where"] = _names(row["where"], f["where"], *(h["where"] for h in hits))
-            row["fix"] = " / ".join(dict.fromkeys([*row["fix"].split(" / "), *f["fix"].split(" / ")]))
+                if other["id"] in dismissed and row["id"] not in dismissed:
+                    dismissed[row["id"]] = dismissed[other["id"]]
+        row["reviewer"] = _names(row["reviewer"], f["reviewer"], *(h["reviewer"] for h in hits))
+        row["where"] = _names(row["where"], f["where"], *(h["where"] for h in hits))
+        row["fix"] = " / ".join(dict.fromkeys([*row["fix"].split(" / "), *f["fix"].split(" / ")]))
         row["severity"] = max(row["severity"], f["severity"], *(h["severity"] for h in hits), key=_RANK.index)
         if not earlier and row in numbered:
             resolvable.discard(row["id"])

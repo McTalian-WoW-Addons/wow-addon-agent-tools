@@ -206,15 +206,17 @@ ${data('Findings', JSON.stringify(list.map((f, i) => ({ id: i + 1, reviewer: f.r
 - The same file or line is not a shared cause: two different bugs on one line stay separate.
 - Each id is in at most one group. Return no groups when nothing shares a cause.`
 
-// Marks each member of a valid group with `group` and `mergeWhy`. A group that is too small, repeats
-// an id used by an earlier group, or names an unknown id is ignored whole.
+// Marks each member of a valid group with `group` and `mergeWhy`. A group that is not an object, is
+// too small, holds every finding, repeats an id used by an earlier group, or names an unknown id is
+// ignored whole.
 const applyMerge = (list, res) => {
   const used = new Set()
   const groups = []
   for (const g of Array.isArray(res.groups) ? res.groups : []) {
+    if (!g || typeof g !== 'object') continue
     const ids = [...new Set(Array.isArray(g.ids) ? g.ids : [])]
     const why = String(g.why || '').trim()
-    if (ids.length < 2 || !why || ids.some((i) => !Number.isInteger(i) || i < 1 || i > list.length || used.has(i))) continue
+    if (ids.length < 2 || ids.length >= list.length || !why || ids.some((i) => !Number.isInteger(i) || i < 1 || i > list.length || used.has(i))) continue
     ids.forEach((i) => used.add(i))
     ids.forEach((i) => Object.assign(list[i - 1], { group: groups.length + 1, mergeWhy: why }))
     groups.push({ ids, why })
@@ -224,15 +226,20 @@ const applyMerge = (list, res) => {
 
 const mergePass = async (list) => {
   if (A.merge === false || list.length < 2) return { status: 'skipped', groups: [] }
-  let res = null
   try {
-    res = await agent(mergePrompt(list), { label: 'merge', phase: 'Merge', model: 'sonnet', schema: MERGE_SCHEMA })
+    const res = await agent(mergePrompt(list), { label: 'merge', phase: 'Merge', model: 'sonnet', schema: MERGE_SCHEMA })
+    if (!res || typeof res !== 'object') return { status: 'failed', groups: [] }
+    const groups = applyMerge(list, res)
+    return { status: groups.length ? 'merged' : 'none', groups }
   } catch (err) {
     log(`merge pass failed: ${err.message}`)
+    // A throw part way through leaves no member marked.
+    for (const f of list) {
+      delete f.group
+      delete f.mergeWhy
+    }
+    return { status: 'failed', groups: [] }
   }
-  if (!res || typeof res !== 'object') return { status: 'failed', groups: [] }
-  const groups = applyMerge(list, res)
-  return { status: groups.length ? 'merged' : 'none', groups }
 }
 
 const normPath = (p) => {

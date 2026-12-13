@@ -943,6 +943,61 @@ class MergedFindingTests(RoundTestCase):
         result, body = self.round_with(self.dismiss(), first=first, new=self.pair())
         self.assertEqual((result["findings"], result["dismissed"]), ([], ["F1"]))
 
+    def group(self, **extra) -> dict:
+        """Three locations as one finding."""
+        rows = [
+            found("needs an argument", 1) | {"file": "a.lua"},
+            found("caller omits it", 2, reviewer=self.CALLEE) | {"file": "b.lua"},
+            found("call site omits it", 3) | {"file": "c.lua"},
+        ]
+        return fanout(findings=[r | {"group": 1, "mergeWhy": "one argument"} for r in rows], **extra)
+
+    def unmerged(self) -> dict:
+        return fanout(
+            findings=[{k: v for k, v in f.items() if k not in ("group", "mergeWhy")} for f in self.pair()["findings"]]
+        )
+
+    def test_members_reported_unmerged_keep_the_merged_id_and_its_dismissal(self):
+        result, body = self.round_with(self.dismiss(), first=self.pair(), new=self.unmerged())
+        self.assertEqual((result["findings"], result["dismissed"]), ([], ["F1"]))
+        self.assertEqual(result["verdict"], "clean")
+
+    def test_unmerged_members_of_an_open_merge_are_not_new_findings(self):
+        _, body = self.first_round(self.pair())
+        result, _ = self.round_again(body, self.unmerged())
+        self.assertEqual([(f["id"], f["where"]) for f in result["findings"]], [("F1", "a.lua:1, b.lua:2")])
+
+    def test_a_group_that_shrinks_keeps_its_id(self):
+        _, body = self.first_round(self.group())
+        smaller = self.pair()
+        result, again = self.round_again(body, smaller)
+        self.assertEqual([f["id"] for f in result["findings"]], ["F1"])
+        self.assertNotIn("merged into", again)
+
+    def test_two_merged_rows_that_merge_into_one_keep_the_oldest_id_and_a_dismissal(self):
+        two = fanout(findings=[
+            found("a", 1) | {"file": "a.lua", "group": 1, "mergeWhy": "x"},
+            found("b", 2, reviewer=self.CALLEE) | {"file": "b.lua", "group": 1},
+            found("c", 3) | {"file": "c.lua", "group": 2, "mergeWhy": "y"},
+            found("d", 4, reviewer=self.CALLEE) | {"file": "d.lua", "group": 2},
+        ])
+        _, body = self.first_round(two)
+        self.assertEqual([f["id"] for f in comments.findings(body)], ["F1", "F2"])
+        self.post(body)
+        self.comments.append(self.dismiss("/dismiss F2 fine", n=30))
+        all_one = fanout(findings=[dict(f, group=1, mergeWhy="x") for f in two["findings"]])
+        result, again = self.round_again_keeping(all_one)
+        self.assertEqual((result["findings"], result["dismissed"]), ([], ["F1"]))
+        self.assertIn("F2 merged into F1", again)
+
+    def round_again_keeping(self, new: dict):
+        self.head = commit(self.root, "two.lua", f"{self.rounds}\n")
+        self.new_round()
+        self.mechanical()
+        self.write("fanout-1.json", new)
+        self.plan()
+        return self.render()
+
 
 class PrivatePathTests(RoundTestCase):
     def test_a_claim_proved_from_a_private_file_is_unproven_and_says_nothing(self):
