@@ -275,8 +275,10 @@ def cmd_labels(args, root: Path) -> int:
 
 def ships(root: Path) -> dict:
     """Which text a squash merge puts on the base branch, from the repo's merge
-    settings (read only). ``unknown`` (unreadable, no squash, or a mix) is
-    treated as the commit list."""
+    settings (read only). ``unknown`` (unreadable, squash off, rebase or merge
+    commits also allowed, or a title/message pair that is neither pr-body nor
+    commit-list) is treated as the commit list. Any title with
+    COMMIT_MESSAGES is ``commit-list``."""
     out = {"ships": "unknown", "bodyShips": False, "squashTitle": None, "squashMessage": None}
     proc = C.run(["gh", "api", "repos/{owner}/{repo}"], cwd=root)
     if proc.returncode != 0:
@@ -287,9 +289,10 @@ def ships(root: Path) -> dict:
         return out
     if not isinstance(data, dict) or data.get("allow_squash_merge") is False:
         return out
+    squash_only = data.get("allow_rebase_merge") is False and data.get("allow_merge_commit") is False
     title, message = data.get("squash_merge_commit_title"), data.get("squash_merge_commit_message")
     out["squashTitle"], out["squashMessage"] = title, message
-    if title == "PR_TITLE" and message == "PR_BODY":
+    if title == "PR_TITLE" and message == "PR_BODY" and squash_only:
         out["ships"], out["bodyShips"] = "pr-body", True
     elif message == "COMMIT_MESSAGES":
         out["ships"] = "commit-list"
@@ -304,7 +307,7 @@ def cmd_ships(args, root: Path) -> int:
     return C.OK
 
 
-_FENCE_RE = re.compile(r"(```|~~~).*?(\1|\Z)", re.S)
+_FENCE_RE = re.compile(r"^[ \t]*(```|~~~)[^\n]*\n.*?^[ \t]*\1[ \t]*$", re.S | re.M)
 _INLINE_RE = re.compile(r"`[^`\n]*`")
 
 

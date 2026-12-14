@@ -635,9 +635,10 @@ class TestShips(unittest.TestCase):
         self.assertEqual(cp.returncode, 0, cp.stderr)
         return _helpers.json_out(cp)
 
-    def settings(self, title, message, squash="true"):
+    def settings(self, title, message, squash="true", rebase="false", merge="false"):
         return (
-            f"echo '{{\"allow_squash_merge\":{squash},\"squash_merge_commit_title\":\"{title}\","
+            f"echo '{{\"allow_squash_merge\":{squash},\"allow_rebase_merge\":{rebase},"
+            f"\"allow_merge_commit\":{merge},\"squash_merge_commit_title\":\"{title}\","
             f"\"squash_merge_commit_message\":\"{message}\"}}'"
         )
 
@@ -645,6 +646,10 @@ class TestShips(unittest.TestCase):
         out = self.ships(self.settings("PR_TITLE", "PR_BODY"))
         self.assertEqual(out["ships"], "pr-body")
         self.assertTrue(out["bodyShips"])
+
+    def test_body_with_rebase_or_merge_allowed_is_unknown(self):
+        self.assertEqual(self.ships(self.settings("PR_TITLE", "PR_BODY", rebase="true"))["ships"], "unknown")
+        self.assertEqual(self.ships(self.settings("PR_TITLE", "PR_BODY", merge="true"))["ships"], "unknown")
 
     def test_commit_messages(self):
         out = self.ships(self.settings("COMMIT_OR_PR_TITLE", "COMMIT_MESSAGES"))
@@ -692,6 +697,9 @@ class TestLintBody(unittest.TestCase):
     def test_code_is_not_scanned(self):
         body = "Use `<!--` in notes.\n\n```\n<!-- keep -->\nReplace this with x\n```\n"
         self.assertTrue(self.lint(body)["ok"])
+
+    def test_inline_fence_does_not_hide_later_leftovers(self):
+        self.assertFalse(self.lint("Run ```x``` here.\n\n<!-- fill in -->\n")["ok"])
 
     def test_empty_body(self):
         self.assertTrue(self.lint("")["ok"])

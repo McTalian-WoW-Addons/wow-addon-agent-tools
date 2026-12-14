@@ -13,7 +13,7 @@ effort: low
 
 ## Procedure
 1. `cd "$TREE"`
-2. `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" ships --json`. `ships` is `pr-body`: the PR title and body are the shipped text. Judge the title's type and the body, raise no finding about a commit's message wording or trailer, and skip step 6. Any other value: every commit matters.
+2. `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" ships --json`. `ships` is `pr-body`: the PR title and body are the shipped text. Judge the title's type and the body, raise no finding about a commit's message wording or trailer, and skip steps 3 and 4. Any other value: every commit matters.
 3. `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" lint-commits origin/"$BASE"..HEAD --json`
 4. For each commit whose type is `feat`, `fix`, `perf`, `locale`, or `toc`: `git log --oneline origin/main -- <files>` plus the latest tag, to judge whether the touched lines already shipped.
 5. `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" touches-packaged --staged` — confirm each type matches the packaged/dev-only split.
