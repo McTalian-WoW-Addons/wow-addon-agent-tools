@@ -701,6 +701,10 @@ class TestLintBody(unittest.TestCase):
     def test_inline_fence_does_not_hide_later_leftovers(self):
         self.assertFalse(self.lint("Run ```x``` here.\n\n<!-- fill in -->\n")["ok"])
 
+    def test_line_starting_with_inline_code_is_not_a_fence(self):
+        body = "```x``` here\n\n<!-- fill in -->\n\n```\ncode\n```\n"
+        self.assertFalse(self.lint(body)["ok"])
+
     def test_empty_body(self):
         self.assertTrue(self.lint("")["ok"])
 
