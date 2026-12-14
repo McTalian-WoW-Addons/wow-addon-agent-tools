@@ -705,6 +705,15 @@ class TestLintBody(unittest.TestCase):
         body = "```x``` here\n\n<!-- fill in -->\n\n```\ncode\n```\n"
         self.assertFalse(self.lint(body)["ok"])
 
+    def test_crlf_fence_is_stripped(self):
+        self.assertTrue(self.lint("```\r\n<!-- keep -->\r\n```\r\n")["ok"])
+
+    def test_four_backtick_fence_hides_inner_fence(self):
+        self.assertTrue(self.lint("````\n```\n<!-- keep -->\n```\n````\n")["ok"])
+
+    def test_unclosed_fence_runs_to_end(self):
+        self.assertTrue(self.lint("```\n<!-- keep -->\n")["ok"])
+
     def test_empty_body(self):
         self.assertTrue(self.lint("")["ok"])
 

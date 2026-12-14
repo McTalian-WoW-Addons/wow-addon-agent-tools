@@ -307,7 +307,9 @@ def cmd_ships(args, root: Path) -> int:
     return C.OK
 
 
-_FENCE_RE = re.compile(r"^[ \t]*(?:(```)[^`\n]*|(~~~)[^\n]*)\n.*?^[ \t]*(?:\1|\2)[ \t]*$", re.S | re.M)
+_FENCE_RE = re.compile(
+    r"^[ \t]*(?:(`{3,})[^`\n]*|(~{3,})[^\n]*)\n.*?(?:^[ \t]*(?:\1|\2)[`~]*[ \t\r]*$|\Z)", re.S | re.M
+)
 _INLINE_RE = re.compile(r"`[^`\n]*`")
 
 
