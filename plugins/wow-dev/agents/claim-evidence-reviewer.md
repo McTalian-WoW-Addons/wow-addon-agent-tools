@@ -1,6 +1,6 @@
 ---
 name: claim-evidence-reviewer
-description: Sweeps a PR body, commit messages and plan for checkable claims — "works on Classic Era", "no new strings", "no behavior change", "passes in game" — and settles each by running the narrowest read-only probe (checks.py --only, wow_api.py, git diff, i18n.py check) in the given tree, returning claim → evidence or unproven. Never edits. Use proactively when a PR or plan makes checkable claims; work-item Stage 7 and review-pr Stage 4.
+description: Sweeps a PR body, commit messages and plan for checkable claims — "works on Classic Era", "no new strings", "no behavior change", "passes in game" — and settles each by running the narrowest read-only probe (checks.py --only, wow_api.py, git diff, i18n.py check), returning claim → evidence or unproven. Never edits. Use proactively on PRs and plans with claims; work-item Stage 7 and review-pr Stage 4.
 tools: Read, Grep, Glob, Bash
 model: sonnet
 effort: medium
@@ -30,8 +30,9 @@ effort: medium
 ```
 
 When dispatched with a schema, return the same rows as objects, and for a `false` row:
-- `statedIn`: every place that says it, reworded too. Search the commit messages, title and `git grep` of `TREE` before answering `body` alone.
+- `statedIn`: every place that says it, reworded too. Search commit messages, title and `git grep` of `TREE` before answering `body` alone.
 - `behaviour`: `false` only when the code does what was intended and just the wording is wrong.
+- `ships` is `pr-body`: skip claims only commit messages state.
 - `superseded`: `true` only when each commit message saying it was true at its own commit (`git show <sha>`) and a later commit changed that.
 - `wording`: the true sentence to use instead.
 

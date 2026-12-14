@@ -28,6 +28,7 @@ import _common as C
 import _gh
 import _markers
 import comments
+import pr as pr_script
 import review
 import verify
 
@@ -465,6 +466,8 @@ def mechanical(root: Path, number: int, work: Path) -> dict:
             {"name": c["name"], "cmd": c["cmd"], "status": c["status"]} for c in checks["checks"]
         ],
         "title": _script_json(root, "pr.py", "lint-title", *flags, "--", info["title"]),
+        "ships": _script_json(root, "pr.py", "ships", *flags)["ships"],
+        "body": pr_script.lint_body(info["body"]),
         "commits": {k: commits[k] for k in ("rebaseValid", "releaseType")},
         "labels": _script_json(root, "pr.py", "labels", *flags, str(number)),
         "merge": merge_row(root, info["mergeable"], base),
@@ -511,6 +514,19 @@ def _mechanical_findings(mech: dict, base: str) -> list[dict]:
     if not mech["title"]["ok"]:
         errors = "; ".join(mech["title"]["errors"])
         out.append(_finding(MECHANICAL, "must", "-", f"the PR title fails lint: {errors}", "retitle the PR"))
+    body = mech.get("body") or {"errors": []}
+    if body["errors"]:
+        # Only a body that ships is junk in git log.
+        severity = "should" if mech.get("ships") == "pr-body" else "info"
+        out.append(
+            _finding(
+                MECHANICAL,
+                severity,
+                "-",
+                f"the PR body has template leftovers: {'; '.join(body['errors'])}",
+                "delete the placeholder text and comments from the body",
+            )
+        )
     merge = mech["merge"]
     if merge["status"] == "FAIL":
         out += [
@@ -851,6 +867,9 @@ def _mechanical_section(mech: dict, scope_: dict) -> list[str]:
     title = mech["title"]
     warning = f" — {cell('; '.join(title['errors']))}" if title["errors"] else ""
     rows.append(["title", ("PASS" if title["ok"] else "FAIL") + warning])
+    leftovers = (mech.get("body") or {"errors": []})["errors"]
+    rows.append(["body", "FAIL — " + cell("; ".join(leftovers)) if leftovers else "PASS"])
+    rows.append(["squash ships", mech.get("ships", "unknown")])
     merge = mech["merge"]
     paths = f" — {cell(', '.join(merge['paths']))}" if merge["paths"] else ""
     rows.append(["mergeable", merge["status"] + paths])

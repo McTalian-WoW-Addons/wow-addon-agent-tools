@@ -426,6 +426,25 @@ class RenderTests(RoundTestCase):
         self.assertIn("| test | FAIL |", body)
         self.assertIn("| toc | SKIP — not detected in this repo |", body)
 
+    def test_template_leftovers_in_a_shipped_body(self):
+        for ships, severity in (("pr-body", "should"), ("commit-list", "info")):
+            self.new_round()
+            mech = self.mechanical()
+            mech["ships"] = ships
+            mech["body"] = {"ok": False, "errors": ["an HTML comment is still in the body"]}
+            self.write("mechanical.json", mech)
+            self.write("fanout-1.json", fanout())
+            self.plan()
+            result, body = self.render()
+            self.assertEqual([f["severity"] for f in result["findings"]], [severity])
+            self.assertIn("template leftovers", result["findings"][0]["problem"])
+            self.assertIn(f"| squash ships | {ships} |", body)
+
+    def test_a_clean_body_adds_no_finding(self):
+        result, body = self.first_round(fanout())
+        self.assertEqual(result["findings"], [])
+        self.assertIn("| body | PASS |", body)
+
     def ci_round(self, runs: list[dict] = [], statuses: list[dict] = []) -> tuple[dict, str]:
         with (
             mock.patch.object(_gh, "check_runs", return_value=runs),

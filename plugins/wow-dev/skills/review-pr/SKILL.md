@@ -140,6 +140,8 @@ When `prior` lists findings, read each at the new head. Then write
 - A `false claim:` row is resolved only when the PR body and commits stop saying it, or a
   probe you ran now proves it, or it states a test result CI enforces.
 - Never list a `mechanical` row in `resolved`: each is measured again.
+- When the Mechanical table's `squash ships` row is `pr-body`, a commit message's wording is
+  never a finding: the title and body are judged.
 - `findings` is for a problem you found yourself. Check, title, conflict and false-claim
   findings are added for you.
 

@@ -115,7 +115,8 @@ run checks.py --capped --json
 in the summary.
 
 Type the commit with `/wow-dev:git-workflow` §Commit type
-(`run pr.py touches-packaged --staged`), and make new commits only.
+(`run pr.py touches-packaged --staged`), and make new commits only. The message and trailer
+rule is `/wow-dev:git-workflow` §Which text ships.
 
 ## 6. Delta review
 

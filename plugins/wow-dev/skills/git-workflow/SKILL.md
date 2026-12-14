@@ -42,20 +42,28 @@ Rules:
 uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" lint-title "<title>"
 ```
 
-A commit authored by Claude ends with the `Co-Authored-By` trailer from the session's attribution.
+## Which text ships
+
+```bash
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" ships --json
+```
+
+- `pr-body`: squash puts the PR body on `main`. Commit messages are free-form, short and
+  true, no `Co-Authored-By` trailer; keep the body accurate.
+- `commit-list` or `unknown`: a commit by Claude ends with the session's `Co-Authored-By` trailer.
 
 ## Squash vs rebase
 
-Decide before the first commit; it sets which messages must parse.
+Decide before the first commit.
 
-- Rebase merge for a multi-commit branch: every commit must pass:
+- Rebase merge: every commit must pass:
 
 ```bash
 uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" lint-commits origin/main..HEAD
 ```
 
 - Squash merge: only the PR title must pass `lint-title`.
-- Before pushing a rebase branch, autosquash `fixup!`/`wip` commits:
+- Rebase branch: autosquash `fixup!`/`wip` commits before pushing:
 
 ```bash
 git rebase -i --autosquash origin/main
@@ -68,7 +76,9 @@ uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" create --t
 ```
 
 - PRs open as drafts (`create` adds `--draft`; `--ready` opts out).
-- Body follows `.github/pull_request_template.md` headings.
+- Body: the template headings, as final text with no placeholder sentence or HTML comment
+  (`pr.py lint-body --body-file <file>`). When `ships` is `pr-body`, attribution is the body's
+  `Generated with Claude Code` line.
 - No test counts or pass/fail results that CI enforces.
 - `Closes #N` goes in the body only, never the title.
 - Use `--body-file`, never inline `--body`; never `gh pr comment --edit-last`.
@@ -78,7 +88,7 @@ uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" create --t
 Only when the diff adds keys under `--#region next` in an addon's `enUS.lua`. Needs the PR and its
 `release:*` label first; `next` must never merge.
 
-> Needs `wbt` v1.9.0+ (`wbt locale resolve`); without it, stop after step 1 and say `next` is pending.
+> Needs `wbt` v1.9.0+; without it, stop after step 1 and say `next` is pending.
 
 1. Read the label:
 
@@ -93,8 +103,8 @@ uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" labels <pr
 wbt locale resolve --dir <localeDir> --bump <release>
 ```
 
-3. `release` is `none` or empty → no version to name; do not guess. Report that the PR needs a
-   publishing type or the keys must wait.
+3. `release` is `none` or empty → do not guess a version; report that the PR needs a publishing
+   type or the keys must wait.
 4. Confirm no `--#region next` remains in any of those directories; if one does, stop and
    report it. `wbt locale resolve --check` also takes one `--dir` per run. Then stage each
    directory, run `/wow-dev:run-checks`, commit, push:
@@ -103,8 +113,8 @@ wbt locale resolve --dir <localeDir> --bump <release>
 git add <localeDir> && git diff --cached --stat
 ```
 
-   Stage only those `addons[].localeDir`; never `commit -a`. Commit with a `chore:` subject
-   (never `locale:`), ending with the `## Message format` trailer:
+   Stage only those `localeDir`s; never `commit -a`. Commit with a `chore:` subject (never
+   `locale:`), and the trailer only when `ships` says so:
 
 ```
 chore: resolve the locale next region to <version>
@@ -112,7 +122,7 @@ chore: resolve the locale next region to <version>
 
    Then `git push`.
 
-Hooks and CI do not block a leftover `next` in every repo: REFERENCE.md §Locale checks.
+Leftover `next` is not blocked in every repo: REFERENCE.md §Locale checks.
 
 ## Before merging
 
@@ -130,12 +140,9 @@ uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" labels <pr
 uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/worktrees.py" sweep
 ```
 
-- Dry run; read each row's reason (REFERENCE.md §worktree-sweep).
-- `--apply` only with the owner's OK.
+- Dry run; read each row's reason (REFERENCE.md §worktree-sweep). `--apply` only with the owner's OK.
 
 ## Hook gates
 
-`guard_commit.py` blocks a commit on `main`, with `--no-verify`, over untracked or unchecked
-packaged files, with a publishing type and no packaged file, or with staging in the same
-command; and a PR without `--draft`, a bad title, an amend of a published commit or a force
-push over `main`. A block names its rule; the rules: REFERENCE.md §Hook gates.
+`guard_commit.py` blocks unsafe commits, PRs and pushes. A block names its rule; the rules:
+REFERENCE.md §Hook gates.
