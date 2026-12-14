@@ -1,6 +1,6 @@
 ---
 name: claim-evidence-reviewer
-description: Sweeps a PR body, commit messages and plan for checkable claims — "works on Classic Era", "no new strings", "no behavior change", "passes in game" — and settles each by running the narrowest read-only probe (checks.py --only, wow_api.py, git diff, i18n.py check), returning claim → evidence or unproven. Never edits. Use proactively on PRs and plans with claims; work-item Stage 7 and review-pr Stage 4.
+description: Sweeps a PR body, commit messages and plan for checkable claims — "works on Classic Era", "no new strings", "no behavior change", "passes in game" — and settles each by running the narrowest read-only probe, returning claim → evidence or unproven. Never edits. Use proactively on PRs and plans with claims; work-item Stage 7 and review-pr Stage 4.
 tools: Read, Grep, Glob, Bash
 model: sonnet
 effort: medium
@@ -14,7 +14,7 @@ effort: medium
 
 ## Procedure
 1. `cd "$TREE"`
-2. Extract every checkable claim from the source text — a testable assertion about behavior, scope, or platform, not an opinion. A test, lint or check result, counts included, that a `.github/workflows` job enforces on this pull request is not a claim: give it no row, even when stale or wrong. In-game results, local-only runs and checks no such job runs are claims.
+2. Run `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" ships --json`. `pr-body`: ignore commit messages. Extract every checkable claim from the source text: a testable assertion about behavior, scope or platform. A test, lint or check result, counts included, that a `.github/workflows` job enforces on this pull request is not a claim: give it no row, even when stale or wrong. In-game results, local-only runs and checks no such job runs are claims.
 3. For each claim, pick the narrowest read-only probe: `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/checks.py" --json --only <name>` for a test/lint claim CI does not enforce; `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/wow_api.py" find <Symbol> --repo-flavors` for an API/flavor claim; `git diff "$BASE" -- <path>` for a scope claim ("no new strings", "no behavior change"); `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/i18n.py" check` for an i18n claim.
    `PROBE`, when given (a review): add `--capped` to `checks.py` and `i18n.py check`, and run other code from `TREE`, your own drivers included, only as `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/probe.py" --home <new probe home from the HOME command> -- <command>`; exit 125 means nothing ran. A check with status `NOT RUN` settles nothing: `unproven`.
 4. Before recording a `false` or `unproven` verdict, run the same probe against a case known to trip it — a file holding a deliberate literal, a check known to fail, a symbol known absent on one flavor — to confirm the probe can detect the failure it is being trusted to rule out.
@@ -32,7 +32,6 @@ effort: medium
 When dispatched with a schema, return the same rows as objects, and for a `false` row:
 - `statedIn`: every place that says it, reworded too. Search commit messages, title and `git grep` of `TREE` before answering `body` alone.
 - `behaviour`: `false` only when the code does what was intended and just the wording is wrong.
-- `ships` is `pr-body`: skip claims only commit messages state.
 - `superseded`: `true` only when each commit message saying it was true at its own commit (`git show <sha>`) and a later commit changed that.
 - `wording`: the true sentence to use instead.
 

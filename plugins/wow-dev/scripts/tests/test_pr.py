@@ -671,6 +671,13 @@ class TestShips(unittest.TestCase):
         self.assertEqual(self.ships("echo boom >&2; exit 1")["ships"], "unknown")
         self.assertEqual(self.ships("echo 'not json'")["ships"], "unknown")
 
+    def test_missing_gh_is_unknown(self):
+        (self.bindir / "git").symlink_to(shutil.which("git"))
+        env = dict(os.environ, PATH=str(self.bindir))
+        cp = _helpers.run_script("pr.py", "ships", "--json", cwd=self.root, env=env)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertEqual(_helpers.json_out(cp)["ships"], "unknown")
+
     def test_only_reads(self):
         log = self.bindir / "argv"
         self.ships(f"echo \"$@\" >> {log}; " + self.settings("PR_TITLE", "PR_BODY"))
@@ -713,6 +720,15 @@ class TestLintBody(unittest.TestCase):
 
     def test_unclosed_fence_runs_to_end(self):
         self.assertTrue(self.lint("```\n<!-- keep -->\n")["ok"])
+
+    def test_prose_with_the_phrase_is_not_the_placeholder(self):
+        self.assertTrue(self.lint("We replace this with a cached value.\n")["ok"])
+        self.assertFalse(self.lint("> Replace this with a summary\n")["ok"])
+
+    def test_a_mixed_fence_line_does_not_close_a_fence(self):
+        # "```~~" is not a closing fence, so the comment is still inside code.
+        self.assertTrue(self.lint("```\nx\n```~~\n<!-- code -->\n```\n")["ok"])
+        self.assertFalse(self.lint("```\nx\n```\n<!-- real -->\n")["ok"])
 
     def test_empty_body(self):
         self.assertTrue(self.lint("")["ok"])

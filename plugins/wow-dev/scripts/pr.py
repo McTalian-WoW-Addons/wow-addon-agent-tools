@@ -280,7 +280,10 @@ def ships(root: Path) -> dict:
     commit-list) is treated as the commit list. Any title with
     COMMIT_MESSAGES is ``commit-list``."""
     out = {"ships": "unknown", "bodyShips": False, "squashTitle": None, "squashMessage": None}
-    proc = C.run(["gh", "api", "repos/{owner}/{repo}"], cwd=root)
+    try:
+        proc = C.run(["gh", "api", "repos/{owner}/{repo}"], cwd=root)
+    except OSError:
+        return out
     if proc.returncode != 0:
         return out
     try:
@@ -308,7 +311,7 @@ def cmd_ships(args, root: Path) -> int:
 
 
 _FENCE_RE = re.compile(
-    r"^[ \t]*(?:(`{3,})[^`\n]*|(~{3,})[^\n]*)\n.*?(?:^[ \t]*(?:\1|\2)[`~]*[ \t\r]*$|\Z)", re.S | re.M
+    r"^[ \t]*(?:(`{3,})[^`\n]*|(~{3,})[^\n]*)\n.*?(?:^[ \t]*(?:\1`*|\2~*)[ \t\r]*$|\Z)", re.S | re.M
 )
 _INLINE_RE = re.compile(r"`[^`\n]*`")
 
@@ -317,7 +320,7 @@ def lint_body(body: str) -> dict:
     """Template leftovers in a PR body: the placeholder sentence and HTML comments."""
     text = _INLINE_RE.sub("", _FENCE_RE.sub("", body or ""))
     errors = []
-    if re.search(r"replace this with", text, re.I):
+    if re.search(r"^[\s>*_-]*replace this with\b", text, re.I | re.M):
         errors.append("the template placeholder sentence 'Replace this with' is still in the body")
     if re.search(r"<!--", text):
         errors.append("an HTML comment is still in the body")
