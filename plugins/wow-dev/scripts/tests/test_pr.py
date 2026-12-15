@@ -743,6 +743,13 @@ class TestLintBody(unittest.TestCase):
             self.assertTrue(self.lint(body)["ok"])
         self.assertLess(time.monotonic() - start, 2)
 
+    def test_a_long_tilde_run_is_fast(self):
+        start = time.monotonic()
+        self.assertTrue(self.lint("~" * 65536)["ok"])
+        self.assertTrue(self.lint("~~~\n<!-- code -->\n~~~\n")["ok"])
+        self.assertFalse(self.lint("~~~\nx\n~~~\n<!-- real -->\n")["ok"])
+        self.assertLess(time.monotonic() - start, 2)
+
     def test_a_mixed_fence_line_does_not_close_a_fence(self):
         # "```~~" is not a closing fence, so the comment is still inside code.
         self.assertTrue(self.lint("```\nx\n```~~\n<!-- code -->\n```\n")["ok"])

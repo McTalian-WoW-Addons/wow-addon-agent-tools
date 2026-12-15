@@ -12,7 +12,7 @@ export const meta = {
 
 // args: { tree, base, reviewedSha, mergeBaseRange, incrementalRange, files,
 //         hunks, mergeBaseHunks, reviewers: [{name, surface}], prBody, commits,
-//         prTitle, recurring, standOnUnsettled, pr, fork, probe, home, work, refute }
+//         prTitle, ships ('pr-body' leaves commit messages out of the sweep), recurring, standOnUnsettled, pr, fork, probe, home, work, refute }
 // `refute: false` runs no refuter: every in-range finding stands.
 // `merge: false` runs no merge pass.
 // Code from TREE may be run only when `fork` is exactly false; otherwise every
@@ -184,7 +184,8 @@ const sweepPrompt = () => [
   `BASE: ${startOf(A.mergeBaseRange)}\nSettle every checkable claim in the text below. Return one row per claim.`,
   data('PR title', A.prTitle || ''),
   data('PR body', A.prBody || ''),
-  data('Commit messages', commitText()),
+  // Commit messages never ship when the squash takes the PR body.
+  ...(A.ships === 'pr-body' ? [] : [data('Commit messages', commitText())]),
 ].join('\n\n')
 
 const refutePrompt = (r, group) => `${treeRules(rangeOf(r))}${execution(r.name)}

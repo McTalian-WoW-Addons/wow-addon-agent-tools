@@ -290,6 +290,7 @@ def _workflow_args(root: Path, info: dict, fork: bool, ranges: dict, selected: l
         "prTitle": info["title"],
         "prBody": info["body"],
         "commits": _commits(root, ranges["mergeBaseSha"]),
+        "ships": _script_json(root, "pr.py", "ships", "--root", str(root), "--json")["ships"],
     }
     if incremental:
         args["mergeBaseHunks"] = review.hunks(root, ranges["mergeBaseRange"])
@@ -688,12 +689,12 @@ def _key(f: dict) -> tuple[str, str, str]:
     return f["reviewer"], f["where"], " ".join(f["problem"].lower().split()).rstrip(".!?;:,")
 
 
-def _false_claims(claims: list[dict]) -> list[dict]:
+def _false_claims(claims: list[dict], ships: str | None = None) -> list[dict]:
     out = []
     for c in claims:
         if c["verdict"] != "false":
             continue
-        severity = review.claim_severity(c)
+        severity = review.claim_severity(c, ships)
         fix = f"correct the claim or make it true: {c['result']}"
         if severity == "info" and c.get("wording"):
             fix = f"suggested wording: {c['wording']}"
@@ -780,7 +781,7 @@ def standing_findings(
             row.pop("why", None)
             merges[_key(row)] = why
             fresh.append((row, earlier))
-        fresh += [(row, earlier) for row in _false_claims(result["claims"])]
+        fresh += [(row, earlier) for row in _false_claims(result["claims"], mech.get("ships"))]
     fresh += [
         (_finding(ORCHESTRATOR, f["severity"], _where(f), f["problem"], f["fix"]), False)
         for f in own["findings"]

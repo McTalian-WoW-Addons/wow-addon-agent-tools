@@ -422,6 +422,12 @@ class FanoutTests(unittest.TestCase):
         self.assertIn("plugin files your instructions name", prompt)
         self.assertIn("whole PR", prompt)
 
+    def test_the_sweep_leaves_out_commit_messages_when_the_body_ships(self) -> None:
+        for ships, present in (("pr-body", False), ("commit-list", True), (None, True)):
+            args = {"commits": ["fix: MARKER-commit"]} | ({"ships": ships} if ships else {})
+            calls = self.run_fanout({}, **args)["calls"]
+            self.assertEqual("MARKER-commit" in calls[0]["prompt"], present, ships)
+
     def test_the_sweep_reads_the_title(self) -> None:
         calls = self.run_fanout({}, prTitle="fix: stop the crash")["calls"]
         self.assertIn("fix: stop the crash", calls[0]["prompt"])

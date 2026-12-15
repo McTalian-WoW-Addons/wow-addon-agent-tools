@@ -816,6 +816,21 @@ class ReviewFindingTests(RoundTestCase):
         self.assertEqual(result["verdict"], "clean")
         self.assertNotIn("false claim", body.split("\n")[1])
 
+    def test_a_commit_message_does_not_count_when_the_body_ships(self):
+        row = false_claim() | {"statedIn": ["body", "commit"], "behaviour": False, "wording": "w"}
+        for ships, severity in (("pr-body", "info"), ("commit-list", "should")):
+            self.new_round()
+            mech = self.mechanical()
+            mech["ships"] = ships
+            self.write("mechanical.json", mech)
+            self.write("fanout-1.json", fanout(claims=[row]))
+            self.plan()
+            result, _ = self.render()
+            self.assertEqual([f["severity"] for f in result["findings"]], [severity], ships)
+
+    def test_the_round_passes_ships_to_the_fan_out(self):
+        self.assertIn(self.new_round()["workflowArgs"]["ships"], ("pr-body", "commit-list", "unknown"))
+
     def test_a_false_claim_only_the_body_makes_is_listed_and_clean(self):
         row = false_claim() | {"statedIn": ["body"], "behaviour": False, "wording": "one test is skipped"}
         result, body = self.first_round(fanout(claims=[row]))

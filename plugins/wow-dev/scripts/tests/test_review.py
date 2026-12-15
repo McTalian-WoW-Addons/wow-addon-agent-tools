@@ -1378,6 +1378,18 @@ class VerdictTests(VerdictTestCase):
                 result = self.verdict({"findings": [], "claims": [stale | change]}, plan())
                 self.assertEqual(result["verdict"], "changes")
 
+    def test_commit_messages_are_ignored_when_the_body_ships(self):
+        claim = {"verdict": "false", "behaviour": False, "superseded": False}
+        for stated, ships, severity in (
+            (["body", "commit"], "pr-body", "info"),
+            (["commit"], "pr-body", "info"),
+            (["body", "commit"], None, "should"),
+            (["body", "commit"], "commit-list", "should"),
+            (["title", "commit"], "pr-body", "should"),
+        ):
+            with self.subTest(stated=stated, ships=ships):
+                self.assertEqual(review.claim_severity(claim | {"statedIn": stated}, ships), severity)
+
     def test_a_reviewer_with_nothing_to_review_did_run(self):
         skipped = [{"name": "localization-reviewer", "why": "no strings changed"}]
         result = self.verdict({"findings": [], "reviewersSkipped": skipped}, plan())
