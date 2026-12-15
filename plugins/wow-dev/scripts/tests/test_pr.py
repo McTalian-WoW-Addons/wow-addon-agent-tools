@@ -1,6 +1,7 @@
 import os
 import shutil
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -619,6 +620,154 @@ class TestCreate(unittest.TestCase):
             cwd=self.root,
         )
         self.assertEqual(cp.returncode, C.USAGE)
+
+
+class TestShips(unittest.TestCase):
+    def setUp(self):
+        self.root = _addon_repo(commits=[{"message": "chore: init"}])
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.bindir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.bindir, ignore_errors=True)
+
+    def ships(self, gh_body):
+        _helpers.shim(self.bindir, "gh", gh_body)
+        env = dict(os.environ, PATH=f"{self.bindir}:{os.environ['PATH']}")
+        cp = _helpers.run_script("pr.py", "ships", "--json", cwd=self.root, env=env)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        return _helpers.json_out(cp)
+
+    def settings(self, title, message, squash="true", rebase="false", merge="false"):
+        return (
+            f"echo '{{\"allow_squash_merge\":{squash},\"allow_rebase_merge\":{rebase},"
+            f"\"allow_merge_commit\":{merge},\"squash_merge_commit_title\":\"{title}\","
+            f"\"squash_merge_commit_message\":\"{message}\"}}'"
+        )
+
+    def test_pr_body(self):
+        out = self.ships(self.settings("PR_TITLE", "PR_BODY"))
+        self.assertEqual(out["ships"], "pr-body")
+        self.assertTrue(out["bodyShips"])
+
+    def test_body_with_rebase_or_merge_allowed_is_unknown(self):
+        self.assertEqual(self.ships(self.settings("PR_TITLE", "PR_BODY", rebase="true"))["ships"], "unknown")
+        self.assertEqual(self.ships(self.settings("PR_TITLE", "PR_BODY", merge="true"))["ships"], "unknown")
+
+    def test_commit_messages(self):
+        out = self.ships(self.settings("COMMIT_OR_PR_TITLE", "COMMIT_MESSAGES"))
+        self.assertEqual(out["ships"], "commit-list")
+        self.assertFalse(out["bodyShips"])
+
+    def test_blank_message_is_unknown(self):
+        self.assertEqual(self.ships(self.settings("PR_TITLE", "BLANK"))["ships"], "unknown")
+
+    def test_body_with_another_title_setting_is_unknown(self):
+        self.assertEqual(self.ships(self.settings("COMMIT_OR_PR_TITLE", "PR_BODY"))["ships"], "unknown")
+
+    def test_a_repo_without_squash_is_unknown(self):
+        out = self.ships(self.settings("PR_TITLE", "PR_BODY", squash="false"))
+        self.assertEqual(out["ships"], "unknown")
+        self.assertFalse(out["bodyShips"])
+
+    def test_unreadable_is_unknown(self):
+        self.assertEqual(self.ships("echo boom >&2; exit 1")["ships"], "unknown")
+        self.assertEqual(self.ships("echo 'not json'")["ships"], "unknown")
+
+    def test_missing_gh_is_unknown(self):
+        (self.bindir / "git").symlink_to(shutil.which("git"))
+        env = dict(os.environ, PATH=str(self.bindir))
+        cp = _helpers.run_script("pr.py", "ships", "--json", cwd=self.root, env=env)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertEqual(_helpers.json_out(cp)["ships"], "unknown")
+
+    def test_only_reads(self):
+        log = self.bindir / "argv"
+        self.ships(f"echo \"$@\" >> {log}; " + self.settings("PR_TITLE", "PR_BODY"))
+        self.assertEqual(log.read_text().split(), ["api", "repos/{owner}/{repo}"])
+
+
+class TestLintBody(unittest.TestCase):
+    def lint(self, body):
+        import pr
+
+        return pr.lint_body(body)
+
+    def test_clean_body(self):
+        self.assertTrue(self.lint("## Summary\n\nOne change.\n\nCloses #1\n")["ok"])
+
+    def test_placeholder_sentence(self):
+        out = self.lint("## Summary\n\nReplace this with a short description.\n")
+        self.assertFalse(out["ok"])
+        self.assertIn("Replace this with", out["errors"][0])
+
+    def test_html_comment(self):
+        self.assertFalse(self.lint("## Summary\n<!-- fill in -->\nText\n")["ok"])
+
+    def test_code_is_not_scanned(self):
+        body = "Use `<!--` in notes.\n\n```\n<!-- keep -->\nReplace this with x\n```\n"
+        self.assertTrue(self.lint(body)["ok"])
+
+    def test_inline_fence_does_not_hide_later_leftovers(self):
+        self.assertFalse(self.lint("Run ```x``` here.\n\n<!-- fill in -->\n")["ok"])
+
+    def test_line_starting_with_inline_code_is_not_a_fence(self):
+        body = "```x``` here\n\n<!-- fill in -->\n\n```\ncode\n```\n"
+        self.assertFalse(self.lint(body)["ok"])
+
+    def test_crlf_fence_is_stripped(self):
+        self.assertTrue(self.lint("```\r\n<!-- keep -->\r\n```\r\n")["ok"])
+
+    def test_four_backtick_fence_hides_inner_fence(self):
+        self.assertTrue(self.lint("````\n```\n<!-- keep -->\n```\n````\n")["ok"])
+
+    def test_unclosed_fence_runs_to_end(self):
+        self.assertTrue(self.lint("```\n<!-- keep -->\n")["ok"])
+
+    def test_prose_with_the_phrase_is_not_the_placeholder(self):
+        self.assertTrue(self.lint("We replace this with a cached value.\n")["ok"])
+        self.assertFalse(self.lint("> Replace this with a summary\n")["ok"])
+
+    def test_placeholder_after_markdown_prefixes(self):
+        for prefix in ("", "+ ", "1. ", "2) ", "## ", "- [ ] ", "- [x] ", "> - **", "  * "):
+            with self.subTest(prefix=prefix):
+                self.assertFalse(self.lint(f"{prefix}Replace this with a summary\n")["ok"])
+        for prose in ("In 1. we replace this with x", "Release 2.0 replace this with x"):
+            with self.subTest(prose=prose):
+                self.assertTrue(self.lint(prose)["ok"])
+
+    def test_placeholder_match_stays_on_one_line_and_fast(self):
+        self.assertTrue(self.lint("replace\nthis with x\n")["ok"])
+        bodies = ["\n" * 65536, " \n" * 32768]
+        bodies += [run * 65536 for run in (" ", ">", "#", "*", "_", "+", "-", "1", "1.", "- [ ] ")]
+        start = time.monotonic()
+        for body in bodies:
+            self.assertTrue(self.lint(body)["ok"])
+        self.assertLess(time.monotonic() - start, 2)
+
+    def test_a_long_tilde_run_is_fast(self):
+        start = time.monotonic()
+        self.assertTrue(self.lint("~" * 65536)["ok"])
+        self.assertTrue(self.lint("~~~\n<!-- code -->\n~~~\n")["ok"])
+        self.assertFalse(self.lint("~~~\nx\n~~~\n<!-- real -->\n")["ok"])
+        self.assertLess(time.monotonic() - start, 2)
+
+    def test_a_mixed_fence_line_does_not_close_a_fence(self):
+        # "```~~" is not a closing fence, so the comment is still inside code.
+        self.assertTrue(self.lint("```\nx\n```~~\n<!-- code -->\n```\n")["ok"])
+        self.assertFalse(self.lint("```\nx\n```\n<!-- real -->\n")["ok"])
+
+    def test_empty_body(self):
+        self.assertTrue(self.lint("")["ok"])
+
+    def test_command_exit_codes(self):
+        root = _unknown_repo()
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        f = root / "body.md"
+        f.write_text("Replace this with text\n", encoding="utf-8")
+        cp = _helpers.run_script("pr.py", "lint-body", "--body-file", str(f), "--json", cwd=root)
+        self.assertEqual(cp.returncode, C.FAIL)
+        f.write_text("fine\n", encoding="utf-8")
+        cp = _helpers.run_script("pr.py", "lint-body", "--body-file", str(f), "--json", cwd=root)
+        self.assertEqual(cp.returncode, 0)
 
 
 if __name__ == "__main__":

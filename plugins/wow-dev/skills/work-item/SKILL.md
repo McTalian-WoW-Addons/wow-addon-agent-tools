@@ -102,7 +102,8 @@ Run in `TREE`:
 uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" touches-packaged --staged
 ```
 
-Commit using the type from the previous command's output.
+Commit using the type from the previous command's output. The message wording and the
+`Co-Authored-By` trailer follow `/wow-dev:git-workflow` §Which text ships.
 
 ```bash
 uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" lint-commits origin/main..HEAD
@@ -127,8 +128,8 @@ git push -u origin HEAD
 uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" create --title "<title>" --body-file <file>
 ```
 
-The PR body includes `Closes #N` and no test results CI enforces
-(`${CLAUDE_PLUGIN_ROOT}/skills/git-workflow/SKILL.md` §Open PR).
+The PR body is final text in the template sections, with `Closes #N`, no placeholder text and
+no test counts or verification status (`${CLAUDE_PLUGIN_ROOT}/skills/git-workflow/SKILL.md` §Open PR).
 
 ```bash
 uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" labels <pr-number>

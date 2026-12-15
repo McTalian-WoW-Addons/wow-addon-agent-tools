@@ -137,9 +137,11 @@ When `prior` lists findings, read each at the new head. Then write
 - A row naming several locations is one finding: resolve it only when every location is fixed.
 - The owner dismisses a finding with `/dismiss F<n> <reason>`; `render` applies it and lists the
   row under Dismissed (`prior.dismissed`). Never write that comment yourself.
-- A `false claim:` row is resolved only when the PR body and commits stop saying it, or a
-  probe you ran now proves it, or it states a test result CI enforces.
+- A `false claim:` row is resolved only when the PR body (and, unless `squash ships` is `pr-body`,
+  the commits) stop saying it, or a probe you ran now proves it, or it states a test result CI enforces.
 - Never list a `mechanical` row in `resolved`: each is measured again.
+- When the Mechanical table's `squash ships` row is `pr-body`, a commit message's wording is
+  never a finding: the title and body are judged.
 - `findings` is for a problem you found yourself. Check, title, conflict and false-claim
   findings are added for you.
 

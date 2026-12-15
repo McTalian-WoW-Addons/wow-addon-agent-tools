@@ -648,19 +648,24 @@ def _read_json(path: Path, flag: str) -> object:
         C.die(f"cannot read {flag} {path}: {exc}", C.USAGE)
 
 
-def claim_severity(claim: dict) -> str:
+def claim_severity(claim: dict, ships: str | None = None) -> str:
     """The severity of a ``false`` claim: ``info`` only when the code behaves as
     intended anyway, and either the PR body alone says it, or only the body and
-    commit messages that a later commit superseded. A missing fact gates."""
+    commit messages that a later commit superseded. A missing fact gates.
+    When the squash ships the PR body (*ships* ``pr-body``), commit messages
+    never ship and are ignored."""
     stated = claim.get("statedIn")
     if claim.get("behaviour") is not False or not isinstance(stated, list):
         return "should"
+    if ships == "pr-body":
+        stated = [s for s in stated if s != "commit"]
+        return "info" if set(stated) <= {"body"} else "should"
     body_only = stated == ["body"]
     superseded = claim.get("superseded") is True and "commit" in stated and set(stated) <= {"body", "commit"}
     return "info" if body_only or superseded else "should"
 
 
-def read_findings(path: Path) -> tuple[list[dict], list[str]]:
+def read_findings(path: Path, ships: str | None = None) -> tuple[list[dict], list[str]]:
     """``(standing findings, reviewers that did not run)`` from a bare array or a
     fan-out result, whose ``false`` claims count as findings."""
     data = _read_json(path, "--findings")
@@ -678,7 +683,7 @@ def read_findings(path: Path) -> tuple[list[dict], list[str]]:
         isinstance(r, dict) and r.get("severity") in ("must", "should", "info") for r in rows
     ):
         C.die("--findings needs a list of objects with severity must, should or info", C.USAGE)
-    rows = rows + [{"severity": claim_severity(c)} for c in claims if c.get("verdict") == "false"]
+    rows = rows + [{"severity": claim_severity(c, ships)} for c in claims if c.get("verdict") == "false"]
     return rows, [r["name"] for r in skipped if r.get("why") in _DID_NOT_RUN]
 
 
@@ -1270,6 +1275,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_vd = sub.add_parser("verdict", parents=[_common_parser()])
     p_vd.add_argument("--findings", type=Path, metavar="FILE", required=True)
     p_vd.add_argument("--plan", type=Path, metavar="FILE", required=True)
+    p_vd.add_argument("--ships", help="`pr.py ships` value: pr-body ignores commit messages")
     p_ac = sub.add_parser("act", parents=[_common_parser()])
     p_ac.add_argument("--pr", type=int, required=True)
     p_ac.add_argument("--sha", type=_sha, required=True)
@@ -1296,7 +1302,7 @@ def main(argv: list[str] | None = None) -> int:
     # Read before chdir: FILE is relative to the caller's directory.
     report = read_report(args.body) if args.command == "finish" else ""
     if args.command == "verdict":
-        findings, did_not_run = read_findings(args.findings)
+        findings, did_not_run = read_findings(args.findings, args.ships)
         plan = read_plan(args.plan)
     elif args.command == "act":
         applied = read_verdict(args.verdict, args.pr, args.sha)

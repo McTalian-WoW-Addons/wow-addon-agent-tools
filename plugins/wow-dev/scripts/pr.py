@@ -273,6 +273,79 @@ def cmd_labels(args, root: Path) -> int:
     return C.OK
 
 
+def ships(root: Path) -> dict:
+    """Which text a squash merge puts on the base branch, from the repo's merge
+    settings (read only). ``unknown`` (unreadable, squash off, rebase or merge
+    commits also allowed, or a title/message pair that is neither pr-body nor
+    commit-list) is treated as the commit list. Any title with
+    COMMIT_MESSAGES is ``commit-list``."""
+    out = {"ships": "unknown", "bodyShips": False, "squashTitle": None, "squashMessage": None}
+    try:
+        proc = C.run(["gh", "api", "repos/{owner}/{repo}"], cwd=root)
+    except OSError:
+        return out
+    if proc.returncode != 0:
+        return out
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return out
+    if not isinstance(data, dict) or data.get("allow_squash_merge") is False:
+        return out
+    squash_only = data.get("allow_rebase_merge") is False and data.get("allow_merge_commit") is False
+    title, message = data.get("squash_merge_commit_title"), data.get("squash_merge_commit_message")
+    out["squashTitle"], out["squashMessage"] = title, message
+    if title == "PR_TITLE" and message == "PR_BODY" and squash_only:
+        out["ships"], out["bodyShips"] = "pr-body", True
+    elif message == "COMMIT_MESSAGES":
+        out["ships"] = "commit-list"
+    return out
+
+
+def cmd_ships(args, root: Path) -> int:
+    def _text(obj: dict) -> None:
+        print(f"ships: {obj['ships']}")
+
+    C.emit(ships(root), args.json, _text)
+    return C.OK
+
+
+_FENCE_RE = re.compile(
+    r"^[ \t]*(?:(`{3,})[^`\n]*|(~{3,})(?!~)[^\n]*)\n.*?(?:^[ \t]*(?:\1`*|\2~*)[ \t\r]*$|\Z)", re.S | re.M
+)
+_INLINE_RE = re.compile(r"`[^`\n]*`")
+# Each alternative starts with a different character and none crosses a newline,
+# so matching stays linear.
+_PLACEHOLDER_RE = re.compile(
+    r"^(?:[^\S\n]|[>#*_+-]|\d+[.)]|\[[ xX]\])*replace this with\b", re.I | re.M
+)
+
+
+def lint_body(body: str) -> dict:
+    """Template leftovers in a PR body: the placeholder sentence and HTML comments."""
+    text = _INLINE_RE.sub("", _FENCE_RE.sub("", body or ""))
+    errors = []
+    if _PLACEHOLDER_RE.search(text):
+        errors.append("the template placeholder sentence 'Replace this with' is still in the body")
+    if re.search(r"<!--", text):
+        errors.append("an HTML comment is still in the body")
+    return {"ok": not errors, "errors": errors}
+
+
+def cmd_lint_body(args, root: Path) -> int:
+    try:
+        body = args.body_file.read_text(encoding="utf-8")
+    except OSError as exc:
+        C.die(f"cannot read {args.body_file}: {exc}", C.USAGE)
+    result = lint_body(body)
+
+    def _text(obj: dict) -> None:
+        print("ok" if obj["ok"] else "; ".join(obj["errors"]))
+
+    C.emit(result, args.json, _text)
+    return C.OK if result["ok"] else C.FAIL
+
+
 def cmd_create(args, root: Path) -> int:
     if not args.body_file.is_file():
         C.die(f"body file not found: {args.body_file}", C.USAGE)
@@ -355,6 +428,11 @@ def main() -> int:
     p_lb = sub.add_parser("labels", parents=[_common_parser()])
     p_lb.add_argument("pr_number", type=int)
 
+    sub.add_parser("ships", parents=[_common_parser()])
+
+    p_lbd = sub.add_parser("lint-body", parents=[_common_parser()])
+    p_lbd.add_argument("--body-file", required=True, type=Path)
+
     p_cr = sub.add_parser("create", parents=[_common_parser()])
     p_cr.add_argument("--title", required=True)
     p_cr.add_argument("--body-file", required=True, type=Path)
@@ -374,6 +452,10 @@ def main() -> int:
         return cmd_lint_commits(args, root)
     if args.command == "labels":
         return cmd_labels(args, root)
+    if args.command == "ships":
+        return cmd_ships(args, root)
+    if args.command == "lint-body":
+        return cmd_lint_body(args, root)
     if args.command == "create":
         return cmd_create(args, root)
     return C.USAGE  # pragma: no cover - argparse `required=True` prevents this

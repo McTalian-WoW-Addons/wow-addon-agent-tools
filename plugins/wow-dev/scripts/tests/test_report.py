@@ -426,6 +426,25 @@ class RenderTests(RoundTestCase):
         self.assertIn("| test | FAIL |", body)
         self.assertIn("| toc | SKIP — not detected in this repo |", body)
 
+    def test_template_leftovers_in_a_shipped_body(self):
+        for ships, severity in (("pr-body", "should"), ("commit-list", "info")):
+            self.new_round()
+            mech = self.mechanical()
+            mech["ships"] = ships
+            mech["body"] = {"ok": False, "errors": ["an HTML comment is still in the body"]}
+            self.write("mechanical.json", mech)
+            self.write("fanout-1.json", fanout())
+            self.plan()
+            result, body = self.render()
+            self.assertEqual([f["severity"] for f in result["findings"]], [severity])
+            self.assertIn("template leftovers", result["findings"][0]["problem"])
+            self.assertIn(f"| squash ships | {ships} |", body)
+
+    def test_a_clean_body_adds_no_finding(self):
+        result, body = self.first_round(fanout())
+        self.assertEqual(result["findings"], [])
+        self.assertIn("| body | PASS |", body)
+
     def ci_round(self, runs: list[dict] = [], statuses: list[dict] = []) -> tuple[dict, str]:
         with (
             mock.patch.object(_gh, "check_runs", return_value=runs),
@@ -796,6 +815,21 @@ class ReviewFindingTests(RoundTestCase):
         result, body = self.next_round(body, orchestrator={"resolved": {"F1": "the body dropped it"}})
         self.assertEqual(result["verdict"], "clean")
         self.assertNotIn("false claim", body.split("\n")[1])
+
+    def test_a_commit_message_does_not_count_when_the_body_ships(self):
+        row = false_claim() | {"statedIn": ["body", "commit"], "behaviour": False, "wording": "w"}
+        for ships, severity in (("pr-body", "info"), ("commit-list", "should")):
+            self.new_round()
+            mech = self.mechanical()
+            mech["ships"] = ships
+            self.write("mechanical.json", mech)
+            self.write("fanout-1.json", fanout(claims=[row]))
+            self.plan()
+            result, _ = self.render()
+            self.assertEqual([f["severity"] for f in result["findings"]], [severity], ships)
+
+    def test_the_round_passes_ships_to_the_fan_out(self):
+        self.assertIn(self.new_round()["workflowArgs"]["ships"], ("pr-body", "commit-list", "unknown"))
 
     def test_a_false_claim_only_the_body_makes_is_listed_and_clean(self):
         row = false_claim() | {"statedIn": ["body"], "behaviour": False, "wording": "one test is skipped"}

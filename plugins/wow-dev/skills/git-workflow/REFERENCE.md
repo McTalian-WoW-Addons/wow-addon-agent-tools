@@ -61,6 +61,13 @@ format, every type must be honest about player impact, and `fixup!`/`wip` commit
 be autosquashed away or they get evaluated as release commits. Assume a multi-commit
 feature branch will be rebase merged unless told otherwise.
 
+Which text ships follows the repo's squash settings: `squash_merge_commit_title` and
+`squash_merge_commit_message` (`pr.py ships`, read only). `PR_TITLE` with `PR_BODY` is `pr-body`:
+the squash commit is the PR title and body, and commit messages never reach `main`.
+`COMMIT_MESSAGES` is `commit-list`. Anything else, a repo without squash, or an unreadable
+setting is `unknown`, handled as the commit list. `release.py` reads only subjects.
+Reviewers raise no per-commit wording findings when the body ships: decision 174.
+
 ## PR labels gate which merge button is legal
 
 `release-checks.yml` (currently only wired up in RPGLootFeed) re-runs on every PR open,
