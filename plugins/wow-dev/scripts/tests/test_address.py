@@ -475,6 +475,26 @@ class EditBodyTests(GhCase):
         self.assertIn("does not name", out["reason"])
         self.assertEqual(self.gh.edits, [])
 
+    def test_emphasis_wrapped_closing_words_are_protected(self):
+        for wrapped in ("_Closes_ #9", "*Closes* #9", "**Closes** #9"):
+            has = BODY.replace("Refs #3\n", f"Refs #3\n{wrapped}\n")
+            cases = (
+                ("added", BODY, has),
+                ("changed", has, has.replace("#9", "#10")),
+                ("removed", has, BODY),
+                ("moved", has, BODY.replace("Closes #12\n", f"{wrapped}\nCloses #12\n")),
+            )
+            for how, old, new in cases:
+                with self.subTest(wrapped=wrapped, how=how):
+                    self.gh.pr["body"] = old
+                    out = self.edit(new, [wrapped, wrapped.replace("9", "10"), "Closes #12", "Refs #3 and more"])
+                    self.assertFalse(out["ok"], out)
+                    self.assertIn("would change", out["reason"])
+            self.gh.pr["body"] = has
+            out = self.edit(has.replace("Adds the cache.", "Adds the cache, opt-in."), ["Adds the cache"])
+            self.assertTrue(out["ok"], out)
+        self.assertEqual(len(self.gh.edits), 3)
+
     def test_a_closing_word_protects_its_whole_line(self):
         body = BODY.replace("Refs #3\n", "Refs #3\nThis fix closes the gap.\n")
         self.gh.pr["body"] = body

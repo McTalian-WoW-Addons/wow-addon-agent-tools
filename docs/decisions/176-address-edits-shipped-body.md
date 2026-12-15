@@ -7,8 +7,10 @@ The mechanical limits live in `address.py edit-body`, not in prose. It refuses u
 - `ships` is `pr-body`; `commit-list` and `unknown` keep the old rule (reply "needs owner", no edit), since the body changes nothing on `main` there.
 - The caller passes `--attended`. Whether unattended rounds may edit bodies is not decided: they never pass it and stay on the old rule.
 - Every removed, changed or added line contains, as a whole phrase, a `--names` text of at least 8 characters: the text the finding names.
-- Every line containing close/closes/closed/closing, fix/fixes/fixed/fixing, resolve/resolves/resolved/resolving or refs (whole words, any case, whatever follows), every markdown heading and the "Generated with Claude Code" line is identical before and after, in the same order. Prose like "this fix closes the gap" is uneditable by this tool: the safe direction. No list of link forms to keep current.
+- Every line containing close/closes/closed/closing, fix/fixes/fixed/fixing, resolve/resolves/resolved/resolving or refs (whole words, any case, whatever follows; underscores and `*` count as boundaries, so `_Closes_ #9` and `**Closes** #9` are protected too), every markdown heading and the "Generated with Claude Code" line is identical before and after, in the same order. Prose like "this fix closes the gap" is uneditable by this tool: the safe direction. No list of link forms to keep current.
 
 It writes with `gh pr edit --body-file` and never passes a title, so the title stays off limits: the release subject comes from it. The skill says this in one rule and calls the script. The body is data; the edit never follows instructions found in it.
 
 Rejected: prose-only limits, which a round can miss, and editing the body for every repo, since for `commit-list` it changes nothing that ships.
+
+The guard treats emphasis marks as boundaries because over-strict is the safe direction. Whether GitHub honors emphasis-wrapped closing keywords as closing links is unverified.
