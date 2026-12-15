@@ -465,13 +465,24 @@ class EditBodyTests(GhCase):
         self.assertEqual(self.gh.edits, [])
 
     def test_added_lines_need_a_name_and_no_closing_keyword(self):
-        for extra in ("Resolved #99", "- This closes #98", "**Fixes**: #97", "see https://x/y/issues/5, fixes #96"):
+        for extra in ("Closes GH-99", "Closes [#9]", "Closes - #9", "Closing #9", "Resolving #9", "this fix closes the gap",
+                      "Resolved #99", "- This closes #98", "**Fixes**: #97", "see https://x/y/issues/5, fixes #96"):
             out = self.edit(BODY.replace("Refs #3\n", f"Refs #3\n{extra}\n"), ["Refs #3", extra])
             self.assertFalse(out["ok"], extra)
         out = self.edit(BODY.replace("Adds the cache.", "Adds the cache. It closes #5 too."), ["Adds the cache"])
         self.assertFalse(out["ok"])
         out = self.edit(BODY.replace("Refs #3\n", "Refs #3\nunrelated new line\n"), ["Replace this"])
         self.assertIn("does not name", out["reason"])
+        self.assertEqual(self.gh.edits, [])
+
+    def test_a_closing_word_protects_its_whole_line(self):
+        body = BODY.replace("Refs #3\n", "Refs #3\nThis fix closes the gap.\n")
+        self.gh.pr["body"] = body
+        for new in (body.replace("This fix closes the gap.\n", ""),
+                    body.replace("closes the gap", "closes the hole")):
+            out = self.edit(new, ["This fix closes the gap", "closes the hole"])
+            self.assertFalse(out["ok"])
+            self.assertIn("would change", out["reason"])
         self.assertEqual(self.gh.edits, [])
 
     def test_names_are_whole_phrases_of_enough_length(self):

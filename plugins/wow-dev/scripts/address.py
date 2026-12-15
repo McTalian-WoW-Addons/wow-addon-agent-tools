@@ -272,12 +272,12 @@ def finish(number: int, comment_id: int, body: str, done: bool = False, clear_sh
     return result
 
 
-# Lines an address round never changes: any line that links an issue with a closing keyword
-# (close/fix/resolve in any form GitHub honors, or Refs) anywhere in it, template headings,
-# the attribution line.
-_LINK = r"(?:[\w.-]+/[\w.-]+)?#\d+|https?://\S+/(?:issues|pull)/\d+"
+# Lines an address round never changes: any line containing, as a whole word in any case,
+# close/closes/closed/closing, fix/fixes/fixed/fixing, resolve/resolves/resolved/resolving or
+# Refs, whatever follows it; markdown headings; the attribution line. Prose such as "this fix
+# closes the gap" is therefore not editable here, on purpose.
 _PROTECTED_RE = re.compile(
-    rf"(?<!\w)(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)(?!\w)[\s:*_`]*(?:{_LINK})"
+    r"(?<!\w)(?:clos(?:e[sd]?|ing)|fix(?:e[sd]|es|ing)?|resolv(?:e[sd]?|ing)|refs)(?!\w)"
     r"|^\s*#{1,6}\s|generated with \[?claude code",
     re.I,
 )

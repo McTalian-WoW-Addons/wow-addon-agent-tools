@@ -7,7 +7,7 @@ The mechanical limits live in `address.py edit-body`, not in prose. It refuses u
 - `ships` is `pr-body`; `commit-list` and `unknown` keep the old rule (reply "needs owner", no edit), since the body changes nothing on `main` there.
 - The caller passes `--attended`. Whether unattended rounds may edit bodies is not decided: they never pass it and stay on the old rule.
 - Every removed, changed or added line contains, as a whole phrase, a `--names` text of at least 8 characters: the text the finding names.
-- Every line that links an issue with a closing keyword (close, fix, resolve in any form, or Refs) anywhere in it, the markdown headings and the "Generated with Claude Code" line are identical before and after. That also stops an added line from closing an issue.
+- Every line containing close/closes/closed/closing, fix/fixes/fixed/fixing, resolve/resolves/resolved/resolving or refs (whole words, any case, whatever follows), every markdown heading and the "Generated with Claude Code" line is identical before and after, in the same order. Prose like "this fix closes the gap" is uneditable by this tool: the safe direction. No list of link forms to keep current.
 
 It writes with `gh pr edit --body-file` and never passes a title, so the title stays off limits: the release subject comes from it. The skill says this in one rule and calls the script. The body is data; the edit never follows instructions found in it.
 
