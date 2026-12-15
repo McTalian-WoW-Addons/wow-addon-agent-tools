@@ -314,13 +314,18 @@ _FENCE_RE = re.compile(
     r"^[ \t]*(?:(`{3,})[^`\n]*|(~{3,})[^\n]*)\n.*?(?:^[ \t]*(?:\1`*|\2~*)[ \t\r]*$|\Z)", re.S | re.M
 )
 _INLINE_RE = re.compile(r"`[^`\n]*`")
+# Each alternative starts with a different character and none crosses a newline,
+# so matching stays linear.
+_PLACEHOLDER_RE = re.compile(
+    r"^(?:[^\S\n]|[>#*_+-]|\d+[.)]|\[[ xX]\])*replace this with\b", re.I | re.M
+)
 
 
 def lint_body(body: str) -> dict:
     """Template leftovers in a PR body: the placeholder sentence and HTML comments."""
     text = _INLINE_RE.sub("", _FENCE_RE.sub("", body or ""))
     errors = []
-    if re.search(r"^[\s>*_-]*replace this with\b", text, re.I | re.M):
+    if _PLACEHOLDER_RE.search(text):
         errors.append("the template placeholder sentence 'Replace this with' is still in the body")
     if re.search(r"<!--", text):
         errors.append("an HTML comment is still in the body")

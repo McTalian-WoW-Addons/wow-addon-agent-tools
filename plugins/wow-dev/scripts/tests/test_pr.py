@@ -1,6 +1,7 @@
 import os
 import shutil
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -724,6 +725,23 @@ class TestLintBody(unittest.TestCase):
     def test_prose_with_the_phrase_is_not_the_placeholder(self):
         self.assertTrue(self.lint("We replace this with a cached value.\n")["ok"])
         self.assertFalse(self.lint("> Replace this with a summary\n")["ok"])
+
+    def test_placeholder_after_markdown_prefixes(self):
+        for prefix in ("", "+ ", "1. ", "2) ", "## ", "- [ ] ", "- [x] ", "> - **", "  * "):
+            with self.subTest(prefix=prefix):
+                self.assertFalse(self.lint(f"{prefix}Replace this with a summary\n")["ok"])
+        for prose in ("In 1. we replace this with x", "Release 2.0 replace this with x"):
+            with self.subTest(prose=prose):
+                self.assertTrue(self.lint(prose)["ok"])
+
+    def test_placeholder_match_stays_on_one_line_and_fast(self):
+        self.assertTrue(self.lint("replace\nthis with x\n")["ok"])
+        bodies = ["\n" * 65536, " \n" * 32768]
+        bodies += [run * 65536 for run in (" ", ">", "#", "*", "_", "+", "-", "1", "1.", "- [ ] ")]
+        start = time.monotonic()
+        for body in bodies:
+            self.assertTrue(self.lint(body)["ok"])
+        self.assertLess(time.monotonic() - start, 2)
 
     def test_a_mixed_fence_line_does_not_close_a_fence(self):
         # "```~~" is not a closing fence, so the comment is still inside code.
