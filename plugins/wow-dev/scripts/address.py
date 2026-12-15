@@ -12,6 +12,7 @@ Exit codes: 0 ok, 1 fail, 2 usage.
 
 import argparse
 import contextlib
+import difflib
 import re
 import sys
 import time
@@ -22,6 +23,7 @@ import _common as C
 import _gh
 import _markers
 import comments
+import pr as prcmd
 import report
 import review
 
@@ -270,6 +272,46 @@ def finish(number: int, comment_id: int, body: str, done: bool = False, clear_sh
     return result
 
 
+# Lines an address round never changes: what a merge closes, template headings, attribution.
+_PROTECTED_RE = re.compile(
+    r"^\s*(?:(?:closes|fixes|resolves|refs)\b|#{1,6}\s|.*generated with \[?claude code)", re.I
+)
+
+
+def edit_body(number: int, new_body: str, names: list[str], unattended: bool = False) -> dict:
+    """Replace the PR body with *new_body* when the body ships and only text
+    naming one of *names* changed. Never touches the title. Returns ``ok`` and,
+    when refused, ``reason``."""
+    def refuse(reason: str) -> dict:
+        return {"ok": False, "reason": reason, "changed": []}
+
+    if unattended:
+        return refuse("unattended rounds do not edit the body")
+    data = _open_own_branch(number)
+    kind = prcmd.ships(Path.cwd())["ships"]
+    if kind != "pr-body":
+        return refuse(f"the body does not ship ({kind}): needs owner")
+    names = [n for n in names if n.strip()]
+    if not names:
+        return refuse("no text named: pass --names for each text the finding names")
+    old = data["body"].splitlines()
+    new = new_body.splitlines()
+    if old == new:
+        return refuse("the body is unchanged")
+    if [x for x in old if _PROTECTED_RE.match(x)] != [x for x in new if _PROTECTED_RE.match(x)]:
+        return refuse("a Closes/Refs line, heading or attribution line would change")
+    changed = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        for line in old[i1:i2]:
+            if not any(n in line for n in names):
+                return refuse(f"a line the finding does not name would change: {line[:60]}")
+        changed.append({"was": old[i1:i2], "now": new[j1:j2]})
+    _gh.set_body(number, new_body)
+    return {"ok": True, "changed": changed}
+
+
 # --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
@@ -292,7 +334,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
     commands = {}
-    for name in ("start", "delta", "push", "ci", "finish"):
+    for name in ("start", "delta", "push", "ci", "finish", "edit-body"):
         commands[name] = sub.add_parser(name, parents=[review._common_parser()])
         if name != "ci":
             commands[name].add_argument("--pr", type=int, required=True)
@@ -306,6 +348,9 @@ def build_parser() -> argparse.ArgumentParser:
     commands["finish"].add_argument("--body", type=Path, metavar="FILE", required=True)
     commands["finish"].add_argument("--done", action="store_true")
     commands["finish"].add_argument("--clear-changes", type=review._sha, metavar="SHA")
+    commands["edit-body"].add_argument("--body", type=Path, metavar="FILE", required=True)
+    commands["edit-body"].add_argument("--names", action="append", default=[], metavar="TEXT")
+    commands["edit-body"].add_argument("--unattended", action="store_true")
     return parser
 
 
@@ -316,7 +361,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--clear-changes needs --done")
     root = C.repo_root(getattr(args, "root", None))
     # Read before the chdir below: relative paths belong to the caller.
-    if args.command == "finish":
+    if args.command in ("finish", "edit-body"):
         try:
             body = args.body.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
@@ -334,6 +379,9 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "ci":
                 result = ci(args.sha, args.wait)
                 code = C.OK if result["state"] == "green" else C.FAIL
+            elif args.command == "edit-body":
+                result = edit_body(args.pr, body, args.names, args.unattended)
+                code = C.OK if result["ok"] else C.FAIL
             else:
                 result = finish(args.pr, args.comment, body, args.done, args.clear_changes)
                 code = C.FAIL if result["blockers"] else C.OK
