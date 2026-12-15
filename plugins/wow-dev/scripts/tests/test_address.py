@@ -419,8 +419,8 @@ class EditBodyTests(GhCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def edit(self, new: str, names: list[str], **kw) -> dict:
-        return address.edit_body(7, new, names, **kw)
+    def edit(self, new: str, names: list[str], attended: bool = True) -> dict:
+        return address.edit_body(7, new, names, attended)
 
     def test_fixes_a_false_claim_and_a_placeholder(self):
         new = BODY.replace("Works on Classic Era.", "Not checked on Classic Era.").replace(
@@ -434,20 +434,20 @@ class EditBodyTests(GhCase):
         self.assertNotIn("Replace this with what changed.", self.gh.written[0])
 
     def test_never_edits_the_title(self):
-        self.edit(BODY.replace("Adds the cache.", "Adds a cache."), ["Adds the cache"])
+        self.edit(BODY.replace("Adds the cache.", "Adds the cache, opt-in."), ["Adds the cache"])
         self.assertEqual(len(self.gh.edits), 1)
         self.assertNotIn("--title", self.gh.edits[0])
 
     def test_commit_list_and_unknown_keep_the_old_rule(self):
         for kind in ("commit-list", "unknown"):
             self.use(BodyGh(kind))
-            out = self.edit(BODY.replace("Adds the cache.", "x"), ["Adds the cache"])
+            out = self.edit(BODY.replace("Adds the cache.", "Adds the cache, opt-in."), ["Adds the cache"])
             self.assertFalse(out["ok"])
             self.assertIn("needs owner", out["reason"])
             self.assertEqual(self.gh.edits, [])
 
-    def test_unattended_never_edits(self):
-        out = self.edit(BODY.replace("Adds the cache.", "x"), ["Adds the cache"], unattended=True)
+    def test_no_attended_flag_never_edits(self):
+        out = self.edit(BODY.replace("Adds the cache.", "Adds the cache, opt-in."), ["Adds the cache"], attended=False)
         self.assertFalse(out["ok"])
         self.assertEqual(self.gh.edits, [])
 
@@ -459,9 +459,26 @@ class EditBodyTests(GhCase):
             ("## Issues", "## Related"),
             ("🤖 Generated with [Claude Code](https://claude.com/claude-code)", ""),
         ):
-            out = self.edit(BODY.replace(old, new), [old.strip() or "x", "Closes", "Issues", "Generated"])
+            out = self.edit(BODY.replace(old, new), ["xxxxxxxx", "Closes #12", "Refs #3 and more", "## Issues", "Generated with"])
             self.assertFalse(out["ok"], (old, new))
             self.assertIn("would change", out["reason"])
+        self.assertEqual(self.gh.edits, [])
+
+    def test_added_lines_need_a_name_and_no_closing_keyword(self):
+        for extra in ("Resolved #99", "- This closes #98", "**Fixes**: #97", "see https://x/y/issues/5, fixes #96"):
+            out = self.edit(BODY.replace("Refs #3\n", f"Refs #3\n{extra}\n"), ["Refs #3", extra])
+            self.assertFalse(out["ok"], extra)
+        out = self.edit(BODY.replace("Adds the cache.", "Adds the cache. It closes #5 too."), ["Adds the cache"])
+        self.assertFalse(out["ok"])
+        out = self.edit(BODY.replace("Refs #3\n", "Refs #3\nunrelated new line\n"), ["Replace this"])
+        self.assertIn("does not name", out["reason"])
+        self.assertEqual(self.gh.edits, [])
+
+    def test_names_are_whole_phrases_of_enough_length(self):
+        new = BODY.replace("Adds the cache.", "x")
+        for names in (["a"], ["cache"], [" "], ["Adds the"]):
+            self.assertFalse(self.edit(new, names)["ok"], names)
+        self.assertFalse(self.edit(new, ["dds the cache"])["ok"])
         self.assertEqual(self.gh.edits, [])
 
     def test_only_named_text_changes(self):
