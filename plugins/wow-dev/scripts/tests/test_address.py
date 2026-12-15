@@ -369,5 +369,141 @@ class FinishTests(GhCase):
                 self.assertEqual(runner.removed, [] if blockers else ["review:changes"])
 
 
+BODY = """## Summary
+Adds the cache. Works on Classic Era.
+<!-- remove this -->
+Replace this with what changed.
+
+## Issues
+Closes #12
+Refs #3
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+"""
+SETTINGS = {
+    "pr-body": {"allow_squash_merge": True, "allow_rebase_merge": False, "allow_merge_commit": False,
+                "squash_merge_commit_title": "PR_TITLE", "squash_merge_commit_message": "PR_BODY"},
+    "commit-list": {"allow_squash_merge": True, "squash_merge_commit_message": "COMMIT_MESSAGES",
+                    "squash_merge_commit_title": "COMMIT_OR_PR_TITLE"},
+    "unknown": {"allow_squash_merge": True, "squash_merge_commit_message": "BLANK"},
+}  # fmt: skip
+
+
+class BodyGh(FakeGh):
+    def __init__(self, ships: str = "pr-body", **kwargs):
+        super().__init__(**kwargs)
+        self.settings = SETTINGS[ships]
+        self.pr["body"] = BODY
+        self.pr["title"] = "feat: cache"
+        self.edits: list[list[str]] = []
+        self.written: list[str] = []
+
+    def reply(self, argv) -> str:
+        if argv[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
+            return json.dumps(self.settings)
+        if argv[:3] == ["gh", "pr", "edit"] and "--body-file" in argv:
+            self.edits.append(argv)
+            self.written.append(Path(argv[argv.index("--body-file") + 1]).read_text(encoding="utf-8"))
+            return ""
+        return super().reply(argv)
+
+
+class EditBodyTests(GhCase):
+    def setUp(self):
+        self.use(BodyGh())
+
+    def use(self, gh: BodyGh) -> None:
+        self.gh = gh
+        for target, name in ((_gh, "RUNNER"), (address.prcmd.C, "run")):
+            patcher = mock.patch.object(target, name, gh)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def edit(self, new: str, names: list[str], attended: bool = True) -> dict:
+        return address.edit_body(7, new, names, attended)
+
+    def test_fixes_a_false_claim_and_a_placeholder(self):
+        new = BODY.replace("Works on Classic Era.", "Not checked on Classic Era.").replace(
+            "<!-- remove this -->\nReplace this with what changed.\n", ""
+        )
+        out = self.edit(new, ["Classic Era", "remove this", "Replace this"])
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(self.gh.written, [new])
+        shown = str(out["changed"])
+        self.assertIn("Not checked on Classic Era.", shown)
+        self.assertNotIn("Replace this with what changed.", self.gh.written[0])
+
+    def test_never_edits_the_title(self):
+        self.edit(BODY.replace("Adds the cache.", "Adds the cache, opt-in."), ["Adds the cache"])
+        self.assertEqual(len(self.gh.edits), 1)
+        self.assertNotIn("--title", self.gh.edits[0])
+
+    def test_commit_list_and_unknown_keep_the_old_rule(self):
+        for kind in ("commit-list", "unknown"):
+            self.use(BodyGh(kind))
+            out = self.edit(BODY.replace("Adds the cache.", "Adds the cache, opt-in."), ["Adds the cache"])
+            self.assertFalse(out["ok"])
+            self.assertIn("needs owner", out["reason"])
+            self.assertEqual(self.gh.edits, [])
+
+    def test_no_attended_flag_never_edits(self):
+        out = self.edit(BODY.replace("Adds the cache.", "Adds the cache, opt-in."), ["Adds the cache"], attended=False)
+        self.assertFalse(out["ok"])
+        self.assertEqual(self.gh.edits, [])
+
+    def test_protected_lines_stay(self):
+        for old, new in (
+            ("Closes #12", "Closes #13"),
+            ("Closes #12\n", ""),
+            ("Refs #3", "Refs #3\nCloses #99"),
+            ("## Issues", "## Related"),
+            ("🤖 Generated with [Claude Code](https://claude.com/claude-code)", ""),
+        ):
+            out = self.edit(BODY.replace(old, new), ["xxxxxxxx", "Closes #12", "Refs #3 and more", "## Issues", "Generated with"])
+            self.assertFalse(out["ok"], (old, new))
+            self.assertIn("would change", out["reason"])
+        self.assertEqual(self.gh.edits, [])
+
+    def test_added_lines_need_a_name_and_no_closing_keyword(self):
+        for extra in ("Closes GH-99", "Closes [#9]", "Closes - #9", "Closing #9", "Resolving #9", "this fix closes the gap",
+                      "Resolved #99", "- This closes #98", "**Fixes**: #97", "see https://x/y/issues/5, fixes #96"):
+            out = self.edit(BODY.replace("Refs #3\n", f"Refs #3\n{extra}\n"), ["Refs #3", extra])
+            self.assertFalse(out["ok"], extra)
+        out = self.edit(BODY.replace("Adds the cache.", "Adds the cache. It closes #5 too."), ["Adds the cache"])
+        self.assertFalse(out["ok"])
+        out = self.edit(BODY.replace("Refs #3\n", "Refs #3\nunrelated new line\n"), ["Replace this"])
+        self.assertIn("does not name", out["reason"])
+        self.assertEqual(self.gh.edits, [])
+
+    def test_a_closing_word_protects_its_whole_line(self):
+        body = BODY.replace("Refs #3\n", "Refs #3\nThis fix closes the gap.\n")
+        self.gh.pr["body"] = body
+        for new in (body.replace("This fix closes the gap.\n", ""),
+                    body.replace("closes the gap", "closes the hole")):
+            out = self.edit(new, ["This fix closes the gap", "closes the hole"])
+            self.assertFalse(out["ok"])
+            self.assertIn("would change", out["reason"])
+        self.assertEqual(self.gh.edits, [])
+
+    def test_names_are_whole_phrases_of_enough_length(self):
+        new = BODY.replace("Adds the cache.", "x")
+        for names in (["a"], ["cache"], [" "], ["Adds the"]):
+            self.assertFalse(self.edit(new, names)["ok"], names)
+        self.assertFalse(self.edit(new, ["dds the cache"])["ok"])
+        self.assertEqual(self.gh.edits, [])
+
+    def test_only_named_text_changes(self):
+        out = self.edit(BODY.replace("Adds the cache.", "x"), ["Replace this"])
+        self.assertFalse(out["ok"])
+        self.assertIn("does not name", out["reason"])
+        self.assertFalse(self.edit(BODY, ["Replace this"])["ok"])
+        self.assertFalse(self.edit(BODY.replace("Adds the cache.", "x"), [])["ok"])
+        self.assertEqual(self.gh.edits, [])
+
+    def test_a_fork_is_refused(self):
+        self.gh.pr["isCrossRepository"] = True
+        self.assert_dies(lambda: self.edit(BODY.replace("Adds the cache.", "x"), ["Adds"]), "fork")
+
+
 if __name__ == "__main__":
     unittest.main()
