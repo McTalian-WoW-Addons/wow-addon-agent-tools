@@ -22,6 +22,7 @@ input file, or a commit that is not the PR head without ``--allow-old``).
 """
 
 import argparse
+import collections
 import contextlib
 import hashlib
 import json
@@ -584,6 +585,23 @@ def grade_row(plan: dict, row: dict, sha: str, since: str | None, answers: dict)
     return flavor
 
 
+def _identity(scenario: dict) -> tuple:
+    return scenario["key"], scenario["id"], scenario["title"]
+
+
+def _match(new: list[dict], stored: list[dict]) -> list[dict | None]:
+    """The stored scenario each of *new* continues: the one with its check, id and
+    title, else its check alone when just one on each side has that check. Two
+    identical checks are never told apart by a guess."""
+    exact = {_identity(s): s for s in stored}
+    by_key = {s["key"]: s for s in stored}
+    new_keys, stored_keys = (collections.Counter(s["key"] for s in rows) for rows in (new, stored))
+    return [
+        exact.get(_identity(s)) or (by_key.get(s["key"]) if new_keys[s["key"]] == 1 == stored_keys[s["key"]] else None)
+        for s in new
+    ]
+
+
 def _combine(old: dict | None, new: dict) -> dict:
     """*new* plus whatever *old* observed on this commit that *new* did not. A failed
     suite or an addon error is cleared only by a check that is ok. What *new* no longer
@@ -593,25 +611,27 @@ def _combine(old: dict | None, new: dict) -> dict:
     out = dict(new)
     if not out["built"]:
         out.update({k: old[k] for k in ("build", "built", "since", "reasons")}, ok=False)
-    stored_scenarios = {s["key"]: s for s in [*old.get("held", []), *old["scenarios"]]}
-    seen = {k: s for k, s in stored_scenarios.items() if s["result"] != "unverified"}
+    stored = list({_identity(s): s for s in [*old.get("held", []), *old["scenarios"]]}.values())
+    matches = _match(new["scenarios"], stored)
     scenarios = []
-    for s in new["scenarios"]:
+    for s, match in zip(new["scenarios"], matches):
         # Without a build nothing was observed, so the stored note and skip stand too.
-        kept = (seen if new["built"] else stored_scenarios).get(s["key"])
+        kept = match if match and (not new["built"] or match["result"] != "unverified") else None
         if s["result"] == "unverified" and kept:
             s = {**s, **{k: kept[k] for k in ("result", "note", "cases", "skipped")}}
         elif not new["built"]:
             # The row keeps the stored build, so this note cannot blame the build.
             s = {**s, "note": "not observed"}
         scenarios.append(s)
-    planned = {s["key"] for s in scenarios}
+    matched = {_identity(m) for m in matches if m}
+    rest = [s for s in stored if _identity(s) not in matched]
     # A newer plan that dropped a failed scenario observed nothing about it.
-    scenarios += [s for k, s in seen.items() if k not in planned and s["result"] == "fail"]
-    shown = {s["key"] for s in scenarios}
-    held = [s for k, s in stored_scenarios.items() if k not in shown]
+    scenarios += [s for s in rest if s["result"] == "fail"]
+    held = [s for s in rest if s["result"] != "fail"]
     if held:
         out["held"] = held
+    else:
+        out.pop("held", None)
     suites = {s[0]: s for s in out["suites"]}
     for stored in old["suites"]:
         now = suites.get(stored[0])
@@ -846,18 +866,13 @@ def post(number: int, plan: dict | None) -> dict:
     records = _stored_records(own) if own else []
     if not records and shown is None:
         C.die(f"cannot read the record in {own['url']}; delete that comment to start over", C.FAIL)
-    changed = None
     if plan is not None:
         # What was observed stays; what it now has to cover is the new plan's.
-        for i, old in enumerate(records):
-            if old["sha"] != plan["sha"]:
-                continue
-            records[i] = _safe(_merge(old, plan, old["sha"], []))
-            if records[i]["state"] != old["state"] and _decides(records[i]):
-                changed = records[i]
+        records = [_safe(_merge(r, plan, r["sha"], [])) if r["sha"] == plan["sha"] else r for r in records]
     out["commentUrl"] = _save(number, own, records, head, shown, out["sha"])
-    if changed:
-        _restate(number, changed, out["commentUrl"])
+    record = next((r for r in records if r["sha"] == out["sha"]), None)
+    if record:
+        _restate(number, record, out["commentUrl"])
     return out
 
 
@@ -867,8 +882,8 @@ def _decides(record: dict) -> bool:
 
 
 def _restate(number: int, record: dict, url: str) -> None:
-    """Move the status and label along with a record whose state changed. Only a
-    status that names this comment is replaced."""
+    """Set the status and label from *record* when the status names this comment.
+    Every post does: a repeat is harmless and repairs a write that failed."""
     sha, state = record["sha"], record["state"]
     if any(s["context"] == review.IN_GAME_CONTEXT and s["targetUrl"] == url for s in _gh.statuses(sha)):
         _gh.set_status(sha, review.IN_GAME_CONTEXT, state, _description(record), url)

@@ -674,6 +674,55 @@ class PostTests(RecordCase):
         self.post(p)
         self.assertEqual(self.records()[0]["flavors"][0]["scenarios"], before)
 
+    def test_a_rerun_repairs_a_status_write_that_failed(self):
+        self.recorded(plan(), row(plan()))
+        argv = ["post", "--pr", "7", "--plan", self.file(self.reworded()), "--root", str(self.root)]
+        self.gh.fail_status = True
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(verify.main(argv), 1)
+        self.assertEqual(self.gh.statuses[SHA]["state"], "success")
+        self.gh.fail_status = False
+        self.post(self.reworded())
+        self.assertEqual(self.gh.statuses[SHA]["state"], "pending")
+
+    def test_a_plan_that_requires_no_flavor_leaves_no_success(self):
+        self.recorded(plan(), row(plan()))
+        self.post(plan(optional=("retail",)))
+        self.assertEqual(self.gh.statuses[SHA]["state"], "pending")
+        self.assertIn("no flavor is required", self.gh.statuses[SHA]["description"])
+        self.assertNotIn("verify:passed", self.gh.labels)
+
+    def twins(self, *ids: str) -> dict:
+        return plan(*(scenario(i, "eyeball") for i in ids or ("S1", "S2")))
+
+    def results(self) -> list[tuple]:
+        return [(s["id"], s["result"]) for s in self.records()[0]["flavors"][0]["scenarios"]]
+
+    def test_a_pass_is_not_copied_to_an_identical_scenario(self):
+        for answered, other in (("S2", "S1"), ("S1", "S2")):
+            with self.subTest(answered=answered):
+                self.gh.comments.clear()
+                p = self.twins()
+                self.recorded(p, row(p), answers=[answer(answered)])
+                want = sorted([(answered, "pass"), (other, "unverified")])
+                for again in (lambda: self.post(p), lambda: self.recorded(p, row(p))):
+                    again()
+                    self.assertEqual(self.results(), want)
+                    self.assertEqual(self.records()[0]["state"], "pending")
+
+    def test_identical_scenarios_under_new_ids_are_left_unanswered(self):
+        self.recorded(self.twins(), row(self.twins()), answers=[answer("S2")])
+        self.post(self.twins("S3", "S4"))
+        self.assertEqual(self.results(), [("S3", "unverified"), ("S4", "unverified")])
+        self.post(self.twins())
+        self.assertEqual(self.results(), [("S1", "unverified"), ("S2", "pass")])
+
+    def test_one_renamed_scenario_keeps_its_pass(self):
+        self.recorded(self.twins("S1"), row(self.twins("S1")), answers=[answer("S1")])
+        self.post(self.twins("S9"))
+        self.assertEqual(self.results(), [("S9", "pass")])
+        self.assertNotIn("held", self.records()[0]["flavors"][0])
+
     def test_a_status_naming_another_comment_is_left_alone(self):
         self.recorded(plan(), row(plan()))
         self.gh.statuses[SHA]["target_url"] = "https://example.test/c/99"
