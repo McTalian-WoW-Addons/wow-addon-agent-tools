@@ -273,6 +273,97 @@ def cmd_labels(args, root: Path) -> int:
     return C.OK
 
 
+def _repo_settings(root: Path) -> dict | None:
+    """The repo's merge settings from one read-only call, or None when unreadable."""
+    try:
+        proc = C.run(["gh", "api", "repos/{owner}/{repo}"], cwd=root)
+    except OSError:
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+_METHODS = {"squash": "allow_squash_merge", "rebase": "allow_rebase_merge", "merge": "allow_merge_commit"}
+
+
+def _ruleset_methods(root: Path, branch: str) -> list[str] | None | bool:
+    """Merge methods the branch's ruleset pull_request rules allow: a list, None
+    for no restriction, False when unreadable or malformed."""
+    try:
+        proc = C.run(["gh", "api", f"repos/{{owner}}/{{repo}}/rules/branches/{branch}"], cwd=root)
+    except OSError:
+        return False
+    if proc.returncode != 0:
+        return False
+    try:
+        rules = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(rules, list) or not all(isinstance(r, dict) for r in rules):
+        return False
+    allowed = None
+    for rule in rules:
+        if rule.get("type") != "pull_request":
+            continue
+        params = rule.get("parameters")
+        if not isinstance(params, dict):
+            return False
+        methods = params.get("allowed_merge_methods")
+        if methods is None:
+            continue
+        if not isinstance(methods, list) or not all(m in _METHODS for m in methods):
+            return False
+        allowed = set(methods) if allowed is None else allowed & set(methods)
+    return None if allowed is None else sorted(allowed)
+
+
+def merge_methods(root: Path, branch: str = "main") -> dict:
+    """The merge methods a PR into *branch* can use: the repo settings
+    intersected with the branch ruleset's pull_request rules (read only).
+    ``known`` is false when either answer is unreadable, malformed or leaves no
+    method; ``methods`` is then empty."""
+    out = {"known": False, "methods": [], "settings": [], "ruleset": None}
+    data = _repo_settings(root)
+    if data is None:
+        return out
+    flags = {m: data.get(key) for m, key in _METHODS.items()}
+    if not all(isinstance(v, bool) for v in flags.values()):
+        return out
+    out["settings"] = [m for m, on in flags.items() if on]
+    ruleset = _ruleset_methods(root, branch)
+    if ruleset is False:
+        return out
+    out["ruleset"] = ruleset
+    methods = out["settings"] if ruleset is None else [m for m in out["settings"] if m in ruleset]
+    out["methods"], out["known"] = methods, bool(methods)
+    return out
+
+
+def commit_type_severity(methods: dict) -> str:
+    """How hard per-commit type findings count: ``none`` when only squash is
+    possible (the PR title is judged), ``info`` when rebase or a merge commit is
+    possible beside squash or the methods are unknown, else ``full``."""
+    if not methods.get("known"):
+        return "info"
+    possible = set(methods["methods"])
+    if possible == {"squash"}:
+        return "none"
+    return "info" if "squash" in possible else "full"
+
+
+def cmd_merge_methods(args, root: Path) -> int:
+    def _text(obj: dict) -> None:
+        print(f"methods: {', '.join(obj['methods']) if obj['known'] else 'unknown'}")
+
+    C.emit(merge_methods(root, args.base), args.json, _text)
+    return C.OK
+
+
 def ships(root: Path) -> dict:
     """Which text a squash merge puts on the base branch, from the repo's merge
     settings (read only). ``unknown`` (unreadable, squash off, rebase or merge
@@ -280,17 +371,8 @@ def ships(root: Path) -> dict:
     commit-list) is treated as the commit list. Any title with
     COMMIT_MESSAGES is ``commit-list``."""
     out = {"ships": "unknown", "bodyShips": False, "squashTitle": None, "squashMessage": None}
-    try:
-        proc = C.run(["gh", "api", "repos/{owner}/{repo}"], cwd=root)
-    except OSError:
-        return out
-    if proc.returncode != 0:
-        return out
-    try:
-        data = json.loads(proc.stdout)
-    except json.JSONDecodeError:
-        return out
-    if not isinstance(data, dict) or data.get("allow_squash_merge") is False:
+    data = _repo_settings(root)
+    if data is None or data.get("allow_squash_merge") is False:
         return out
     squash_only = data.get("allow_rebase_merge") is False and data.get("allow_merge_commit") is False
     title, message = data.get("squash_merge_commit_title"), data.get("squash_merge_commit_message")
@@ -430,6 +512,9 @@ def main() -> int:
 
     sub.add_parser("ships", parents=[_common_parser()])
 
+    p_mm = sub.add_parser("merge-methods", parents=[_common_parser()])
+    p_mm.add_argument("--base", default="main", help="the PR's base branch")
+
     p_lbd = sub.add_parser("lint-body", parents=[_common_parser()])
     p_lbd.add_argument("--body-file", required=True, type=Path)
 
@@ -454,6 +539,8 @@ def main() -> int:
         return cmd_labels(args, root)
     if args.command == "ships":
         return cmd_ships(args, root)
+    if args.command == "merge-methods":
+        return cmd_merge_methods(args, root)
     if args.command == "lint-body":
         return cmd_lint_body(args, root)
     if args.command == "create":

@@ -472,7 +472,15 @@ def mechanical(root: Path, number: int, work: Path) -> dict:
         "title": _script_json(root, "pr.py", "lint-title", *flags, "--", info["title"]),
         "ships": _script_json(root, "pr.py", "ships", *flags)["ships"],
         "body": pr_script.lint_body(info["body"]),
-        "commits": {k: commits[k] for k in ("rebaseValid", "releaseType")},
+        "commits": {k: commits[k] for k in ("rebaseValid", "releaseType")}
+        | {
+            "flagged": [
+                {"sha": c["sha"], "subject": c["subject"], "mismatch": c["mismatch"]}
+                for c in commits["commits"]
+                if c["mismatch"]
+            ]
+        },
+        "methods": _script_json(root, "pr.py", "merge-methods", *flags, "--base", base),
         "labels": _script_json(root, "pr.py", "labels", *flags, str(number)),
         "merge": merge_row(root, info["mergeable"], base),
         "behind": int(review._git(root, "rev-list", "--count", f"HEAD..origin/{base}")),
@@ -504,6 +512,29 @@ def _where(f: dict) -> str:
     return f"{f.get('file') or '-'}:{line}" if line else str(f.get("file") or "-")
 
 
+def _commit_type_findings(mech: dict) -> list[dict]:
+    """Per-commit type findings by the merge methods that are possible: none
+    when only squash is, info beside rebase or a merge commit or when unknown."""
+    mode = pr_script.commit_type_severity(mech.get("methods") or {})
+    if mode == "none":
+        return []
+    out = []
+    for c in (mech.get("commits") or {}).get("flagged", []):
+        blocking = bool(pr_script._BLOCKING_MISMATCH & set(c["mismatch"]))
+        severity = "info" if mode == "info" else "must" if blocking else "should"
+        note = " — only matters if you rebase-merge" if mode == "info" else ""
+        out.append(
+            _finding(
+                MECHANICAL,
+                severity,
+                c["sha"][:7],
+                f"commit type: {', '.join(c['mismatch'])}{note}",
+                "retype or squash the commit, or squash-merge",
+            )
+        )
+    return out
+
+
 def _mechanical_findings(mech: dict, base: str) -> list[dict]:
     out = [
         _finding(MECHANICAL, "must", "-", f"the {c['name']} check fails", f"make `{c['cmd']}` pass")
@@ -531,6 +562,7 @@ def _mechanical_findings(mech: dict, base: str) -> list[dict]:
                 "delete the placeholder text and comments from the body",
             )
         )
+    out += _commit_type_findings(mech)
     merge = mech["merge"]
     if merge["status"] == "FAIL":
         out += [
@@ -874,6 +906,8 @@ def _mechanical_section(mech: dict, scope_: dict) -> list[str]:
     leftovers = (mech.get("body") or {"errors": []})["errors"]
     rows.append(["body", "FAIL — " + cell("; ".join(leftovers)) if leftovers else "PASS"])
     rows.append(["squash ships", mech.get("ships", "unknown")])
+    possible = mech.get("methods") or {}
+    rows.append(["merge methods", ", ".join(possible["methods"]) if possible.get("known") else "unknown"])
     merge = mech["merge"]
     paths = f" — {cell(', '.join(merge['paths']))}" if merge["paths"] else ""
     rows.append(["mergeable", merge["status"] + paths])

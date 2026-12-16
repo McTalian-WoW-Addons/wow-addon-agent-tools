@@ -67,6 +67,7 @@ the squash commit is the PR title and body, and commit messages never reach `mai
 `COMMIT_MESSAGES` is `commit-list`. Anything else, a repo without squash, or an unreadable
 setting is `unknown`, handled as the commit list. `release.py` reads only subjects.
 Reviewers raise no per-commit wording findings when the body ships: decision 174.
+Commit types are judged by `pr.py merge-methods` (settings and ruleset, read only): squash only, the PR title alone; beside rebase or a merge commit, or unknown, `info`; otherwise full severity. Decision 168.
 
 ## PR labels gate which merge button is legal
 

@@ -148,7 +148,9 @@ class MissingCommandTests(RoundTestCase):
     def test_it_is_no_finding_and_no_pass(self):
         self.head = commit(self.root, "Makefile", "test:\n\tno-such-tool-124\n")
         result, body = self.first_round(fanout())
-        self.assertEqual((result["verdict"], result["findings"]), ("incomplete", []))
+        self.assertEqual(result["verdict"], "incomplete")
+        # The helper's commit message is unparsable: that is an info finding, not a check one.
+        self.assertEqual([f["severity"] for f in result["findings"]], ["info"])
         self.assertEqual(result["didNotRun"], ["test check"])
         self.assertIn("| test | NOT RUN — exit 127 |", body)
         self.assertIn("did not run: test check", body.split("\n")[1])
@@ -493,6 +495,37 @@ class RenderTests(RoundTestCase):
             self.assertEqual([f["severity"] for f in result["findings"]], [severity])
             self.assertIn("template leftovers", result["findings"][0]["problem"])
             self.assertIn(f"| squash ships | {ships} |", body)
+
+    def commit_type_round(self, methods: list[str] | None):
+        self.new_round()
+        mech = self.mechanical()
+        mech["methods"] = {"known": methods is not None, "methods": methods or []}
+        mech["commits"]["flagged"] = [
+            {"sha": "a" * 40, "subject": "fixup! one", "mismatch": ["fixup-or-wip"]},
+            {"sha": "b" * 40, "subject": "chore: one", "mismatch": ["dev-type-with-packaged-change"]},
+        ]
+        self.write("mechanical.json", mech)
+        self.write("fanout-1.json", fanout())
+        self.plan()
+        return self.render()
+
+    def test_commit_types_squash_only_has_no_findings(self):
+        result, body = self.commit_type_round(["squash"])
+        self.assertEqual((result["findings"], result["verdict"]), ([], "clean"))
+        self.assertIn("| merge methods | squash |", body)
+
+    def test_commit_types_squash_and_rebase_are_info(self):
+        for methods in (["squash", "rebase"], ["merge", "squash"], None):
+            result, _ = self.commit_type_round(methods)
+            self.assertEqual([f["severity"] for f in result["findings"]], ["info", "info"], methods)
+            self.assertIn("only matters if you rebase-merge", result["findings"][0]["problem"])
+            self.assertNotEqual(result["verdict"], "changes")
+
+    def test_commit_types_rebase_only_is_full_severity(self):
+        for methods in (["rebase"], ["merge", "rebase"]):
+            result, _ = self.commit_type_round(methods)
+            self.assertEqual([f["severity"] for f in result["findings"]], ["must", "should"], methods)
+            self.assertEqual(result["verdict"], "changes")
 
     def test_a_clean_body_adds_no_finding(self):
         result, body = self.first_round(fanout())
