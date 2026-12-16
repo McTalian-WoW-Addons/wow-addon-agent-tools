@@ -36,7 +36,15 @@ deck.py check --plan <plan-file> --since "$START" --json > <check-file>
 verify.py record --pr <n> --sha <plan sha> --plan <plan-file> --check <check-file>
 ```
 
-Run `record` on failures too. When `extract` finds no plan, or `record` refuses the commit, post each flavor's counts, build version and errors with `gh pr comment --body-file`, line 1 of the file `<!-- wow-dev:verify-note -->`, only from results read on the matching build. Say what did not run.
+Run `record` on failures too. When `extract` finds no plan, run `/wow-dev:flavor-verify --pr <n>` instead.
+
+## Planning
+
+For `--pr`, when no plan is for `SHA`. `<dir>` is the `review.py work` dir.
+
+1. `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/repo_profile.py" --root <TREE> --json`, `gh pr view <n> --json title,body,baseRefName` and `git -C <TREE> fetch origin <baseRefName>`.
+2. Spawn `wow-dev:verify-scenario-proposer` (`${CLAUDE_PLUGIN_ROOT}/ROSTER.md` §Researchers) with `TREE`, base `origin/<baseRefName>`, the title and body, and the profile's `flavors` and `verify`; for a fork add `execution: forbidden`. Write its JSON block to `<dir>/proposal.json`.
+3. `verify.py plan --pr <n> --sha <SHA> --scenarios <dir>/proposal.json --root <TREE> > <PLAN>`. On errors, send them back once; still failing: stop.
 
 ## Fork PRs
 

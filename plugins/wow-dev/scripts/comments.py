@@ -107,6 +107,8 @@ def _drop_reason(comment: dict, me: str) -> str | None:
         return "superseded-report"
     if _markers.first_line_is(body, "review-pr:in-progress"):
         return "placeholder"
+    if _markers.first_line_is(body, "verify"):
+        return "verify-comment"
     if _markers.first_line_is(body, REPLY_MARKER):
         return "own-reply"
     return None

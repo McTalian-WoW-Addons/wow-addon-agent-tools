@@ -30,7 +30,7 @@ Commit lint: rebaseValid <true \| false> · releaseType <minor \| patch \| none>
 
 ### In-game verification — plan for <sha7>
 
-<`verify.py render-plan` output, with the plan embedded>
+<link to the verify comment and the required flavors; with no scenario, `verify.py render-plan` output>
 
 ### Claims
 

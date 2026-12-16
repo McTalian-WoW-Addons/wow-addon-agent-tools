@@ -92,6 +92,16 @@ make all_checks
 
 `make test` does not run the alpha-only GameTesting code, so a passing run says nothing about the new assertions; they first execute in game. `all_checks` scans for hard-coded strings; list the GameTesting files in the i18n ignore list. Then verify in game with `/wow-dev:flavor-verify`.
 
+## 8. On an open PR
+
+In-game status lives in the PR's one verify comment, never in its body. When the branch has an open PR (`gh pr view --json number`), after the push: `verify.py extract --pr <n>`, and when it holds no plan for the head, follow `${CLAUDE_PLUGIN_ROOT}/skills/flavor-verify/REFERENCE.md` §Planning with this checkout as `TREE` and a `review.py work` dir. Then create or update the comment:
+
+```bash
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/verify.py" post --pr <n> --plan <plan-file>
+```
+
+Results reach the same comment through `/wow-dev:flavor-verify --pr <n>`.
+
 ## Never
 
 - Call the library outside an alpha block.

@@ -92,7 +92,7 @@ A repo meets the contract when:
 - results hold no personal data;
 - `docs/agent/verification.md` exists: what the command runs, its tags, known limits, and that results are recorded on the PR.
 
-Results of a PR's plan are recorded on the PR by `/wow-dev:flavor-verify --pr <n>`.
+A PR's plan and results live in its one verify comment, filled by `/wow-dev:flavor-verify --pr <n>` and `/wow-dev:review-pr <n>`.
 
 ## Device contract (`deck.py`)
 
@@ -131,6 +131,16 @@ A flavor is ok when `reasons` is empty:
 
 A scripted scenario takes the worst of its cases, matched by exact name: `fail`, `not-run`, `missing`, `skipped`, `pass`. A case that is not saved is `not-run` when the run left steps out and its `selection.tags` share none of the scenario's tags, otherwise `missing`; a `stale` suite's cases are all `missing`. `proposed`, `eyeball` and `manual` scenarios are `manual` and not graded. With no flavor to grade, the plan is ok only when it has no scenarios.
 
+### The verify comment (`verify.py post`, `show`)
+
+One own comment per PR, `<!-- wow-dev:verify -->` on line 1, holds the plan and the results. Another account's comment with that line is neither read nor edited.
+
+`post --pr N [--plan FILE]` creates or updates it and prints `{"commentUrl","pr","head","sha","stale"}`. Without `--plan` it rewrites it against the current head. A plan with no scenario creates no comment, and a plan for an older commit does not replace the head's. It sets no status or label. The comment is marked stale when written after the head moved; `show` reads the head each time.
+
+`show --pr N` prints `{"commentUrl","head","planSha","recordedSha","stale","state","verified","required","flavors"}`. `verified` is true only for a successful record of the current head.
+
+`extract --pr N` reads the plan from this comment, else from the live review report. `review.py act` takes the `wow-dev/in-game` status from the comment's record of the commit, when there is one that decides it.
+
 ### Recording on the PR (`verify.py record`)
 
 `record --pr N --sha S --plan FILE --check FILE [--check FILE…] [--eyeball FILE] [--allow-old]`. Each `--check` is `check --json` output for that PR and commit, graded with `--since`; files apply in order. `--eyeball` is `{"pr","sha","answers":[{"scenario","flavor","answer":"pass|fail|not-checked","note"}]}` with the full commit sha, and answers any scenario that is not `scripted`, each once per flavor. It prints `{"commentUrl","state","status":{"context","state"},"labels":{"add","remove"},"bodyLinkUpdated"}`.
@@ -143,7 +153,7 @@ A scripted scenario takes the worst of its cases, matched by exact name: `fail`,
 
 A later run on the same commit, or a later file, replaces only what it observed: a stored pass, fail or answer stays where the run has none, and a failed suite or addon error is cleared only by an ok check. A failed scenario stays after a newer plan drops it; deleting the record comment starts over.
 
-It writes one own comment (`<!-- wow-dev:verify -->`, a table per commit), the `wow-dev/in-game` status on S, the `verify:*` label while S is the head, and one link line in the PR body (appended, or put first when a code fence is left open; its URL is rewritten when it changes). A commit that is not the head needs `--allow-old`; one whose status points to another account's record is refused.
+It writes the verify comment (a table per commit), the `wow-dev/in-game` status on S, the `verify:*` label while S is the head, and one link line in the PR body (appended, or put first when a code fence is left open; its URL is rewritten when it changes). A commit that is not the head needs `--allow-old`; one whose status points to another account's record is refused.
 
 ### Saved addon log (`deck.py log`)
 

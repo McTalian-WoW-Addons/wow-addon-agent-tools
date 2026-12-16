@@ -8,7 +8,11 @@ or a bare scenario array) plus the repo profile into plan JSON, schema 1.
 ``render-plan`` makes the report section with the plan embedded; ``extract``
 reads it from the own live review report.
 
-``record`` writes to the PR: one sticky comment with a table per commit, the
+One own sticky comment per PR (``<!-- wow-dev:verify -->``) holds the plan and
+the results. ``post`` creates or updates it (without ``--plan``: refreshes its
+stale marker) and ``show`` reads it against the current head.
+
+``record`` writes to the PR: that comment, with a table per commit, the
 ``wow-dev/in-game`` status on the graded commit, the ``verify:*`` label and a
 one-line link in the body. It takes the plan, ``deck.py check --json`` outputs
 and the person's answers for the scenarios no script grades.
@@ -440,11 +444,40 @@ def _plan_section(body: str) -> str:
     return "\n".join(section)
 
 
-def extract(number: int) -> tuple[dict | None, str]:
-    """``(plan, "")`` from the newest own live report, else ``(None, why)``."""
+def _own_comments(number: int) -> list[dict]:
+    """This account's comments, oldest first. Anyone can post a marker; only an
+    own comment is read or written."""
     me = _gh.whoami()
     comments = sorted(_gh.issue_comments(number), key=lambda c: (c["createdAt"], c["id"]))
-    own = [c for c in comments if c["login"] == me and review.live_report(c) is not None]
+    return [c for c in comments if c["login"] == me]
+
+
+def _verify_comment(own: list[dict]) -> dict | None:
+    return next((c for c in own if _markers.first_line_is(c["body"], "verify")), None)
+
+
+def _own_comment(number: int) -> dict | None:
+    return _verify_comment(_own_comments(number))
+
+
+def _stored_plan(comment: dict | None, number: int) -> dict | None:
+    """The valid plan for this PR held in the verify comment, else None."""
+    if comment is None:
+        return None
+    plan = _markers.parse_json(_plan_section(comment["body"]), "verify-plan")
+    if plan is None or check_plan(plan) or plan["pr"] != number:
+        return None
+    return plan
+
+
+def extract(number: int) -> tuple[dict | None, str]:
+    """``(plan, "")`` from the own verify comment, else from the newest own live
+    report (which held the plan before the comment did), else ``(None, why)``."""
+    mine = _own_comments(number)
+    stored = _stored_plan(_verify_comment(mine), number)
+    if stored is not None:
+        return stored, ""
+    own = [c for c in mine if review.live_report(c) is not None]
     if not own:
         return None, f"no live review report of yours on PR #{number}"
     url = own[-1]["url"]
@@ -712,19 +745,26 @@ def _safe(value: object) -> object:
     return value
 
 
-def render_record(records: list[dict], head: str) -> str:
-    """The comment body for *records*, the one shown open first."""
-    top, earlier = records[0], records[1:]
-    sha7 = top["sha"][:7]
-    lines = [_markers.render("verify"), f"## In-game verification — {sha7}: {_STATE_TEXT[top['state']]}", ""]
-    if top["sha"] == head:
+def render_record(records: list[dict], head: str, plan: dict | None = None) -> str:
+    """The comment body: *records*, the one shown open first, then *plan*."""
+    sha = records[0]["sha"] if records else plan["sha"]
+    sha7, stale = sha[:7], sha != head
+    state = _STATE_TEXT[records[0]["state"]] if records else _STATE_TEXT["pending"]
+    title = f"## In-game verification — {sha7}: {state}{' (stale)' if stale else ''}"
+    lines = [_markers.render("verify"), title, ""]
+    if stale:
+        lines.append(f"**Stale:** the head is now {head[:7]}, which has no result.")
+    elif records:
         lines.append(f"Applies to {sha7} only; a later push needs a new record.")
     else:
-        lines.append(f"**Not the PR head** ({head[:7]}), which has no record.")
-    lines += ["", *_record_tables(top)]
-    for record in earlier:
+        lines.append(f"No result yet for {sha7}.")
+    if records:
+        lines += ["", *_record_tables(records[0])]
+    for record in records[1:]:
         summary = f"{record['sha'][:7]} — {_STATE_TEXT[record['state']]}"
         lines += ["", f"<details><summary>{summary}</summary>", "", *_record_tables(record), "", "</details>"]
+    if plan is not None:
+        lines += ["", render_plan(plan).rstrip("\n")]
     lines += ["", _markers.render_json("verify-result", {"schema": SCHEMA, "records": records})]
     return "\n".join(lines) + "\n"
 
@@ -748,27 +788,98 @@ def _refuse_split_record(number: int, sha: str) -> None:
             C.die(f"{sha[:7]} was recorded by {c['login']} in {url}; run as that account or delete it", C.FAIL)
 
 
-def _write_record(number: int, head: str, plan: dict, sha: str, graded: list[dict]) -> tuple[str, dict]:
-    me = _gh.whoami()
-    # Anyone can post the sentinel; only an own comment is read or written.
-    own = sorted(
-        (c for c in _gh.issue_comments(number) if c["login"] == me and _markers.first_line_is(c["body"], "verify")),
-        key=lambda c: (c["createdAt"], c["id"]),
-    )
-    old = _stored_records(own[0]) if own else []
-    record = _safe(_merge(next((r for r in old if r["sha"] == sha), None), plan, sha, graded))
-    records = [record, *(r for r in old if r["sha"] != sha)]
-    # The head's record stays on top when an older commit is recorded late.
+def _save(number: int, own: dict | None, records: list[dict], head: str, plan: dict | None, sha: str) -> str:
+    """Write the one verify comment, dropping the oldest other records to fit."""
+    # The head's record stays on top when an older commit is written late.
     records.sort(key=lambda r: r["sha"] != head)
-    body = render_record(records, head)
+    keep = {head, sha}
+    body = render_record(records, head, plan)
     while len(body) > _COMMENT_CAP:
-        older = [i for i, r in enumerate(records) if r["sha"] not in (sha, head)]
+        older = [i for i, r in enumerate(records) if r["sha"] not in keep]
         if not older:
             C.die("the record is too long for a comment; shorten the notes", C.FAIL)
         del records[older[-1]]
-        body = render_record(records, head)
-    written = _gh.update_comment(own[0]["id"], body) if own else _gh.create_comment(number, body)
-    return written["url"], record
+        body = render_record(records, head, plan)
+    written = _gh.update_comment(own["id"], body) if own else _gh.create_comment(number, body)
+    return written["url"]
+
+
+def _shown_plan(new: dict | None, stored: dict | None, head: str) -> dict | None:
+    """*new*, unless it is for an older commit and the stored one is for the head."""
+    if new is None or (stored is not None and stored["sha"] == head != new["sha"]):
+        return stored
+    return new
+
+
+def _write_record(number: int, head: str, plan: dict, sha: str, graded: list[dict], shown: dict) -> tuple[str, dict]:
+    own = _own_comment(number)
+    old = _stored_records(own) if own else []
+    record = _safe(_merge(next((r for r in old if r["sha"] == sha), None), plan, sha, graded))
+    records = [record, *(r for r in old if r["sha"] != sha)]
+    url = _save(number, own, records, head, _shown_plan(shown, _stored_plan(own, number), head), sha)
+    return url, record
+
+
+# --------------------------------------------------------------------------
+# post, show: the comment without a new result
+# --------------------------------------------------------------------------
+
+
+def post(number: int, plan: dict | None) -> dict:
+    """Create or update the verify comment with *plan*; without one, only mark it
+    against the current head. A plan with no scenario creates no comment."""
+    head = _gh.pr(number)["headSha"]
+    own = _own_comment(number)
+    stored = _stored_plan(own, number)
+    shown = _shown_plan(plan, stored, head)
+    out = {"commentUrl": None, "pr": number, "head": head, "sha": (plan or stored or {}).get("sha")}
+    out["stale"] = out["sha"] is not None and out["sha"] != head
+    if own is None and (shown is None or not shown["scenarios"]):
+        return out
+    if plan is not None:
+        _refuse_split_record(number, plan["sha"])
+    records = _stored_records(own) if own else []
+    if plan is not None:
+        # What was observed stays; what it now has to cover is the new plan's.
+        records = [_safe(_merge(r, plan, r["sha"], [])) if r["sha"] == plan["sha"] else r for r in records]
+    out["commentUrl"] = _save(number, own, records, head, shown, out["sha"])
+    return out
+
+
+def show(number: int) -> dict:
+    """What the verify comment says about the current head. ``verified`` is true
+    only for a successful record of that commit."""
+    head = _gh.pr(number)["headSha"]
+    own = _own_comment(number)
+    plan = _stored_plan(own, number)
+    records = _stored_records(own) if own else []
+    record = next((r for r in records if r["sha"] == head), records[0] if records else None)
+    current = record is not None and record["sha"] == head
+    recorded = record["sha"] if record else None
+    shown = recorded or (plan["sha"] if plan else None)
+    return {
+        "commentUrl": own["url"] if own else None,
+        "head": head,
+        "planSha": plan["sha"] if plan else None,
+        "recordedSha": recorded,
+        "stale": shown is not None and shown != head,
+        "state": record["state"] if current else None,
+        "verified": current and record["state"] == "success",
+        "required": [f["name"] for f in plan["flavors"] if f["required"]] if plan else [],
+        "flavors": [{"flavor": f["flavor"], "result": f["result"]} for f in record["flavors"]] if record else [],
+    }
+
+
+def recorded_status(number: int, sha: str) -> tuple[str, str, str] | None:
+    """``(state, description, comment url)`` the verify comment gives *sha*, when
+    it has a record of it that decides anything."""
+    own = _own_comment(number)
+    if own is None:
+        return None
+    record = next((r for r in _stored_records(own) if r["sha"] == sha), None)
+    if record is None or not (record["state"] == "failure" or record["required"]):
+        return None
+    return record["state"], _description(record), own["url"]
 
 
 def _link_body(number: int, url: str) -> bool:
@@ -816,7 +927,9 @@ def _label(number: int, sha: str, state: str) -> dict:
     return {"add": add, "remove": remove}
 
 
-def record(number: int, sha: str, plan: dict, checks: list[dict], answers: dict, allow_old: bool) -> dict:
+def record(
+    number: int, sha: str, plan: dict, checks: list[dict], answers: dict, allow_old: bool, shown: dict
+) -> dict:
     """Record the graded flavors for *sha* on the PR. Safe to run again."""
     head = _gh.pr(number)["headSha"]
     if head != sha and not allow_old:
@@ -827,7 +940,7 @@ def record(number: int, sha: str, plan: dict, checks: list[dict], answers: dict,
     ]
     pending = ["comment", "status", "labels", "body link"]
     try:
-        url, result = _write_record(number, head, plan, sha, graded)
+        url, result = _write_record(number, head, plan, sha, graded, shown)
         pending.remove("comment")
         state = result["state"]
         _gh.set_status(sha, review.IN_GAME_CONTEXT, state, _description(result), url)
@@ -999,9 +1112,40 @@ def _cmd_record(args: argparse.Namespace) -> int:
     if not checked:
         C.die("--check graded no flavor", C.USAGE)
     answers = _read_answers(args.eyeball, plan, checked)
-    with contextlib.chdir(C.repo_root(args.root)):
-        result = record(args.pr, args.sha, plan, checks, answers, args.allow_old)
+    root = C.repo_root(args.root)
+    with contextlib.chdir(root):
+        result = record(args.pr, args.sha, plan, checks, answers, args.allow_old, _public(plan, root))
     _print_json(result)
+    return C.OK
+
+
+def _public(plan: dict, root: Path) -> dict:
+    """*plan* as it may be posted: private paths replaced in its prose."""
+    # report.py imports this module.
+    import report
+
+    return report._clean_plan(plan, str(root))
+
+
+def _cmd_post(args: argparse.Namespace) -> int:
+    root = C.repo_root(args.root)
+    plan = None
+    if args.plan is not None:
+        plan = _load_json(args.plan)
+        errors = check_plan(plan)
+        if not errors and plan["pr"] != args.pr:
+            errors = [f"the plan is for PR #{plan['pr']}"]
+        if errors:
+            C.die(f"--plan is not a valid verification plan: {'; '.join(errors)}", C.USAGE)
+        plan = _public(plan, root)
+    with contextlib.chdir(root):
+        _print_json(post(args.pr, plan))
+    return C.OK
+
+
+def _cmd_show(args: argparse.Namespace) -> int:
+    with contextlib.chdir(C.repo_root(args.root)):
+        _print_json(show(args.pr))
     return C.OK
 
 
@@ -1035,6 +1179,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_ex = sub.add_parser("extract", parents=[_common_parser()])
     p_ex.add_argument("--pr", type=int, required=True)
     p_ex.set_defaults(func=_cmd_extract)
+    p_post = sub.add_parser("post", parents=[_common_parser()])
+    p_post.add_argument("--pr", type=int, required=True)
+    p_post.add_argument("--plan", type=Path)
+    p_post.set_defaults(func=_cmd_post)
+    p_show = sub.add_parser("show", parents=[_common_parser()])
+    p_show.add_argument("--pr", type=int, required=True)
+    p_show.set_defaults(func=_cmd_show)
     p_rec = sub.add_parser("record", parents=[_common_parser()])
     p_rec.add_argument("--pr", type=int, required=True)
     p_rec.add_argument("--sha", type=_sha, required=True)

@@ -349,7 +349,7 @@ class HeadTests(RecordCase):
         self.assertEqual(result["labels"], {"add": [], "remove": []})
         self.assertEqual(self.gh.labels, ["verify:needed"])
         self.assertIn(SHA, self.gh.statuses)
-        self.assertIn("**Not the PR head** (fffffff)", self.comment())
+        self.assertIn("**Stale:** the head is now fffffff", self.comment())
 
     def test_the_head_record_stays_on_top(self):
         self.gh.head = NEW
@@ -569,6 +569,90 @@ class InputTests(RecordCase):
             (good["answers"], "must hold"),
         ):
             self.refused(message, p, row(p), flags=["--eyeball", self.file(data)])
+
+
+class PostTests(RecordCase):
+    def run_verify(self, *argv: str) -> dict:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(verify.main([*argv, "--root", str(self.root)]), 0, err.getvalue())
+        return json.loads(out.getvalue())
+
+    def post(self, the_plan: dict | None = None) -> dict:
+        args = [] if the_plan is None else ["--plan", self.file(the_plan)]
+        return self.run_verify("post", "--pr", "7", *args)
+
+    def show(self) -> dict:
+        return self.run_verify("show", "--pr", "7")
+
+    def test_a_plan_creates_one_comment_that_a_second_post_edits(self):
+        self.assertEqual(self.post(plan())["commentUrl"], "https://example.test/c/1")
+        self.post(plan())
+        self.assertEqual(self.gh.writes, ["POST comment", "PATCH comment"])
+        self.assertIn(f"## In-game verification — {SHA[:7]}: not verified\n", self.comment())
+        self.assertIn("| S1 | title S1 | scripted |", self.comment())
+        self.assertEqual(self.records(), [])
+        self.assertEqual(verify.extract(7)[0]["sha"], SHA)
+        self.assertFalse(self.show()["verified"])
+
+    def test_results_keep_the_plan(self):
+        self.post(plan())
+        self.recorded(plan(), row(plan()))
+        self.assertEqual(verify.extract(7)[0]["sha"], SHA)
+        shown = self.show()
+        self.assertEqual((shown["verified"], shown["stale"], shown["state"]), (True, False, "success"))
+        self.assertEqual(shown["flavors"], [{"flavor": "retail", "result": "pass"}])
+
+    def test_a_moved_head_is_stale(self):
+        self.recorded(plan(), row(plan()))
+        self.gh.head = NEW
+        self.assertTrue(self.post()["stale"])
+        self.assertIn("(stale)", self.comment())
+        self.assertIn(f"**Stale:** the head is now {NEW[:7]}", self.comment())
+        shown = self.show()
+        self.assertEqual((shown["verified"], shown["stale"], shown["state"]), (False, True, None))
+
+    def test_an_older_plan_does_not_replace_the_heads(self):
+        self.gh.head = NEW
+        self.post(plan(sha=NEW))
+        self.post(plan())
+        self.assertEqual(verify.extract(7)[0]["sha"], NEW)
+
+    def test_a_plan_that_requires_more_reopens_the_record(self):
+        self.recorded(plan(), row(plan()))
+        self.post(plan(scenario(), scenario("S2", "eyeball", flavors=("classic",))))
+        self.assertEqual(self.records()[0]["state"], "pending")
+
+    def test_nothing_to_check_creates_no_comment(self):
+        empty = plan() | {"scenarios": [], "flavors": []}
+        self.assertIsNone(self.post(empty)["commentUrl"])
+        self.assertIsNone(self.post()["commentUrl"])
+        self.assertEqual(self.gh.writes, [])
+
+    def test_another_users_look_alike_is_neither_read_nor_edited(self):
+        self.recorded(plan(), row(plan()))
+        forged = self.comment()
+        self.gh.comments.clear()
+        self.gh.statuses.clear()
+        self.gh.add_comment("other", forged)
+        self.assertEqual((self.show()["commentUrl"], self.show()["verified"]), (None, False))
+        self.assertIsNone(verify.recorded_status(7, SHA))
+        self.assertEqual(self.post(plan())["commentUrl"], "https://example.test/c/2")
+        self.assertEqual(self.gh.comments[1]["body"], forged)
+
+    def test_a_review_takes_the_in_game_status_from_the_comment(self):
+        self.recorded(plan(), row(plan()))
+        self.gh.statuses.clear()
+        self.gh.add_comment(
+            "me",
+            f"<!-- wow-dev:review-pr -->\n> **Clean — needs in-game check**\n<!-- wow-dev:reviewed sha={SHA} mode=full since=- -->\n",
+        )
+        result = review.verdict([], plan())
+        with mock.patch.object(_gh, "set_status") as set_status:
+            review.act(7, SHA, result)
+        in_game = [c.args for c in set_status.call_args_list if c.args[1] == "wow-dev/in-game"]
+        self.assertEqual([(a[2], a[4]) for a in in_game], [("success", "https://example.test/c/1")])
+        self.assertIn("verify:passed", self.gh.labels)
 
 
 if __name__ == "__main__":
