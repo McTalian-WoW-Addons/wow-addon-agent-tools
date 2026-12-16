@@ -295,10 +295,11 @@ MODES = ("attended", "unattended")
 def edit_body(number: int, new_body: str, names: list[str], mode: str | None = None) -> dict:
     """Replace the PR body with *new_body* when the body ships and every removed,
     changed or added line contains one of *names*. Never touches the title.
-    *mode* (attended or unattended) is required and recorded, both edit under the same guard.
+    *mode* (attended or unattended) is required; both edit under the same guard and
+    the result carries it as ``mode`` (``None`` when it was refused as invalid).
     Returns ``ok`` and, when refused, ``reason``."""
     def refuse(reason: str) -> dict:
-        return {"ok": False, "reason": reason, "changed": []}
+        return {"ok": False, "reason": reason, "changed": [], "mode": mode if mode in MODES else None}
 
     if mode not in MODES:
         return refuse("pass --mode attended or --mode unattended")
@@ -324,7 +325,7 @@ def edit_body(number: int, new_body: str, names: list[str], mode: str | None = N
                 return refuse(f"a line the finding does not name would change: {line[:60]}")
         changed.append({"was": old[i1:i2], "now": new[j1:j2]})
     _gh.set_body(number, new_body)
-    return {"ok": True, "changed": changed}
+    return {"ok": True, "changed": changed, "mode": mode}
 
 
 # --------------------------------------------------------------------------

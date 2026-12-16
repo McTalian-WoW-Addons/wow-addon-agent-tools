@@ -435,6 +435,14 @@ class EditBodyTests(GhCase):
         self.assertIn("Not checked on Classic Era.", shown)
         self.assertNotIn("Replace this with what changed.", self.gh.written[0])
 
+    def test_the_result_carries_the_mode(self):
+        out = self.edit(BODY.replace("Adds the cache.", "Adds the cache, opt-in."), ["Adds the cache"])
+        self.assertEqual(out["mode"], self.mode)
+        out = self.edit(BODY.replace("Adds the cache.", "x"), ["Replace this"])
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["mode"], self.mode)
+        self.assertIsNone(self.edit(BODY, ["Adds the cache"], mode="both")["mode"])
+
     def test_never_edits_the_title(self):
         self.edit(BODY.replace("Adds the cache.", "Adds the cache, opt-in."), ["Adds the cache"])
         self.assertEqual(len(self.gh.edits), 1)
