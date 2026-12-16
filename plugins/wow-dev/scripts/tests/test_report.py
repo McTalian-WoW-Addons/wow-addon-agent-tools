@@ -314,6 +314,60 @@ class RenderTests(RoundTestCase):
         self.assertEqual(report._merge_unreviewed([line], ["x.lua"], False), [line])
         self.assertEqual(report._merge_unreviewed([line], list(odd), True), [prefix + "keep.lua"])
 
+    def commit_files(self, names: list[str], text: str):
+        for name in names:
+            (self.root / name).write_text(text, encoding="utf-8")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "files")
+        self.head = git(self.root, "rev-parse", "HEAD")
+
+    def skipped_round_then_read(self, names: list[str], read: list[str]) -> list[str]:
+        own = [{"name": "code-correctness-reviewer", "why": "nothing here was mine"}]
+        self.commit_files(names, "1\n")
+        _, body = self.first_round(fanout(reviewersSkipped=own))
+        self.post(body)
+        self.commit_files(read, "2\n")
+        self.new_round()
+        self.mechanical()
+        self.plan()
+        self.write("fanout-1.json", fanout())
+        return self.render()[0]["unchecked"]
+
+    def test_a_hidden_count_shrinks_when_hidden_files_are_read(self):
+        names = [f"f{n:02}.lua" for n in range(10)]
+        with mock.patch.object(report, "_NAMES_CAP", 40):
+            left = self.skipped_round_then_read(names, ["f09.lua", "f08.lua"])
+        line = left[0]
+        self.assertIn(" and ", line)
+        self.assertNotIn("about", line)
+        shown = line.split("did not review: ", 1)[1]
+        count = len(shown.split(" and ")[0].split(", ")) + int(shown.split(" and ")[1].split()[0])
+        # one.lua and ten more, less the two read.
+        self.assertEqual(count, 9)
+
+    def test_a_file_name_that_holds_an_escape_is_cleared_when_read(self):
+        odd = ["a&lt;b.lua", "c<d.lua", "e>f&amp;.lua"]
+        left = self.skipped_round_then_read(odd, odd)
+        self.assertEqual(left, ["code-correctness-reviewer — did not review: one.lua"])
+
+    def test_a_report_without_the_path_list_is_still_read(self):
+        own = [{"name": "code-correctness-reviewer", "why": "nothing here was mine"}]
+        _, body = self.first_round(fanout(reviewersSkipped=own))
+        old = re.sub(r"<!-- wow-dev:unreviewed.*?-->\n?", "", body, flags=re.DOTALL)
+        self.assertNotIn("wow-dev:unreviewed", old)
+        self.head = commit(self.root, "two.lua", "x\n")
+        self.assertEqual(self.next_round(old), ["code-correctness-reviewer — did not review: one.lua"])
+
+    def test_a_path_list_too_long_to_carry_is_left_out_and_the_text_is_read(self):
+        own = [{"name": "code-correctness-reviewer", "why": "nothing here was mine"}]
+        self.commit_files([f"f{n:02}.lua" for n in range(5)], "1\n")
+        with mock.patch.object(report, "_UNREVIEWED_CAP", 100):
+            _, body = self.first_round(fanout(reviewersSkipped=own))
+        self.assertNotIn("wow-dev:unreviewed", body)
+        self.head = commit(self.root, "two.lua", "x\n")
+        line = "code-correctness-reviewer — did not review: f00.lua, f01.lua, f02.lua, f03.lua, f04.lua, one.lua"
+        self.assertEqual(self.next_round(body), [line])
+
     def test_a_carried_hidden_count_is_called_approximate(self):
         line = report.DID_NOT_REVIEW + "a.lua and 3 more"
         self.assertEqual(report._merge_unreviewed([line], None, False), [report.DID_NOT_REVIEW + "a.lua and about 3 more"])

@@ -243,6 +243,13 @@ def report_unchecked(body: str) -> list[str]:
     return out
 
 
+def report_unreviewed_files(body: str) -> list[str] | None:
+    """The paths in the ``unreviewed`` marker, or None when the report has none."""
+    payload = _markers.parse_json(body, "unreviewed")
+    files = payload.get("files") if isinstance(payload, dict) else None
+    return files if isinstance(files, list) and all(isinstance(f, str) for f in files) else None
+
+
 def prior(number: int) -> dict:
     """Only reports authored by the authenticated user count; anyone else's
     comment is untrusted text, whatever its first line says."""
@@ -258,6 +265,7 @@ def prior(number: int) -> dict:
             "dismissed": report_dismissed(last["body"]),
             "postedAt": last["createdAt"] if "seen" not in report else ("" if report["seen"] == "-" else report["seen"]),
             "unchecked": report_unchecked(last["body"]),
+            "unreviewedFiles": report_unreviewed_files(last["body"]),
         }
     return {
         "me": me,
