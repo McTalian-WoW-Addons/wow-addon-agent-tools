@@ -274,10 +274,11 @@ def finish(number: int, comment_id: int, body: str, done: bool = False, clear_sh
 
 # Lines an address round never changes: any line containing, as a whole word in any case,
 # close/closes/closed/closing, fix/fixes/fixed/fixing, resolve/resolves/resolved/resolving or
-# Refs, whatever follows it; markdown headings; the attribution line. Prose such as "this fix
-# closes the gap" is therefore not editable here, on purpose.
+# Refs, whatever follows it; markdown headings; the attribution line. Underscores count as word
+# boundaries, so _Closes_ is matched like *Closes*. Prose such as "this fix closes the gap" is
+# therefore not editable here, on purpose.
 _PROTECTED_RE = re.compile(
-    r"(?<!\w)(?:clos(?:e[sd]?|ing)|fix(?:e[sd]|es|ing)?|resolv(?:e[sd]?|ing)|refs)(?!\w)"
+    r"(?<![^\W_])(?:clos(?:e[sd]?|ing)|fix(?:e[sd]|es|ing)?|resolv(?:e[sd]?|ing)|refs)(?![^\W_])"
     r"|^\s*#{1,6}\s|generated with \[?claude code",
     re.I,
 )
