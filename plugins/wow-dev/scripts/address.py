@@ -289,15 +289,19 @@ def _names_line(line: str, names: list[str]) -> bool:
     return any(re.search(rf"(?<!\w){re.escape(n)}(?!\w)", line) for n in names)
 
 
-def edit_body(number: int, new_body: str, names: list[str], attended: bool = False) -> dict:
+MODES = ("attended", "unattended")
+
+
+def edit_body(number: int, new_body: str, names: list[str], mode: str | None = None) -> dict:
     """Replace the PR body with *new_body* when the body ships and every removed,
     changed or added line contains one of *names*. Never touches the title.
+    *mode* (attended or unattended) is required and recorded, both edit under the same guard.
     Returns ``ok`` and, when refused, ``reason``."""
     def refuse(reason: str) -> dict:
         return {"ok": False, "reason": reason, "changed": []}
 
-    if not attended:
-        return refuse("only an attended round edits the body: pass --attended")
+    if mode not in MODES:
+        return refuse("pass --mode attended or --mode unattended")
     data = _open_own_branch(number)
     kind = prcmd.ships(Path.cwd())["ships"]
     if kind != "pr-body":
@@ -361,7 +365,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands["finish"].add_argument("--clear-changes", type=review._sha, metavar="SHA")
     commands["edit-body"].add_argument("--body", type=Path, metavar="FILE", required=True)
     commands["edit-body"].add_argument("--names", action="append", default=[], metavar="TEXT")
-    commands["edit-body"].add_argument("--attended", action="store_true")
+    commands["edit-body"].add_argument("--mode", choices=MODES, default=None)
     return parser
 
 
@@ -391,7 +395,7 @@ def main(argv: list[str] | None = None) -> int:
                 result = ci(args.sha, args.wait)
                 code = C.OK if result["state"] == "green" else C.FAIL
             elif args.command == "edit-body":
-                result = edit_body(args.pr, body, args.names, args.attended)
+                result = edit_body(args.pr, body, args.names, args.mode)
                 code = C.OK if result["ok"] else C.FAIL
             else:
                 result = finish(args.pr, args.comment, body, args.done, args.clear_changes)
