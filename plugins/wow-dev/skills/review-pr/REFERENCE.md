@@ -11,7 +11,8 @@ Background for `SKILL.md`. `REPORT.md` is the shape of what `report.py render` w
 | `<!-- wow-dev:review-pr:superseded -->` | line 1 | an earlier report, collapsed |
 | `<!-- wow-dev:reviewed sha=<40> mode=<full\|incremental> since=<40\|-> last=<n> [complete=no] -->` | above the first `###` | what the round covered; the highest finding number given out |
 | `<!-- wow-dev:unreviewed` JSON `-->` | above the first `###`, after `reviewed` | exact paths in the `did not review` line; left out above 8000 characters, then the line is read back |
-| `<!-- wow-dev:verify-plan` JSON `-->` | in `### In-game verification` | the plan, read back with `verify.py extract` |
+| `<!-- wow-dev:verify -->` | line 1 | the one verify comment: plan and per-flavor results (`verify.py post`, `record`) |
+| `<!-- wow-dev:verify-plan` JSON `-->` | in its `### In-game verification` | the plan, read back with `verify.py extract` (older reports held it) |
 
 Only comments by the authenticated user count. Label: `wow-dev:reviewing`. Verdict labels: `review:changes`, `review:clean`, `verify:needed`, `verify:passed`, `verify:failed`. Statuses: `wow-dev/review`, `wow-dev/in-game`.
 
@@ -25,6 +26,7 @@ Only comments by the authenticated user count. Label: `wow-dev:reviewing`. Verdi
 | `proposal.json` | the orchestrator, from the scenario proposer |
 | `plan.json` | `verify.py plan`, or `scope` when nothing changed |
 | `orchestrator.json` | the orchestrator |
+| `verify-comment.json` | `verify.py post` |
 | `report.md`, `verdict.json` | `report.py render` |
 
 `render` can run any number of times: finding IDs are the same for the same inputs.

@@ -23,6 +23,7 @@ import review
 import verify
 
 SKILL_DIR = SCRIPTS_DIR.parent / "skills" / "review-pr"
+VERIFY_URL = "https://github.com/o/r/pull/7#issuecomment-9"
 
 
 def fanout(**lists: list) -> dict:
@@ -128,7 +129,15 @@ class RoundTestCase(unittest.TestCase):
         proposal = {"scenarios": [], "reason": "docs only"}
         self.write("plan.json", verify.build_plan({"verify": None}, "o/r", 7, self.head, proposal))
 
-    def render(self, expect: int = 0) -> tuple[dict | None, str]:
+    def posted(self):
+        """What ``verify.py post`` leaves in WORK for this round's plan."""
+        if (self.work / "plan.json").exists():
+            plan = json.loads((self.work / "plan.json").read_text(encoding="utf-8"))
+            self.write("verify-comment.json", {"commentUrl": VERIFY_URL, "pr": plan["pr"], "sha": plan["sha"]})
+
+    def render(self, expect: int = 0, posted: bool = True) -> tuple[dict | None, str]:
+        if posted:
+            self.posted()
         result = self.main("render", "--work", str(self.work), expect=expect)
         body = (self.work / "report.md").read_text(encoding="utf-8") if expect == 0 else ""
         return result, body
@@ -1399,14 +1408,9 @@ class PrivatePathTests(RoundTestCase):
                     self.assertEqual([f[key] for f in got["findings"]], [f[key] for f in want["findings"]])
                 marker = r"<!-- wow-dev:reviewed [^>]*>"
                 self.assertEqual(re.findall(marker, after), re.findall(marker, before))
-                plans = [json.loads(re.search(r"wow-dev:verify-plan\n(.*?)\n-->", b, re.S)[1]) for b in (before, after)]
-                for plan in plans:
-                    for s in plan["scenarios"]:
-                        del s["title"], s["steps"], s["reason"]
-                    for f in plan["flavors"]:
-                        del f["why"]
-                    plan.pop("reason", None)
-                self.assertEqual(plans[1], plans[0])
+                section = verify._plan_section(before)
+                self.assertIn(VERIFY_URL, section)
+                self.assertEqual(verify._plan_section(after), section)
 
     def test_a_plural_source_file_is_not_a_transcript(self):
         row = report._redact_row(claim("git diff -- Transcripts.lua", "x"), "/tmp/fake-tree")
@@ -1452,6 +1456,18 @@ class AddonTests(RoundTestCase):
 
 def _load_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+class VerifyCommentTests(RoundTestCase):
+    def test_a_comment_posted_for_another_commit_is_not_linked(self):
+        self.new_round()
+        self.mechanical()
+        self.write("fanout-1.json", fanout())
+        scenario = {"id": "S1", "title": "t", "kind": "eyeball", "flavors": ["retail"], "steps": ["look"], "reason": "r"}
+        profile = {"verify": None, "flavors": [{"name": "retail"}]}
+        self.write("plan.json", verify.build_plan(profile, "o/r", 7, self.head, [scenario]))
+        self.write("verify-comment.json", {"commentUrl": VERIFY_URL, "pr": 7, "sha": "f" * 40})
+        self.render(expect=2, posted=False)
 
 
 class MergeRowTests(RoundTestCase):

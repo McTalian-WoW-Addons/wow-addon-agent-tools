@@ -80,6 +80,8 @@ uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" create --t
   (`pr.py lint-body --body-file <file>`). When `ships` is `pr-body`, attribution is the body's
   `Generated with Claude Code` line.
 - No test counts or pass/fail results that CI enforces.
+- No in-game or verification status, "not run yet" included; it goes in the verify comment
+  (`verify.py`).
 - `Closes #N` goes in the body only, never the title.
 - Use `--body-file`, never inline `--body`; never `gh pr comment --edit-last`.
 

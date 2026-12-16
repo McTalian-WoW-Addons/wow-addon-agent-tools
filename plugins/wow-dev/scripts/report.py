@@ -1082,6 +1082,31 @@ def _merge_unreviewed(lines: list[str], read: list[str] | None, ran: bool) -> li
     return out
 
 
+def _in_game_section(work: Path, plan: dict, tree: str) -> str:
+    """A link to the verify comment, which holds the plan and its results. A plan
+    with no scenario has no comment to link, so it is shown here."""
+    if not plan["scenarios"]:
+        return verify.render_plan(_clean_plan(plan, tree)).rstrip("\n")
+    path = work / "verify-comment.json"
+    posted = _load(path) if path.is_file() else {}
+    if not posted.get("commentUrl") or (posted.get("pr"), posted.get("sha")) != (plan["pr"], plan["sha"]):
+        C.die(
+            f"no verify comment holds this plan: run `verify.py post --pr {plan['pr']} --plan WORK/plan.json` "
+            "into WORK/verify-comment.json",
+            C.USAGE,
+        )
+    required = ", ".join(f["name"] for f in plan["flavors"] if f["required"]) or "none"
+    return "\n".join(
+        [
+            f"{verify.SECTION} — plan for {plan['sha'][:7]}",
+            "",
+            f"Plan and per-flavor results: {posted['commentUrl']}",
+            "",
+            f"Required flavors: {verify._cell(required)}.",
+        ]
+    )
+
+
 def render(work: Path) -> dict:
     scope_, mech = _load(work / "scope.json"), _load(work / "mechanical.json")
     in_game = scope_.get("inGame", True)
@@ -1249,7 +1274,7 @@ def render(work: Path) -> dict:
         if payload and len(payload) <= _UNREVIEWED_CAP:
             head.append(payload)
     # The proposer writes the plan, so it is cleaned like a row.
-    plan_markdown = verify.render_plan(_clean_plan(plan, tree)).rstrip("\n") if in_game else ""
+    plan_markdown = _in_game_section(work, plan, tree) if in_game else ""
 
     def assemble() -> str:
         lines = list(head)

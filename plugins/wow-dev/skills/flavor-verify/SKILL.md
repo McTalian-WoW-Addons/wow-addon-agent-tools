@@ -17,15 +17,16 @@ With `--pr <n>`, follow only `## With --pr` and `## Never`. Otherwise start at `
 
 Reuse `SHA`, `MAIN`, `TREE`, `START` and paths literally. Files go in one `review.py work` dir, not `TREE`; at the end `review.py cleanup --work <dir>`.
 
-1. **Plan**: `verify.py extract --pr <n> > <PLAN>`. It fails: stop, show why, and say to run `/wow-dev:review-pr <n>` first. A plan with no scenarios: report its `reason` and stop. `SHA` is the plan's `sha`.
-2. **Head**: `gh pr view <n> --json headRefOid`. It differs from `SHA`: stop; a new review round is needed.
-3. **Tree**: `MAIN` is the path on the first line of `git worktree list --porcelain`; `TREE` is `<MAIN>/.claude/worktrees/verify-pr-<n>`. No `<MAIN>/.git` (bare, submodule, separate git dir): stop. `TREE` exists: remove it as in step 7, and stop if git refuses.
+1. **Head**: `gh pr view <n> --json headRefOid`; that is `SHA`.
+2. **Tree**: `MAIN` is the path on the first line of `git worktree list --porcelain`; `TREE` is `<MAIN>/.claude/worktrees/verify-pr-<n>`. No `<MAIN>/.git` (bare, submodule, separate git dir): stop. `TREE` exists: remove it as in step 7, and stop if git refuses.
 
    ```bash
    uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/review.py" build-tree --pr <n> --sha <SHA> --path <TREE>
    ```
 
    A fork is refused: building runs its code on this machine. Read `REFERENCE.md` §Fork PRs; only the user's explicit yes goes on.
+
+3. **Plan**: `verify.py extract --pr <n> > <PLAN>`. No plan, or its `sha` is not `SHA`: follow `REFERENCE.md` §Planning. Then `verify.py post --pr <n> --plan <PLAN>` creates or updates the PR's one verify comment. A plan with no scenarios: report its `reason` and stop.
 
    Before any `deck.py` call: if `<TREE>/.env` exists, even as a broken symlink, stop.
 
@@ -95,7 +96,7 @@ Exit 0 prints `all clean`. Report a table: flavor, suite pass/fail counts, error
 
 ## Recording it
 
-When the work is a PR, never write counts or results into the PR body. Prefer `--pr`; to record this run instead, follow `REFERENCE.md` §Recording without `--pr`.
+PR results go in the verify comment, never the body. Prefer `--pr`; to record this run instead, follow `REFERENCE.md` §Recording without `--pr`.
 
 ## Never
 

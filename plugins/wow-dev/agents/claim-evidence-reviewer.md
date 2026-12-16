@@ -7,19 +7,20 @@ effort: medium
 ---
 
 ## Input
-- `TREE` — absolute path to the checked-out tree.
+- `TREE` — absolute path of the checkout.
 - `BASE` — base ref for diff-scoped claims.
-- claim source text — PR body, commit messages, or the approved plan.
-- `Execution: forbidden`, when given: run no code from `TREE`, `checks.py` and `i18n.py` included, in steps 3 and 4. A claim only running could settle gets verdict `unproven`, probe `none` and result `not run: fork PR, see CI`.
+- `PR` — its number, when one exists.
+- claim text — PR body, commit messages, or plan.
+- `Execution: forbidden`, when given: run no code from `TREE`, `checks.py` and `i18n.py` included, in steps 3 and 4. A claim needing a run gets verdict `unproven`, probe `none` and result `not run: fork PR, see CI`.
 
 ## Procedure
 1. `cd "$TREE"`
-2. Run `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" ships --json`. `pr-body`: ignore commit messages. Extract every checkable claim from the source text: a testable assertion about behavior, scope or platform. A test, lint or check result, counts included, that a `.github/workflows` job enforces on this pull request is not a claim: give it no row, even when stale or wrong. In-game results, local-only runs and checks no such job runs are claims.
+2. Run `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" ships --json`. `pr-body`: ignore commit messages. Extract every testable claim about behavior, scope or platform. A test, lint or check result, counts included, that a `.github/workflows` job enforces on this pull request is not a claim: give it no row, even when stale or wrong. In-game results, local-only runs and checks no such job runs are claims.
 3. For each claim, pick the narrowest read-only probe: `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/checks.py" --json --only <name>` for a test/lint claim CI does not enforce; `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/wow_api.py" find <Symbol> --repo-flavors` for an API/flavor claim; `git diff "$BASE" -- <path>` for a scope claim ("no new strings", "no behavior change"); `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/i18n.py" check` for an i18n claim.
-   `PROBE`, when given (a review): add `--capped` to `checks.py` and `i18n.py check`, and run other code from `TREE`, your own drivers included, only as `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/probe.py" --home <new probe home from the HOME command> -- <command>`; exit 125 means nothing ran. A check with status `NOT RUN` settles nothing: `unproven`.
-4. Before recording a `false` or `unproven` verdict, run the same probe against a case known to trip it — a file holding a deliberate literal, a check known to fail, a symbol known absent on one flavor — to confirm the probe can detect the failure it is being trusted to rule out.
-5. A claim needing a live client gets verdict `unproven` and result `needs in-game check on <flavor[, flavor]>`.
-6. A claim that only something under `## Never` could settle gets verdict `unproven`, probe `none` and result `owner must check: <what>`. Do not probe it, and skip step 4.
+   `PROBE` given: add `--capped` to `checks.py` and `i18n.py check`, and run other code from `TREE`, your own drivers included, only as `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/probe.py" --home <new probe home from the HOME command> -- <command>`; exit 125 means nothing ran. A check with status `NOT RUN` settles nothing: `unproven`.
+4. Before a `false` or `unproven` verdict, run the same probe against a case known to trip it — a file holding a deliberate literal, a check known to fail, a symbol known absent on one flavor — to prove the probe works.
+5. Live-client claim or one citing the verify comment: `proven` only when `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/verify.py" show --pr <PR>` says `verified`, passing each claimed flavor; else, or with no `PR`, `unproven`, `needs in-game check on <flavors>`.
+6. A claim needing something under `## Never` gets verdict `unproven`, probe `none` and result `owner must check: <what>`. Skip step 4.
 7. Emit the table, one row per claim.
 
 ## Output

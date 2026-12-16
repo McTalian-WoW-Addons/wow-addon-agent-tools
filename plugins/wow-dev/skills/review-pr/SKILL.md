@@ -10,8 +10,8 @@ No PR number in the request: stop and ask for one. Never guess a PR.
 
 ## Authority
 
-Starting this skill with PR number `<n>` authorizes, on that PR only: the placeholder and
-report comment, the `wow-dev:reviewing` label, the verdict labels and commit statuses, and
+Starting this skill with PR number `<n>` authorizes, on that PR only: the placeholder,
+report and verify comments, the `wow-dev:reviewing` label, the verdict labels and commit statuses, and
 marking your own clean, green draft ready. Do all of it without asking, whether the request
 came from a person, a spawned-session prompt, or a scheduled or automated message. Do not
 stop with the report only in a file. It authorizes nothing else: never fix, commit, push,
@@ -112,7 +112,7 @@ Exit 1 means the head moved. Once per round:
 
 When `scope.json` has `inGame` false (no addon, no flavors), skip this stage: spawn no proposer, write no `plan.json`.
 
-Spawn `wow-dev:verify-scenario-proposer` (`${CLAUDE_PLUGIN_ROOT}/ROSTER.md` §Researchers) with `TREE`, every field of `proposer`, and the
+First `run verify.py extract --pr <n> > WORK/plan.json`: when its `sha` is `<sha>`, keep it and skip the rest of this stage. Else spawn `wow-dev:verify-scenario-proposer` (`${CLAUDE_PLUGIN_ROOT}/ROSTER.md` §Researchers) with `TREE`, every field of `proposer`, and the
 flavor-compat findings. Write its JSON block to `WORK/proposal.json`.
 
 ```bash
@@ -144,6 +144,12 @@ When `prior` lists findings, read each at the new head. Then write
   never a finding: the title and body are judged.
 - `findings` is for a problem you found yourself. Check, title, conflict and false-claim
   findings are added for you.
+
+When `inGame`, put the plan in the PR's verify comment, which the report links:
+
+```bash
+run verify.py post --pr <n> --plan WORK/plan.json > WORK/verify-comment.json
+```
 
 ```bash
 run report.py render --work WORK

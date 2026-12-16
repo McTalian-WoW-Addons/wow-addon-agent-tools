@@ -128,6 +128,13 @@ class DroppedTests(GhCase):
         self.assertIsNone(result["liveReport"])
         self.assertIsNone(result["lastAddressReply"])
 
+    def test_the_own_verify_comment_is_not_feedback(self):
+        mine = load("issue_comments.json")[0] | {"id": 120, "body": "<!-- wow-dev:verify -->\ntable"}
+        mine |= {"user": {"login": "me"}}
+        result = self.fetch(issue=[mine, mine | {"id": 121, "user": {"login": "mallory"}}])
+        self.assertEqual(dropped(result)[120], "verify-comment")
+        self.assertEqual([c["id"] for c in result["conversation"]], [121])
+
     def test_older_unfolded_report_is_superseded(self):
         older = load("old_report.json") | {"id": 100, "created_at": "2026-01-01T10:00:00Z"}
         result = self.fetch(issue=[older, *load("issue_comments.json")])

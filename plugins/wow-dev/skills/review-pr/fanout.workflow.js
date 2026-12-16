@@ -181,7 +181,7 @@ const reviewPrompt = (r) => {
 
 const sweepPrompt = () => [
   treeRules(A.mergeBaseRange) + execution('claim-evidence-reviewer'),
-  `BASE: ${startOf(A.mergeBaseRange)}\nSettle every checkable claim in the text below. Return one row per claim.`,
+  `BASE: ${startOf(A.mergeBaseRange)}\n${A.pr ? `PR: ${A.pr}\n` : ''}Settle every checkable claim in the text below. Return one row per claim.`,
   data('PR title', A.prTitle || ''),
   data('PR body', A.prBody || ''),
   // Commit messages never ship when the squash takes the PR body.

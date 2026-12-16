@@ -824,8 +824,13 @@ def act(number: int, sha: str, result: dict) -> dict:
         C.die(f"the report states {stated}, not {_VERDICT_TEXT[result['verdict']]}", C.FAIL)
     statuses = result["statuses"]
     add, remove = result["labels"]["add"], result["labels"]["remove"]
-    # Reviewing a commit again must not erase its in-game result.
-    recorded = _recorded_in_game(sha)
+    # The verify comment is the evidence for the in-game status. Without a record
+    # there, reviewing a commit again must still not erase its in-game result.
+    # verify.py imports this module.
+    import verify
+
+    comment = verify.recorded_status(number, sha)
+    recorded = comment[0] if comment else _recorded_in_game(sha)
     if recorded is not None:
         statuses = [s for s in statuses if s["context"] != IN_GAME_CONTEXT]
         label = _VERIFY_LABEL[recorded]
@@ -834,6 +839,10 @@ def act(number: int, sha: str, result: dict) -> dict:
         remove += [n for n in VERDICT_LABELS if n.startswith("verify:") and n != label]
     for s in statuses:
         _gh.set_status(sha, s["context"], s["state"], _clip(s["description"]), report["url"])
+    if comment:
+        state, description, url = comment
+        _gh.set_status(sha, IN_GAME_CONTEXT, state, description, url)
+        statuses = [*statuses, {"context": IN_GAME_CONTEXT, "state": state}]
     data = _gh.pr(number)
     # Labels are PR-wide: past a head move they would speak for another commit.
     moved = data["headSha"] != sha
