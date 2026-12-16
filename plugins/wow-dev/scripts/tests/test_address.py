@@ -419,8 +419,10 @@ class EditBodyTests(GhCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def edit(self, new: str, names: list[str], attended: bool = True) -> dict:
-        return address.edit_body(7, new, names, attended)
+    mode = "attended"
+
+    def edit(self, new: str, names: list[str], mode: str | None = "default") -> dict:
+        return address.edit_body(7, new, names, self.mode if mode == "default" else mode)
 
     def test_fixes_a_false_claim_and_a_placeholder(self):
         new = BODY.replace("Works on Classic Era.", "Not checked on Classic Era.").replace(
@@ -432,6 +434,14 @@ class EditBodyTests(GhCase):
         shown = str(out["changed"])
         self.assertIn("Not checked on Classic Era.", shown)
         self.assertNotIn("Replace this with what changed.", self.gh.written[0])
+
+    def test_the_result_carries_the_mode(self):
+        out = self.edit(BODY.replace("Adds the cache.", "Adds the cache, opt-in."), ["Adds the cache"])
+        self.assertEqual(out["mode"], self.mode)
+        out = self.edit(BODY.replace("Adds the cache.", "x"), ["Replace this"])
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["mode"], self.mode)
+        self.assertIsNone(self.edit(BODY, ["Adds the cache"], mode="both")["mode"])
 
     def test_never_edits_the_title(self):
         self.edit(BODY.replace("Adds the cache.", "Adds the cache, opt-in."), ["Adds the cache"])
@@ -446,9 +456,11 @@ class EditBodyTests(GhCase):
             self.assertIn("needs owner", out["reason"])
             self.assertEqual(self.gh.edits, [])
 
-    def test_no_attended_flag_never_edits(self):
-        out = self.edit(BODY.replace("Adds the cache.", "Adds the cache, opt-in."), ["Adds the cache"], attended=False)
-        self.assertFalse(out["ok"])
+    def test_a_missing_or_unknown_mode_never_edits(self):
+        for mode in (None, "", "both"):
+            out = self.edit(BODY.replace("Adds the cache.", "Adds the cache, opt-in."), ["Adds the cache"], mode=mode)
+            self.assertFalse(out["ok"], mode)
+            self.assertIn("--mode", out["reason"])
         self.assertEqual(self.gh.edits, [])
 
     def test_protected_lines_stay(self):
@@ -523,6 +535,19 @@ class EditBodyTests(GhCase):
     def test_a_fork_is_refused(self):
         self.gh.pr["isCrossRepository"] = True
         self.assert_dies(lambda: self.edit(BODY.replace("Adds the cache.", "x"), ["Adds"]), "fork")
+
+
+class UnattendedEditBodyTests(EditBodyTests):
+    """Every guard holds the same way in an unattended round."""
+
+    mode = "unattended"
+
+    def test_fixes_a_flagged_claim_in_a_pr_body_repo(self):
+        new = BODY.replace("Works on Classic Era.", "Not checked on Classic Era.")
+        out = self.edit(new, ["Classic Era"])
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(self.gh.written, [new])
+        self.assertNotIn("--title", self.gh.edits[0])
 
 
 if __name__ == "__main__":
