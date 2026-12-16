@@ -27,6 +27,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import probe  # noqa: E402
 
 DEPTH = 40
+# How far the two task counts may differ: other tasks start and stop between them.
+COUNT_SLACK = 500
 # Each link starts the next and waits, like a shim that re-runs itself.
 CHAIN = f"""
 import subprocess, sys
@@ -215,6 +217,17 @@ class TaskCountTests(unittest.TestCase):
         finally:
             child.kill()
             child.communicate()
+
+    @unittest.skipUnless(Path("/proc/self/status").exists(), "without /proc the count is ps")
+    def test_the_count_is_not_above_what_ps_lists(self) -> None:
+        # An over-count loosens the rlimit by as much.
+        def listed() -> int:
+            ps = ["ps", "-L", "-U", str(os.getuid()), "-o", "pid="]
+            return len(subprocess.run(ps, capture_output=True, text=True, check=True, timeout=15).stdout.split())
+
+        before = listed()
+        counted = probe._user_tasks()
+        self.assertLessEqual(counted, max(before, listed()) + COUNT_SLACK)
 
 
 class EnvironmentTests(unittest.TestCase):
