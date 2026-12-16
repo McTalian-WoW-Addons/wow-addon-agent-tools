@@ -64,6 +64,8 @@ DOC_SUFFIXES = (".adoc", ".markdown", ".md", ".rst")
 DOC_NAMES = ("CHANGELOG", "LICENSE", "NOTICE")
 # Keeps one line from pushing the report past GitHub's comment limit.
 _NAMES_CAP = 5000
+# The most the list of unreviewed paths may add to a report.
+_UNREVIEWED_CAP = 20000
 FALSE_CLAIM = "false claim: "
 ORCHESTRATOR_KEYS = ("resolved", "findings", "notes")
 _RANK = ("info", "should", "must")
@@ -357,6 +359,7 @@ def scope(root: Path, number: int, work: Path, rescope: bool) -> dict:
                 "dismissed": context["dismissed"],
                 "dismissals": comments.dismissals(found["me"], issue, context["postedAt"]),
                 "unchecked": context["unchecked"],
+                "unreviewedFiles": context.get("unreviewedFiles"),
                 "lastId": last["lastId"],
             },
             "skipped": None,
@@ -940,10 +943,21 @@ def _named(paths: list[str]) -> str:
     return ", ".join(names[:kept]) + more
 
 
-def _no_logic_review(files: list[str], skipped: list[dict], new: list[str] | None = None) -> list[str]:
+def _unreviewed_files(files: list[str], skipped: list[dict], new: list[str] | None = None) -> list[str]:
+    """The PR's files the logic reviewer did not read this round, as paths."""
+    if not any(r["name"] == CORRECTNESS_REVIEWER for r in skipped):
+        return []
+    rows = review.parse_reviewers(review.ROSTER_PATH.read_text(encoding="utf-8"))
+    globs = next(r["globs"] for r in rows if r["name"] == CORRECTNESS_REVIEWER)
+    covered = [p for p in files if any(review.glob_match(g, p) for g in globs)]
+    return [p for p in covered if p in new] if new is not None else covered
+
+
+def _no_logic_review(files: list[str], skipped: list[dict], new: list[str] | None = None, structured: bool = False) -> list[str]:
     """Unchecked lines naming the PR's files that nothing reviewed for logic.
     *new* is what this round's reviewers read: the files changed since the last
-    review, or None for a full round."""
+    review, or None for a full round. With *structured* the ``did not review``
+    line is left to the caller, which holds the paths."""
     rows = review.parse_reviewers(review.ROSTER_PATH.read_text(encoding="utf-8"))
     globs = next(r["globs"] for r in rows if r["name"] == CORRECTNESS_REVIEWER)
     covered, rest = [], []
@@ -956,7 +970,7 @@ def _no_logic_review(files: list[str], skipped: list[dict], new: list[str] | Non
     # Under the reviewer's name, so it carries until the reviewer reads the whole PR.
     if new is not None:
         covered = [p for p in covered if p in new]
-    if covered and any(r["name"] == CORRECTNESS_REVIEWER for r in skipped):
+    if covered and not structured and any(r["name"] == CORRECTNESS_REVIEWER for r in skipped):
         out.append(f"{DID_NOT_REVIEW}{_named(covered)}")
     return out
 
@@ -982,8 +996,24 @@ def _split_names(text: str, read: set[str]) -> list[str]:
     return out
 
 
+def _norm(path: str) -> str:
+    return " ".join(path.split())
+
+
+def _merge_structured(carried: list[str], fresh: list[str], read: list[str] | None, ran: bool) -> tuple[str, list[str]]:
+    """The ``did not review`` line, or "", and the paths it stands for. Paths are
+    kept as paths and escaped once, on output, so the count of those hidden by
+    the cap is exact and shrinks as files are read."""
+    gone = {_norm(p) for p in read or []} if ran else set()
+    names = [n for n in dict.fromkeys(_norm(p) for p in [*carried, *fresh]) if n and n not in gone]
+    if not names:
+        return "", []
+    return f"{DID_NOT_REVIEW}{_named(names)}", names
+
+
 def _merge_unreviewed(lines: list[str], read: list[str] | None, ran: bool) -> list[str]:
-    """One ``did not review`` line: earlier rounds' files, less those this round's
+    """One ``did not review`` line, read back from report text, for a report that
+    carries no list of paths: earlier rounds' files, less those this round's
     reviewer read (*read*, when it ran), plus the new ones. Names are compared as
     the paths they came from and escaped once, on output. A count of files hidden
     by the cap adds up from several rounds, so it is only about right."""
@@ -1057,19 +1087,32 @@ def render(work: Path) -> dict:
     )
     # An earlier gap stands until its reviewer has read the whole PR again.
     covered = set(scope_["covered"]) - set(did_not_run)
-    carried = [
-        u
-        for u in (scope_["prior"] or {}).get("unchecked", [])
-        if u.split(" — ", 1)[0] not in covered | {CORRECTNESS}
-    ]
+    prior = scope_["prior"] or {}
+    carried = [u for u in prior.get("unchecked", []) if u.split(" — ", 1)[0] not in covered | {CORRECTNESS}]
+    # A report that predates the path list is read back from its text.
+    listed = prior.get("unreviewedFiles")
+    # Whole-PR coverage clears the earlier gap, as it does for the text line.
+    if CORRECTNESS_REVIEWER in covered:
+        listed = [] if listed is not None else None
+    structured = listed is not None or not any(u.startswith(DID_NOT_REVIEW) for u in carried)
     unchecked = _sorted_union(
-        carried,
+        [u for u in carried if not (structured and u.startswith(DID_NOT_REVIEW))],
         [f"{cell(u['reviewer'])} — {cell(u['note'])}" for u in fanout["unchecked"]]
-        + _no_logic_review(scope_["files"], skipped, scope_.get("sinceFiles")),
+        + _no_logic_review(scope_["files"], skipped, scope_.get("sinceFiles"), structured),
     )
-    unchecked = _merge_unreviewed(
-        unchecked, scope_.get("sinceFiles"), all(r["name"] != CORRECTNESS_REVIEWER for r in skipped)
-    )
+    ran_logic = all(r["name"] != CORRECTNESS_REVIEWER for r in skipped)
+    unreviewed: list[str] = []
+    if structured:
+        line, unreviewed = _merge_structured(
+            listed or [],
+            _unreviewed_files(scope_["files"], skipped, scope_.get("sinceFiles")),
+            scope_.get("sinceFiles"),
+            ran_logic,
+        )
+        if line:
+            unchecked = _sorted_union(unchecked, [line])
+    else:
+        unchecked = _merge_unreviewed(unchecked, scope_.get("sinceFiles"), ran_logic)
     # An earlier report may predate the redaction.
     unchecked = [_redact_line(line, tree) for line in unchecked]
 
@@ -1163,6 +1206,14 @@ def render(work: Path) -> dict:
         "",
         _markers.render("reviewed", **digest),
     ]
+    if unreviewed:
+        try:
+            payload = _markers.render_json("unreviewed", {"files": unreviewed})
+        except ValueError:
+            payload = ""
+        # Too long to carry: the next round reads the line instead.
+        if payload and len(payload) <= _UNREVIEWED_CAP:
+            head.append(payload)
     # The proposer writes the plan, so it is cleaned like a row.
     plan_markdown = verify.render_plan(_clean_plan(plan, tree)).rstrip("\n") if in_game else ""
 
