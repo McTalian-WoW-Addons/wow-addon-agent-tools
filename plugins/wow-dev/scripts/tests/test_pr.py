@@ -1,5 +1,7 @@
+import json
 import os
 import shutil
+import subprocess
 import tempfile
 import time
 import unittest
@@ -685,6 +687,28 @@ class TestShips(unittest.TestCase):
         self.assertEqual(log.read_text().split(), ["api", "repos/{owner}/{repo}"])
 
 
+class TestLintMergeCommits(unittest.TestCase):
+    def test_a_real_merge_commit_has_no_mismatch(self):
+        root = _addon_repo(commits=[{"message": "chore: init"}])
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+
+        def git(*argv):
+            subprocess.run(["git", *argv], cwd=root, check=True, capture_output=True)
+
+        git("switch", "-c", "feature")
+        git("commit", "--allow-empty", "-m", "chore: mine")
+        git("switch", "main")
+        git("commit", "--allow-empty", "-m", "chore: theirs")
+        git("switch", "feature")
+        git("merge", "--no-ff", "--no-edit", "main")
+        cp = _helpers.run_script("pr.py", "lint-commits", "main..HEAD", "--json", cwd=root)
+        out = _helpers.json_out(cp)
+        merged = [c for c in out["commits"] if c["merge"]]
+        self.assertEqual(len(merged), 1, out)
+        self.assertEqual((merged[0]["mismatch"], merged[0]["ok"]), ([], True))
+        self.assertTrue(out["rebaseValid"])
+
+
 class TestMergeMethods(unittest.TestCase):
     def setUp(self):
         self.root = _addon_repo(commits=[{"message": "chore: init"}])
@@ -698,7 +722,7 @@ class TestMergeMethods(unittest.TestCase):
             f"echo \"$@\" >> {self.log}\n"
             f"case \"$2\" in\n"
             f"  repos/{{owner}}/{{repo}}) {settings};;\n"
-            f"  */rules/branches/*) {rules};;\n"
+            f"  */rules/branches/*|--paginate) {rules};;\n"
             f"esac"
         )
         _helpers.shim(self.bindir, "gh", body)
@@ -744,6 +768,26 @@ class TestMergeMethods(unittest.TestCase):
         out = self.methods(self.settings(), "echo '[{\"type\":\"pull_request\",\"parameters\":{}}]'")
         self.assertEqual(out["methods"], ["squash", "rebase"])
 
+    @staticmethod
+    def rule_list(*rules):
+        return f"echo '{json.dumps(list(rules))}'"
+
+    @staticmethod
+    def queue(method):
+        return {"type": "merge_queue", "parameters": {"merge_method": method}}
+
+    def test_merge_queue_method_is_intersected(self):
+        out = self.methods(self.settings(merge="true"), self.rule_list(self.queue("SQUASH")))
+        self.assertEqual((out["known"], out["methods"]), (True, ["squash"]))
+
+    def test_linear_history_removes_merge(self):
+        out = self.methods(self.settings(merge="true"), self.rule_list({"type": "required_linear_history"}))
+        self.assertEqual(out["methods"], ["squash", "rebase"])
+
+    def test_every_page_is_read(self):
+        pages = self.rule_list({"type": "deletion"}) + "; " + self.rule_list(self.queue("REBASE"))
+        self.assertEqual(self.methods(self.settings(), pages)["methods"], ["rebase"])
+
     def test_unreadable_is_unknown(self):
         for settings, rules in (
             ("echo boom >&2; exit 1", self.NO_RULES),
@@ -757,6 +801,13 @@ class TestMergeMethods(unittest.TestCase):
             ("echo 'not json'", self.NO_RULES),
             ("echo '{}'", self.NO_RULES),
             (self.settings(), "echo 'not json'"),
+            (self.settings(), "echo '[] junk'"),
+            (self.settings(), "true"),
+            (self.settings(), self.rule_list(self.queue("FASTFORWARD"))),
+            (self.settings(), self.rule_list(self.queue(None))),
+            (self.settings(), self.rule_list({"type": "merge_queue"})),
+            (self.settings(), self.rule_list({"type": "pull_request", "parameters": {"allowed_merge_methods": [["squash"]]}})),
+            (self.settings(), self.rule_list({"type": "pull_request", "parameters": {"allowed_merge_methods": [{}]}})),
             (self.settings(), "echo '{\"type\":\"pull_request\"}'"),
             (self.settings(), "echo '[{\"type\":\"pull_request\",\"parameters\":{\"allowed_merge_methods\":\"squash\"}}]'"),
             (self.settings(), "echo '[{\"type\":\"pull_request\",\"parameters\":{\"allowed_merge_methods\":[\"fast-forward\"]}}]'"),
@@ -770,7 +821,7 @@ class TestMergeMethods(unittest.TestCase):
     def test_only_reads_and_uses_the_base_branch(self):
         self.methods(self.settings(), self.NO_RULES, "--base", "release")
         calls = [line.split() for line in self.log.read_text().splitlines()]
-        self.assertEqual(calls, [["api", "repos/{owner}/{repo}"], ["api", "repos/{owner}/{repo}/rules/branches/release"]])
+        self.assertEqual(calls, [["api", "repos/{owner}/{repo}"], ["api", "--paginate", "repos/{owner}/{repo}/rules/branches/release"]])
 
     def test_severity_table(self):
         import pr

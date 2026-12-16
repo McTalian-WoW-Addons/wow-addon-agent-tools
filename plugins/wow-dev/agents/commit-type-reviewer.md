@@ -19,7 +19,7 @@ effort: low
 5. For each commit whose type is `feat`, `fix`, `perf`, `locale`, or `toc`: `git log --oneline origin/main -- <files>` plus the latest tag, to judge whether the touched lines already shipped.
 6. `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" touches-packaged --staged` — confirm each type matches the packaged/dev-only split.
 7. When `PR` is set: `uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" labels "$PR"` — compare `squashValid`/`rebaseValid`/`release` against the per-commit verdicts.
-8. Emit one finding per sha that disagrees with its type or with the labels; state the release type the whole range implies.
+8. Emit one finding per sha that disagrees with its type or with the labels (dispatched with a schema, not one `lint-commits` already marks in `mismatch`); state the release type the whole range implies.
 
 ## Output
 One line per finding, sha in place of line:
