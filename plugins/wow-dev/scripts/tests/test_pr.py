@@ -1,5 +1,7 @@
+import json
 import os
 import shutil
+import subprocess
 import tempfile
 import time
 import unittest
@@ -683,6 +685,156 @@ class TestShips(unittest.TestCase):
         log = self.bindir / "argv"
         self.ships(f"echo \"$@\" >> {log}; " + self.settings("PR_TITLE", "PR_BODY"))
         self.assertEqual(log.read_text().split(), ["api", "repos/{owner}/{repo}"])
+
+
+class TestLintMergeCommits(unittest.TestCase):
+    def test_a_real_merge_commit_has_no_mismatch(self):
+        root = _addon_repo(commits=[{"message": "chore: init"}])
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+
+        def git(*argv):
+            subprocess.run(["git", *argv], cwd=root, check=True, capture_output=True)
+
+        git("switch", "-c", "feature")
+        git("commit", "--allow-empty", "-m", "chore: mine")
+        git("switch", "main")
+        git("commit", "--allow-empty", "-m", "chore: theirs")
+        git("switch", "feature")
+        git("merge", "--no-ff", "--no-edit", "main")
+        cp = _helpers.run_script("pr.py", "lint-commits", "main..HEAD", "--json", cwd=root)
+        out = _helpers.json_out(cp)
+        merged = [c for c in out["commits"] if c["merge"]]
+        self.assertEqual(len(merged), 1, out)
+        self.assertEqual((merged[0]["mismatch"], merged[0]["ok"]), ([], True))
+        self.assertTrue(out["rebaseValid"])
+
+
+class TestMergeMethods(unittest.TestCase):
+    def setUp(self):
+        self.root = _addon_repo(commits=[{"message": "chore: init"}])
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.bindir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.bindir, ignore_errors=True)
+        self.log = self.bindir / "argv"
+
+    def methods(self, settings, rules, *extra):
+        body = (
+            f"echo \"$@\" >> {self.log}\n"
+            f"case \"$2\" in\n"
+            f"  repos/{{owner}}/{{repo}}) {settings};;\n"
+            f"  */rules/branches/*|--paginate) {rules};;\n"
+            f"esac"
+        )
+        _helpers.shim(self.bindir, "gh", body)
+        env = dict(os.environ, PATH=f"{self.bindir}:{os.environ['PATH']}")
+        cp = _helpers.run_script("pr.py", "merge-methods", "--json", *extra, cwd=self.root, env=env)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        return _helpers.json_out(cp)
+
+    @staticmethod
+    def settings(squash="true", rebase="true", merge="false"):
+        return (
+            f"echo '{{\"allow_squash_merge\":{squash},\"allow_rebase_merge\":{rebase},"
+            f"\"allow_merge_commit\":{merge}}}'"
+        )
+
+    @staticmethod
+    def rules(*methods):
+        quoted = ",".join(f'\\"{m}\\"' for m in methods)
+        return (
+            "echo '[{\"type\":\"deletion\"},{\"type\":\"pull_request\",\"parameters\":"
+            f"{{\"allowed_merge_methods\":[{quoted}]}}}}]'".replace('\\"', '"')
+        )
+
+    NO_RULES = "echo '[]'"
+
+    def test_settings_only(self):
+        out = self.methods(self.settings(), self.NO_RULES)
+        self.assertEqual((out["known"], out["methods"], out["ruleset"]), (True, ["squash", "rebase"], None))
+
+    def test_ruleset_restricts_the_settings(self):
+        out = self.methods(self.settings(merge="true"), self.rules("squash", "merge"))
+        self.assertEqual((out["known"], out["methods"]), (True, ["squash", "merge"]))
+
+    def test_merge_queue_style_ruleset_limits_to_squash(self):
+        out = self.methods(self.settings(merge="true"), self.rules("squash"))
+        self.assertEqual((out["known"], out["methods"], out["settings"]), (True, ["squash"], ["squash", "rebase", "merge"]))
+
+    def test_a_ruleset_cannot_add_what_settings_forbid(self):
+        out = self.methods(self.settings(rebase="false"), self.rules("squash", "rebase"))
+        self.assertEqual(out["methods"], ["squash"])
+
+    def test_pull_request_rule_without_a_method_list_restricts_nothing(self):
+        out = self.methods(self.settings(), "echo '[{\"type\":\"pull_request\",\"parameters\":{}}]'")
+        self.assertEqual(out["methods"], ["squash", "rebase"])
+
+    @staticmethod
+    def rule_list(*rules):
+        return f"echo '{json.dumps(list(rules))}'"
+
+    @staticmethod
+    def queue(method):
+        return {"type": "merge_queue", "parameters": {"merge_method": method}}
+
+    def test_merge_queue_method_is_intersected(self):
+        out = self.methods(self.settings(merge="true"), self.rule_list(self.queue("SQUASH")))
+        self.assertEqual((out["known"], out["methods"]), (True, ["squash"]))
+
+    def test_linear_history_removes_merge(self):
+        out = self.methods(self.settings(merge="true"), self.rule_list({"type": "required_linear_history"}))
+        self.assertEqual(out["methods"], ["squash", "rebase"])
+
+    def test_every_page_is_read(self):
+        pages = self.rule_list({"type": "deletion"}) + "; " + self.rule_list(self.queue("REBASE"))
+        self.assertEqual(self.methods(self.settings(), pages)["methods"], ["rebase"])
+
+    def test_unreadable_is_unknown(self):
+        for settings, rules in (
+            ("echo boom >&2; exit 1", self.NO_RULES),
+            (self.settings(), "echo boom >&2; exit 1"),
+        ):
+            out = self.methods(settings, rules)
+            self.assertEqual((out["known"], out["methods"]), (False, []))
+
+    def test_malformed_is_unknown(self):
+        for settings, rules in (
+            ("echo 'not json'", self.NO_RULES),
+            ("echo '{}'", self.NO_RULES),
+            (self.settings(), "echo 'not json'"),
+            (self.settings(), "echo '[] junk'"),
+            (self.settings(), "true"),
+            (self.settings(), self.rule_list(self.queue("FASTFORWARD"))),
+            (self.settings(), self.rule_list(self.queue(None))),
+            (self.settings(), self.rule_list({"type": "merge_queue"})),
+            (self.settings(), self.rule_list({"type": "pull_request", "parameters": {"allowed_merge_methods": [["squash"]]}})),
+            (self.settings(), self.rule_list({"type": "pull_request", "parameters": {"allowed_merge_methods": [{}]}})),
+            (self.settings(), "echo '{\"type\":\"pull_request\"}'"),
+            (self.settings(), "echo '[{\"type\":\"pull_request\",\"parameters\":{\"allowed_merge_methods\":\"squash\"}}]'"),
+            (self.settings(), "echo '[{\"type\":\"pull_request\",\"parameters\":{\"allowed_merge_methods\":[\"fast-forward\"]}}]'"),
+        ):
+            self.assertFalse(self.methods(settings, rules)["known"], (settings, rules))
+
+    def test_an_empty_intersection_is_unknown(self):
+        out = self.methods(self.settings(rebase="false"), self.rules("rebase"))
+        self.assertEqual((out["known"], out["methods"]), (False, []))
+
+    def test_only_reads_and_uses_the_base_branch(self):
+        self.methods(self.settings(), self.NO_RULES, "--base", "release")
+        calls = [line.split() for line in self.log.read_text().splitlines()]
+        self.assertEqual(calls, [["api", "repos/{owner}/{repo}"], ["api", "--paginate", "repos/{owner}/{repo}/rules/branches/release"]])
+
+    def test_severity_table(self):
+        import pr
+
+        def sev(methods):
+            return pr.commit_type_severity({"known": bool(methods), "methods": methods})
+
+        self.assertEqual(sev(["squash"]), "none")
+        self.assertEqual(sev(["squash", "rebase"]), "info")
+        self.assertEqual(sev(["merge", "squash"]), "info")
+        self.assertEqual(sev(["rebase"]), "full")
+        self.assertEqual(sev(["merge", "rebase"]), "full")
+        self.assertEqual(sev([]), "info")
 
 
 class TestLintBody(unittest.TestCase):

@@ -129,6 +129,8 @@ def cmd_lint_commits(args, root: Path) -> int:
         spec = [args.range]
     proc = C.run(["git", "log", "--format=%H%x1f%s", *spec], cwd=root)
     listed = _lines(proc.stdout)
+    # A merge commit is not retyped, and a rebase drops it: it gets no mismatch.
+    merges = set(_lines(C.run(["git", "log", "--merges", "--format=%H", args.range], cwd=root).stdout))
     if spec != [args.range]:
         # Every empty commit has the same patch, so --cherry-pick cannot tell them apart: keep them all.
         every = _lines(C.run(["git", "log", "--format=%H%x1f%s", f"{base}..{head}"], cwd=root).stdout)
@@ -147,14 +149,17 @@ def cmd_lint_commits(args, root: Path) -> int:
         type_ = m.group(1) if m else None
         is_fixup = subject.startswith(("fixup!", "squash!", "wip"))
         packaged = _commit_touches_packaged(sha, root, guard_paths)
-        ok = type_ is not None
+        is_merge = sha in merges
+        ok = type_ is not None or is_merge
 
         mismatch: list[str] = []
-        if is_fixup:
+        if is_merge:
+            pass
+        elif is_fixup:
             mismatch.append("fixup-or-wip")
         elif not ok:
             mismatch.append("unparsable")
-        if ok:
+        if ok and not is_merge:
             if type_ in C.PUBLISHING_TYPES and packaged is False:
                 mismatch.append("publishing-type-without-packaged-change")
             elif type_ in C.DEV_TYPES and packaged is True:
@@ -166,6 +171,7 @@ def cmd_lint_commits(args, root: Path) -> int:
                 "subject": subject,
                 "type": type_,
                 "ok": ok,
+                "merge": is_merge,
                 "packaged": packaged,
                 "mismatch": mismatch,
             }
@@ -273,6 +279,129 @@ def cmd_labels(args, root: Path) -> int:
     return C.OK
 
 
+def _repo_settings(root: Path) -> dict | None:
+    """The repo's merge settings from one read-only call, or None when unreadable."""
+    try:
+        proc = C.run(["gh", "api", "repos/{owner}/{repo}"], cwd=root)
+    except OSError:
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+_METHODS = {"squash": "allow_squash_merge", "rebase": "allow_rebase_merge", "merge": "allow_merge_commit"}
+
+
+def _pages(text: str) -> list | None:
+    """The rows of every page ``gh api --paginate`` printed, or None."""
+    decoder, rows, pos = json.JSONDecoder(), [], 0
+    text = text.strip()
+    if not text:
+        return None
+    while pos < len(text):
+        try:
+            page, pos = decoder.raw_decode(text, pos)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(page, list):
+            return None
+        rows += page
+        while pos < len(text) and text[pos].isspace():
+            pos += 1
+    return rows
+
+
+def _rule_methods(rule: dict) -> set[str] | None | bool:
+    """The methods one rule allows, None when it restricts none, False when malformed."""
+    kind = rule.get("type")
+    if kind == "required_linear_history":
+        return set(_METHODS) - {"merge"}
+    if kind not in ("pull_request", "merge_queue"):
+        return None
+    params = rule.get("parameters")
+    if not isinstance(params, dict):
+        return False
+    if kind == "merge_queue":
+        method = params.get("merge_method")
+        methods = [method.lower()] if isinstance(method, str) else False
+    else:
+        methods = params.get("allowed_merge_methods")
+        if methods is None:
+            return None
+    if not isinstance(methods, list) or not all(isinstance(m, str) and m in _METHODS for m in methods):
+        return False
+    return set(methods)
+
+
+def _ruleset_methods(root: Path, branch: str) -> list[str] | None | bool:
+    """Merge methods the branch's ruleset rules allow: a list, None for no
+    restriction, False when unreadable or malformed."""
+    try:
+        proc = C.run(["gh", "api", "--paginate", f"repos/{{owner}}/{{repo}}/rules/branches/{branch}"], cwd=root)
+    except OSError:
+        return False
+    if proc.returncode != 0:
+        return False
+    rules = _pages(proc.stdout)
+    if rules is None or not all(isinstance(r, dict) for r in rules):
+        return False
+    allowed = None
+    for rule in rules:
+        methods = _rule_methods(rule)
+        if methods is False:
+            return False
+        if methods is not None:
+            allowed = methods if allowed is None else allowed & methods
+    return None if allowed is None else sorted(allowed)
+
+
+def merge_methods(root: Path, branch: str = "main") -> dict:
+    """The merge methods a PR into *branch* can use: the repo settings
+    intersected with what the branch's ruleset rules allow (read only).
+    ``known`` is false when either answer is unreadable, malformed or leaves no
+    method; ``methods`` is then empty."""
+    out = {"known": False, "methods": [], "settings": [], "ruleset": None}
+    data = _repo_settings(root)
+    if data is None:
+        return out
+    flags = {m: data.get(key) for m, key in _METHODS.items()}
+    if not all(isinstance(v, bool) for v in flags.values()):
+        return out
+    out["settings"] = [m for m, on in flags.items() if on]
+    ruleset = _ruleset_methods(root, branch)
+    if ruleset is False:
+        return out
+    out["ruleset"] = ruleset
+    methods = out["settings"] if ruleset is None else [m for m in out["settings"] if m in ruleset]
+    out["methods"], out["known"] = methods, bool(methods)
+    return out
+
+
+def commit_type_severity(methods: dict) -> str:
+    """How hard per-commit type findings count: ``none`` when only squash is
+    possible (the PR title is judged), ``info`` when rebase or a merge commit is
+    possible beside squash or the methods are unknown, else ``full``."""
+    if not methods.get("known"):
+        return "info"
+    possible = set(methods["methods"])
+    if possible == {"squash"}:
+        return "none"
+    return "info" if "squash" in possible else "full"
+
+
+def cmd_merge_methods(args, root: Path) -> int:
+    def _text(obj: dict) -> None:
+        print(f"methods: {', '.join(obj['methods']) if obj['known'] else 'unknown'}")
+
+    C.emit(merge_methods(root, args.base), args.json, _text)
+    return C.OK
+
+
 def ships(root: Path) -> dict:
     """Which text a squash merge puts on the base branch, from the repo's merge
     settings (read only). ``unknown`` (unreadable, squash off, rebase or merge
@@ -280,17 +409,8 @@ def ships(root: Path) -> dict:
     commit-list) is treated as the commit list. Any title with
     COMMIT_MESSAGES is ``commit-list``."""
     out = {"ships": "unknown", "bodyShips": False, "squashTitle": None, "squashMessage": None}
-    try:
-        proc = C.run(["gh", "api", "repos/{owner}/{repo}"], cwd=root)
-    except OSError:
-        return out
-    if proc.returncode != 0:
-        return out
-    try:
-        data = json.loads(proc.stdout)
-    except json.JSONDecodeError:
-        return out
-    if not isinstance(data, dict) or data.get("allow_squash_merge") is False:
+    data = _repo_settings(root)
+    if data is None or data.get("allow_squash_merge") is False:
         return out
     squash_only = data.get("allow_rebase_merge") is False and data.get("allow_merge_commit") is False
     title, message = data.get("squash_merge_commit_title"), data.get("squash_merge_commit_message")
@@ -430,6 +550,9 @@ def main() -> int:
 
     sub.add_parser("ships", parents=[_common_parser()])
 
+    p_mm = sub.add_parser("merge-methods", parents=[_common_parser()])
+    p_mm.add_argument("--base", default="main", help="the PR's base branch")
+
     p_lbd = sub.add_parser("lint-body", parents=[_common_parser()])
     p_lbd.add_argument("--body-file", required=True, type=Path)
 
@@ -454,6 +577,8 @@ def main() -> int:
         return cmd_labels(args, root)
     if args.command == "ships":
         return cmd_ships(args, root)
+    if args.command == "merge-methods":
+        return cmd_merge_methods(args, root)
     if args.command == "lint-body":
         return cmd_lint_body(args, root)
     if args.command == "create":
