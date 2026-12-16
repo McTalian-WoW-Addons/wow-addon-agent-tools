@@ -11,6 +11,6 @@ On a squash merge the commits are discarded and only the PR title reaches the re
 | rebase or merge commit only | full severity |
 | unknown | as squash plus rebase (info) |
 
-The review's mechanical stage applies the table to the commits `lint-commits` flags and owns those rows; `commit-type-reviewer` applies it to its own findings and does not repeat them. Merge commits are not retyped and a rebase drops them, so `lint-commits` gives them no mismatch. The `Co-Authored-By` trailer stays decided by `ships`. Info findings never hold `review:changes`.
+The review's mechanical stage applies the table to the commits `lint-commits` flags; `commit-type-reviewer` applies it to its own findings. A commit may get a row from both, which is accepted over hiding one. Merge commits are not retyped and a rebase drops them, so `lint-commits` gives them no mismatch. The `Co-Authored-By` trailer stays decided by `ships`. Info findings never hold `review:changes`.
 
 The owner rebase-merges only on RLF; stacked PRs are the planned replacement, so rebase stays supported but not special. Rejected: a `.claude/repo.json` override, until a repo needs one.
