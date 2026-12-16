@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import resource
 import signal
 import subprocess
 import sys
@@ -26,6 +27,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import probe  # noqa: E402
 
 DEPTH = 40
+# How far the two task counts may differ: other tasks start and stop between them.
+COUNT_SLACK = 500
 # Each link starts the next and waits, like a shim that re-runs itself.
 CHAIN = f"""
 import subprocess, sys
@@ -115,9 +118,33 @@ class LimitTests(unittest.TestCase):
     def test_a_process_chain_is_cut_off(self) -> None:
         for systemd in MODES:
             with self.subTest(systemd=systemd):
-                done = self.python(CHAIN, "0", CHAIN, systemd=systemd, max_tasks=15, timeout=30)
+                # An rlimit counts all of this user's tasks, so each one that
+                # exits during the run adds headroom. A count of 0 and a cap of
+                # 1 refuse the first fork whatever else starts or stops.
+                count = contextlib.nullcontext() if systemd else mock.patch.object(probe, "_user_tasks", return_value=0)
+                with count:
+                    max_tasks = 15 if systemd else 1
+                    done = self.python(CHAIN, "0", CHAIN, systemd=systemd, max_tasks=max_tasks, timeout=30)
                 self.assertNotEqual(done.returncode, 0, done.stderr)
                 self.assertIn("stopped at", done.stdout)
+
+    @unittest.skipUnless(os.getuid(), "root gets no rlimit")
+    def test_the_rlimit_is_the_task_count_plus_the_cap(self) -> None:
+        counts: list[int] = []
+        real = probe._user_tasks
+
+        def count() -> int:
+            counts.append(real())
+            return counts[-1]
+
+        code = "import resource; print(*resource.getrlimit(resource.RLIMIT_NPROC))"
+        with mock.patch.object(probe, "_user_tasks", count):
+            done = self.python(code, systemd=False, max_tasks=15)
+        hard = resource.getrlimit(resource.RLIMIT_NPROC)[1]
+        cap = counts[0] + 15
+        if hard != resource.RLIM_INFINITY:
+            cap = min(cap, hard)
+        self.assertEqual(done.stdout.split(), [str(cap)] * 2, done.stderr)
 
     @unittest.skipUnless(Path("/proc/self/stat").exists(), "needs /proc")
     def test_a_left_behind_child_is_killed(self) -> None:
@@ -190,6 +217,17 @@ class TaskCountTests(unittest.TestCase):
         finally:
             child.kill()
             child.communicate()
+
+    @unittest.skipUnless(Path("/proc/self/status").exists(), "without /proc the count is ps")
+    def test_the_count_is_not_above_what_ps_lists(self) -> None:
+        # An over-count loosens the rlimit by as much.
+        def listed() -> int:
+            ps = ["ps", "-L", "-U", str(os.getuid()), "-o", "pid="]
+            return len(subprocess.run(ps, capture_output=True, text=True, check=True, timeout=15).stdout.split())
+
+        before = listed()
+        counted = probe._user_tasks()
+        self.assertLessEqual(counted, max(before, listed()) + COUNT_SLACK)
 
 
 class EnvironmentTests(unittest.TestCase):
