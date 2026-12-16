@@ -129,7 +129,7 @@ uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" create --t
 ```
 
 The PR body is final text in the template sections, with `Closes #N`, no placeholder text and
-no test counts or verification status: the org PR template has no place for it, and the verify comment holds it (`${CLAUDE_PLUGIN_ROOT}/skills/git-workflow/SKILL.md` §Open PR).
+no test counts or verification status (`${CLAUDE_PLUGIN_ROOT}/skills/git-workflow/SKILL.md` §Open PR).
 
 ```bash
 uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" labels <pr-number>

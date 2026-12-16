@@ -94,7 +94,13 @@ make all_checks
 
 ## 8. On an open PR
 
-In-game status lives in the PR's one verify comment, never in its body. When the branch has an open PR (`gh pr view --json number`), after the push: `verify.py extract --pr <n>`, and when it holds no plan for the head, follow `${CLAUDE_PLUGIN_ROOT}/skills/flavor-verify/REFERENCE.md` §Planning with this checkout as `TREE` and a `review.py work` dir. Then create or update the comment:
+In-game status lives in the PR's one verify comment, never in its body. When the branch has an open PR (`gh pr view --json number`), after the push, in a `review.py work` dir:
+
+```bash
+uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/verify.py" extract --pr <n> > <plan-file>
+```
+
+When that fails or its `sha` is not the head, follow `${CLAUDE_PLUGIN_ROOT}/skills/flavor-verify/REFERENCE.md` §Planning with this checkout as `TREE`, writing `<plan-file>`. Then create or update the comment:
 
 ```bash
 uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/verify.py" post --pr <n> --plan <plan-file>

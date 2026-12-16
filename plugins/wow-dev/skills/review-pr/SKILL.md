@@ -112,7 +112,7 @@ Exit 1 means the head moved. Once per round:
 
 When `scope.json` has `inGame` false (no addon, no flavors), skip this stage: spawn no proposer, write no `plan.json`.
 
-Spawn `wow-dev:verify-scenario-proposer` (`${CLAUDE_PLUGIN_ROOT}/ROSTER.md` §Researchers) with `TREE`, every field of `proposer`, and the
+First `run verify.py extract --pr <n> > WORK/plan.json`: when its `sha` is `<sha>`, keep it and skip the rest of this stage. Else spawn `wow-dev:verify-scenario-proposer` (`${CLAUDE_PLUGIN_ROOT}/ROSTER.md` §Researchers) with `TREE`, every field of `proposer`, and the
 flavor-compat findings. Write its JSON block to `WORK/proposal.json`.
 
 ```bash

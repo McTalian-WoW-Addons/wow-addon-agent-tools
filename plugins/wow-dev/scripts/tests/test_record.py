@@ -640,6 +640,83 @@ class PostTests(RecordCase):
         self.assertEqual(self.post(plan())["commentUrl"], "https://example.test/c/2")
         self.assertEqual(self.gh.comments[1]["body"], forged)
 
+    def review_comment(self, sha: str) -> None:
+        self.gh.add_comment(
+            "me",
+            "<!-- wow-dev:review-pr -->\n> **Clean — needs in-game check**\n"
+            f"<!-- wow-dev:reviewed sha={sha} mode=full since=- -->\n",
+        )
+
+    def reworded(self) -> dict:
+        p = plan(scenario("S1", "eyeball"))
+        p["scenarios"][0]["steps"] = ["Look again"]
+        return p
+
+    def test_a_reworded_plan_holds_the_pass_for_the_plan_that_matches(self):
+        first = plan(scenario("S1", "eyeball"))
+        self.recorded(first, row(first), answers=[answer("S1", note="seen")])
+        self.post(self.reworded())
+        self.assertEqual(self.records()[0]["state"], "pending")
+        self.assertEqual(self.gh.statuses[SHA]["state"], "pending")
+        self.assertIn("verify:needed", self.gh.labels)
+        self.assertNotIn("seen", self.comment().split("<!-- wow-dev:verify-result")[0])
+        self.post(self.reworded())
+        self.post(first)
+        record = self.records()[0]
+        self.assertEqual(record["state"], "success")
+        self.assertEqual([(s["result"], s["note"]) for s in record["flavors"][0]["scenarios"]], [("pass", "seen")])
+        self.assertEqual(self.gh.statuses[SHA]["state"], "success")
+
+    def test_the_same_plan_keeps_notes_and_skips(self):
+        p = plan(scenario(), scenario("S2", "eyeball"))
+        self.recorded(p, row(p, status="skipped"), answers=[answer("S2", "not-checked", note="later")])
+        before = self.records()[0]["flavors"][0]["scenarios"]
+        self.post(p)
+        self.assertEqual(self.records()[0]["flavors"][0]["scenarios"], before)
+
+    def test_a_status_naming_another_comment_is_left_alone(self):
+        self.recorded(plan(), row(plan()))
+        self.gh.statuses[SHA]["target_url"] = "https://example.test/c/99"
+        writes = self.gh.writes.count("status")
+        self.post(self.reworded())
+        self.assertEqual(self.gh.writes.count("status"), writes)
+
+    def test_another_accounts_record_does_not_stop_a_post(self):
+        self.recorded(plan(), row(plan()))
+        self.gh.me = "second"
+        writes = self.gh.writes.count("status")
+        self.assertEqual(self.post(plan())["commentUrl"], "https://example.test/c/2")
+        self.assertEqual(self.gh.writes.count("status"), writes)
+
+    def test_an_older_heads_record_gives_no_status(self):
+        self.recorded(plan(), row(plan()))
+        self.gh.head = NEW
+        self.assertIsNone(verify.recorded_status(7, NEW))
+        self.review_comment(NEW)
+        with mock.patch.object(_gh, "set_status") as set_status:
+            review.act(7, NEW, review.verdict([], plan(sha=NEW)))
+        in_game = [c.args for c in set_status.call_args_list if c.args[1] == "wow-dev/in-game"]
+        self.assertEqual([a[2] for a in in_game], ["pending"])
+
+    def test_a_record_that_requires_no_flavor_decides_nothing(self):
+        p = plan(optional=("retail",))
+        self.recorded(p, row(p))
+        self.assertIsNone(verify.recorded_status(7, SHA))
+
+    def test_a_posted_plan_has_private_paths_replaced(self):
+        p = plan(scenario("S1", "eyeball"))
+        p["scenarios"][0]["steps"] = ["Open /home/someone/notes.txt"]
+        self.post(p)
+        self.assertNotIn("/home/someone", self.comment())
+
+    def test_a_comment_with_nothing_readable_is_named(self):
+        self.gh.add_comment("me", "<!-- wow-dev:verify -->\n" + _markers.render_json("verify-result", {"records": []}))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as raised:
+            verify.main(["post", "--pr", "7", "--root", str(self.root)])
+        self.assertEqual(raised.exception.code, 1)
+        self.assertIn("cannot read the record in", err.getvalue())
+
     def test_a_review_takes_the_in_game_status_from_the_comment(self):
         self.recorded(plan(), row(plan()))
         self.gh.statuses.clear()

@@ -586,17 +586,20 @@ def grade_row(plan: dict, row: dict, sha: str, since: str | None, answers: dict)
 
 def _combine(old: dict | None, new: dict) -> dict:
     """*new* plus whatever *old* observed on this commit that *new* did not. A failed
-    suite or an addon error is cleared only by a check that is ok."""
+    suite or an addon error is cleared only by a check that is ok. What *new* no longer
+    covers is ``held``, unshown and uncounted, for a plan that covers it again."""
     if old is None or not old["built"]:
         return new
     out = dict(new)
     if not out["built"]:
         out.update({k: old[k] for k in ("build", "built", "since", "reasons")}, ok=False)
-    seen = {s["key"]: s for s in old["scenarios"] if s["result"] != "unverified"}
+    stored_scenarios = {s["key"]: s for s in [*old.get("held", []), *old["scenarios"]]}
+    seen = {k: s for k, s in stored_scenarios.items() if s["result"] != "unverified"}
     scenarios = []
     for s in new["scenarios"]:
-        if s["result"] == "unverified" and s["key"] in seen:
-            kept = seen[s["key"]]
+        # Without a build nothing was observed, so the stored note and skip stand too.
+        kept = (seen if new["built"] else stored_scenarios).get(s["key"])
+        if s["result"] == "unverified" and kept:
             s = {**s, **{k: kept[k] for k in ("result", "note", "cases", "skipped")}}
         elif not new["built"]:
             # The row keeps the stored build, so this note cannot blame the build.
@@ -605,6 +608,10 @@ def _combine(old: dict | None, new: dict) -> dict:
     planned = {s["key"] for s in scenarios}
     # A newer plan that dropped a failed scenario observed nothing about it.
     scenarios += [s for k, s in seen.items() if k not in planned and s["result"] == "fail"]
+    shown = {s["key"] for s in scenarios}
+    held = [s for k, s in stored_scenarios.items() if k not in shown]
+    if held:
+        out["held"] = held
     suites = {s[0]: s for s in out["suites"]}
     for stored in old["suites"]:
         now = suites.get(stored[0])
@@ -836,14 +843,36 @@ def post(number: int, plan: dict | None) -> dict:
     out["stale"] = out["sha"] is not None and out["sha"] != head
     if own is None and (shown is None or not shown["scenarios"]):
         return out
-    if plan is not None:
-        _refuse_split_record(number, plan["sha"])
     records = _stored_records(own) if own else []
+    if not records and shown is None:
+        C.die(f"cannot read the record in {own['url']}; delete that comment to start over", C.FAIL)
+    changed = None
     if plan is not None:
         # What was observed stays; what it now has to cover is the new plan's.
-        records = [_safe(_merge(r, plan, r["sha"], [])) if r["sha"] == plan["sha"] else r for r in records]
+        for i, old in enumerate(records):
+            if old["sha"] != plan["sha"]:
+                continue
+            records[i] = _safe(_merge(old, plan, old["sha"], []))
+            if records[i]["state"] != old["state"] and _decides(records[i]):
+                changed = records[i]
     out["commentUrl"] = _save(number, own, records, head, shown, out["sha"])
+    if changed:
+        _restate(number, changed, out["commentUrl"])
     return out
+
+
+def _decides(record: dict) -> bool:
+    """Whether *record* says anything about the in-game status of its commit."""
+    return record["state"] == "failure" or bool(record["required"])
+
+
+def _restate(number: int, record: dict, url: str) -> None:
+    """Move the status and label along with a record whose state changed. Only a
+    status that names this comment is replaced."""
+    sha, state = record["sha"], record["state"]
+    if any(s["context"] == review.IN_GAME_CONTEXT and s["targetUrl"] == url for s in _gh.statuses(sha)):
+        _gh.set_status(sha, review.IN_GAME_CONTEXT, state, _description(record), url)
+        _label(number, sha, state)
 
 
 def show(number: int) -> dict:
@@ -877,7 +906,7 @@ def recorded_status(number: int, sha: str) -> tuple[str, str, str] | None:
     if own is None:
         return None
     record = next((r for r in _stored_records(own) if r["sha"] == sha), None)
-    if record is None or not (record["state"] == "failure" or record["required"]):
+    if record is None or not _decides(record):
         return None
     return record["state"], _description(record), own["url"]
 

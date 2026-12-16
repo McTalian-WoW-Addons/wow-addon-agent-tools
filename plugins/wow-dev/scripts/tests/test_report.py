@@ -1458,6 +1458,18 @@ def _load_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+class VerifyCommentTests(RoundTestCase):
+    def test_a_comment_posted_for_another_commit_is_not_linked(self):
+        self.new_round()
+        self.mechanical()
+        self.write("fanout-1.json", fanout())
+        scenario = {"id": "S1", "title": "t", "kind": "eyeball", "flavors": ["retail"], "steps": ["look"], "reason": "r"}
+        profile = {"verify": None, "flavors": [{"name": "retail"}]}
+        self.write("plan.json", verify.build_plan(profile, "o/r", 7, self.head, [scenario]))
+        self.write("verify-comment.json", {"commentUrl": VERIFY_URL, "pr": 7, "sha": "f" * 40})
+        self.render(expect=2, posted=False)
+
+
 class MergeRowTests(RoundTestCase):
     def test_github_and_local_probe(self):
         self.assertEqual(report.merge_row(self.root, "MERGEABLE", "main")["status"], "PASS")

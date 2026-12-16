@@ -135,7 +135,7 @@ A scripted scenario takes the worst of its cases, matched by exact name: `fail`,
 
 One own comment per PR, `<!-- wow-dev:verify -->` on line 1, holds the plan and the results. Another account's comment with that line is neither read nor edited.
 
-`post --pr N [--plan FILE]` creates or updates it and prints `{"commentUrl","pr","head","sha","stale"}`. Without `--plan` it rewrites it against the current head. A plan with no scenario creates no comment, and a plan for an older commit does not replace the head's. It sets no status or label. The comment is marked stale when written after the head moved; `show` reads the head each time.
+`post --pr N [--plan FILE]` creates or updates it and prints `{"commentUrl","pr","head","sha","stale"}`. Without `--plan` it rewrites it against the current head. A plan with no scenario creates no comment, and a plan for an older commit does not replace the head's. When the new plan changes the state of a commit's record and that commit's `wow-dev/in-game` status names this comment, it updates the status, and the label while the commit is the head; otherwise it sets neither. It never refuses over another account's record: each account keeps its own comment. Results a new plan no longer covers are kept, unshown, for a later plan that does. The comment is marked stale when written after the head moved; `show` reads the head each time.
 
 `show --pr N` prints `{"commentUrl","head","planSha","recordedSha","stale","state","verified","required","flavors"}`. `verified` is true only for a successful record of the current head.
 
