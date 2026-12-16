@@ -10,6 +10,7 @@ Background for `SKILL.md`. `REPORT.md` is the shape of what `report.py render` w
 | `<!-- wow-dev:review-pr:in-progress sha=<40> -->` | line 1 | placeholder of a running round |
 | `<!-- wow-dev:review-pr:superseded -->` | line 1 | an earlier report, collapsed |
 | `<!-- wow-dev:reviewed sha=<40> mode=<full\|incremental> since=<40\|-> last=<n> [complete=no] -->` | above the first `###` | what the round covered; the highest finding number given out |
+| `<!-- wow-dev:unreviewed` JSON `-->` | above the first `###`, after `reviewed` | exact paths in the `did not review` line; left out above 8000 characters, then the line is read back |
 | `<!-- wow-dev:verify-plan` JSON `-->` | in `### In-game verification` | the plan, read back with `verify.py extract` |
 
 Only comments by the authenticated user count. Label: `wow-dev:reviewing`. Verdict labels: `review:changes`, `review:clean`, `verify:needed`, `verify:passed`, `verify:failed`. Statuses: `wow-dev/review`, `wow-dev/in-game`.

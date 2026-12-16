@@ -353,11 +353,20 @@ class RenderTests(RoundTestCase):
     def test_a_report_without_the_path_list_is_still_read(self):
         own = [{"name": "code-correctness-reviewer", "why": "nothing here was mine"}]
         _, body = self.first_round(fanout(reviewersSkipped=own))
-        self.assertIn("<!-- wow-dev:unreviewed", body)
         old = re.sub(r"<!-- wow-dev:unreviewed.*?-->\n?", "", body, flags=re.DOTALL)
         self.assertNotIn("wow-dev:unreviewed", old)
         self.head = commit(self.root, "two.lua", "x\n")
         self.assertEqual(self.next_round(old), ["code-correctness-reviewer — did not review: one.lua"])
+
+    def test_a_path_list_too_long_to_carry_is_left_out_and_the_text_is_read(self):
+        own = [{"name": "code-correctness-reviewer", "why": "nothing here was mine"}]
+        self.commit_files([f"f{n:02}.lua" for n in range(5)], "1\n")
+        with mock.patch.object(report, "_UNREVIEWED_CAP", 100):
+            _, body = self.first_round(fanout(reviewersSkipped=own))
+        self.assertNotIn("wow-dev:unreviewed", body)
+        self.head = commit(self.root, "two.lua", "x\n")
+        line = "code-correctness-reviewer — did not review: f00.lua, f01.lua, f02.lua, f03.lua, f04.lua, one.lua"
+        self.assertEqual(self.next_round(body), [line])
 
     def test_a_carried_hidden_count_is_called_approximate(self):
         line = report.DID_NOT_REVIEW + "a.lua and 3 more"

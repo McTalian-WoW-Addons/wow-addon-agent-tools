@@ -11,7 +11,7 @@ Stdlib only; imported, never run directly. Two shapes:
   -->
 
 Names used by wow-dev: review-pr, review-pr:in-progress, review-pr:superseded,
-reviewed, verify-plan, verify, verify-result, verify-link, verify-note,
+reviewed, unreviewed, verify-plan, verify, verify-result, verify-link, verify-note,
 address-comments, fix-ci.
 """
 

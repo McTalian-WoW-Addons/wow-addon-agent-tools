@@ -65,7 +65,7 @@ DOC_NAMES = ("CHANGELOG", "LICENSE", "NOTICE")
 # Keeps one line from pushing the report past GitHub's comment limit.
 _NAMES_CAP = 5000
 # The most the list of unreviewed paths may add to a report.
-_UNREVIEWED_CAP = 20000
+_UNREVIEWED_CAP = 8000
 FALSE_CLAIM = "false claim: "
 ORCHESTRATOR_KEYS = ("resolved", "findings", "notes")
 _RANK = ("info", "should", "must")
