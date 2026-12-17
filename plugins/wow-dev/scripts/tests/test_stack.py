@@ -14,6 +14,10 @@ import _gh
 import stack
 
 _TEMPLATE = "## Summary\n<!-- what -->\nReplace this with a summary\n\n## Changes\n"
+_FOOTER = (
+    '\n\n---\n\n<sub>Stack created with <a href="https://github.com/github/gh-stack">GitHub Stacks CLI</a>'
+    ' - <a href="https://gh.io/stacks-feedback">Give Feedback</a></sub>\n'
+)
 _BODY = "## Summary\nA thing.\n\n## Changes\n- it\n"
 _FILES = {
     "Makefile": "toc_check:\n\t@echo ok\n",
@@ -38,6 +42,8 @@ class FakeGh:
         self.link_silently_fails = False
         self.footer = False
         self.fail_create_at = None
+        self.no_extension = False
+        self.extra_rows: list[dict] = []
 
     def __call__(self, argv, cwd):
         self.calls.append(argv)
@@ -45,7 +51,8 @@ class FakeGh:
         kind = argv[1:3]
         if kind == ["pr", "list"]:
             head = opt("--head")
-            return _done(json.dumps([self._row(n) for n, p in self.prs.items() if p["head"] == head]))
+            rows = [self._row(n) for n, p in self.prs.items() if p["head"] == head]
+            return _done(json.dumps(rows + [r for r in self.extra_rows if r["head"] == head]))
         if kind == ["pr", "create"]:
             if self.fail_create_at == len(self.prs):
                 return _done(code=1, err="boom")
@@ -67,6 +74,8 @@ class FakeGh:
             else:
                 p["body"] = Path(opt("--body-file")).read_text(encoding="utf-8")
             return _done()
+        if argv[1:4] == ["stack", "link", "--help"]:
+            return _done(code=1, err='unknown command "stack"') if self.no_extension else _done()
         if kind == ["stack", "link"]:
             numbers = [int(a) for a in argv[5:]]
             if self.link_silently_fails:
@@ -74,7 +83,7 @@ class FakeGh:
             self.stacks.append(numbers)
             if self.footer:
                 for n in numbers:
-                    self.prs[n]["body"] += "\n---\nStack created with GitHub Stacks CLI\n"
+                    self.prs[n]["body"] += _FOOTER
             return _done()
         if argv[1] == "api" and "stacks?pull_request=" in argv[2]:
             n = int(argv[2].rsplit("=", 1)[1])
@@ -88,7 +97,7 @@ class FakeGh:
 
     def _row(self, n):
         p = self.prs[n]
-        sha = _git(self.remote, "rev-parse", f"refs/heads/{p['head']}")
+        sha = p.get("sha") or _git(self.remote, "rev-parse", f"refs/heads/{p['head']}")
         return {"number": n, "state": p["state"], "headRefOid": sha, "baseRefName": p["base"]}
 
 
@@ -133,8 +142,9 @@ class StackCase(unittest.TestCase):
         for slug, title, commits in units:
             (self.plans / f"{slug}.md").write_text(over.get("body", _BODY), encoding="utf-8")
             rows.append({"slug": slug, "title": title, "bodyFile": f"{slug}.md", "commits": commits})
-        data = {"base": "main", "source": "feat/x", "sourceSha": _git(self.root, "rev-parse", "feat/x"), "units": rows}
+        data = {"base": "main", "source": "feat/x", "sourceSha": None, "units": rows}
         data.update({k: v for k, v in over.items() if k != "body"})
+        data["sourceSha"] = data["sourceSha"] or _git(self.root, "rev-parse", data["source"])
         path = self.plans / "plan.json"
         path.write_text(json.dumps(data), encoding="utf-8")
         return str(path)
@@ -242,7 +252,7 @@ class TestBuild(StackCase):
         self.assertIn(f"in no unit: {self.two[:10]}", err)
 
     def test_body_must_be_final_text_from_the_template(self):
-        body = "## Summary\nReplace this with a summary\nStack created with GitHub Stacks CLI\n"
+        body = "## Summary\nReplace this with a summary\n" + _FOOTER
         code, _, err = self.run_stack("build", "--plan", self.plan(body=body))
         self.assertEqual(code, 1)
         self.assertIn("placeholder", err)
@@ -341,6 +351,157 @@ class TestSubmit(StackCase):
         code, _, err = self.run_stack("submit", "--plan", self.plan())
         self.assertEqual(code, 1)
         self.assertIn("run build first", err)
+
+    def theirs(self, **over):
+        """An open PR submit did not open, at the first unit's pushed branch."""
+        _git(self.root, "push", "--quiet", "origin", "stack/feat-x/01-one")
+        row = {"head": "stack/feat-x/01-one", "base": "main", "title": "feat: one", "body": _BODY}
+        self.gh.prs[1] = {**row, "draft": False, "state": "OPEN", **over}
+
+    def assert_refused_before_push(self, path, text, pushed=()):
+        code, _, err = self.run_stack("submit", "--plan", path)
+        self.assertEqual(code, 1)
+        self.assertIn(text, err)
+        self.assertEqual(self.remote_branches(), list(pushed))
+        self.assertFalse([c for c in self.gh.calls if c[1:3] in (["pr", "create"], ["pr", "edit"])])
+
+    def test_closed_and_old_merged_prs_do_not_block(self):  # F1
+        path = self.built()
+        head = "stack/feat-x/01-one"
+        self.gh.extra_rows = [
+            {"number": 80, "state": "CLOSED", "head": head, "headRefOid": self.one, "baseRefName": "main"},
+            {"number": 81, "state": "MERGED", "head": head, "headRefOid": "0" * 40, "baseRefName": "main"},
+        ]
+        code, _, err = self.run_stack("submit", "--plan", path)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.gh.prs), 2)
+
+    def test_a_unit_already_merged_refuses_before_the_push(self):  # F1
+        path = self.built()
+        sha = _git(self.root, "rev-parse", "stack/feat-x/01-one")
+        self.gh.extra_rows = [
+            {"number": 81, "state": "MERGED", "head": "stack/feat-x/01-one", "headRefOid": sha, "baseRefName": "main"}
+        ]
+        self.assert_refused_before_push(path, "#81 already merged")
+
+    def advance_main(self):
+        _git(self.root, "switch", "--quiet", "main")
+        self.commit("other.txt", "x\n", "chore: other")
+        _git(self.root, "push", "--quiet", "origin", "main")
+
+    def test_a_partial_submit_finishes_after_main_advances(self):  # F2
+        path = self.built()
+        self.gh.fail_create_at = 1
+        self.run_stack("submit", "--plan", path)
+        self.advance_main()
+        self.gh.fail_create_at = None
+        code, _, err = self.run_stack("submit", "--plan", path)
+        self.assertEqual(code, 0, err)
+
+    def test_an_unpushed_build_still_needs_the_latest_base(self):  # F2
+        path = self.built()
+        self.advance_main()
+        self.assert_refused_before_push(path, "rebase it first")
+
+    def test_a_partial_submit_refuses_a_changed_source(self):  # F2
+        path = self.built()
+        self.gh.fail_create_at = 1
+        self.run_stack("submit", "--plan", path)
+        _git(self.root, "switch", "--quiet", "feat/x")
+        self.commit("late.txt", "l\n", "chore: late")
+        code, _, err = self.run_stack("submit", "--plan", path)
+        self.assertEqual(code, 1)
+        self.assertIn("put feat/x back at", err)
+        self.assertEqual(len(self.gh.prs), 1)
+
+    def test_a_forks_pr_of_the_same_branch_name_is_ignored(self):  # F7
+        path = self.built()
+        row = {"number": 70, "state": "OPEN", "head": "stack/feat-x/01-one", "headRefOid": "0" * 40}
+        self.gh.extra_rows = [{**row, "baseRefName": "main", "isCrossRepository": True}]
+        code, _, err = self.run_stack("submit", "--plan", path)
+        self.assertEqual(code, 0, err)
+
+    def test_push_publishes_no_tags(self):  # F8
+        path = self.built()
+        _git(self.root, "config", "push.followTags", "true")
+        _git(self.root, "tag", "-a", "-m", "v1", "v1", "main")
+        code, _, err = self.run_stack("submit", "--plan", path)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(_git(self.remote, "tag"), "")
+
+    def test_another_prs_text_or_base_is_reported_not_overwritten(self):  # F9
+        path = self.built()
+        self.theirs(title="theirs", base="release")
+        self.assert_refused_before_push(path, "#1: title, base differ", ["stack/feat-x/01-one"])
+        self.assertEqual(self.gh.prs[1]["title"], "theirs")
+
+    def test_a_matching_pr_from_elsewhere_is_adopted_unedited(self):  # F9
+        path = self.built()
+        self.theirs()
+        code, _, err = self.run_stack("submit", "--plan", path)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.gh.prs), 2)
+        self.assertFalse([c for c in self.gh.calls if c[1:3] == ["pr", "edit"]])
+
+    def test_a_footer_on_another_pr_is_not_removed(self):  # F9
+        path = self.built()
+        self.theirs()
+        self.gh.footer = True
+        code, _, err = self.run_stack("submit", "--plan", path)
+        self.assertEqual(code, 1)
+        self.assertIn("#1: body differ", err)
+        self.assertEqual(self.gh.prs[1]["body"], _BODY + _FOOTER)
+        self.assertEqual(self.gh.prs[2]["body"], _BODY)
+
+    def test_an_edit_to_a_pr_it_opened_survives_a_rerun(self):  # F9
+        path = self.built()
+        self.run_stack("submit", "--plan", path)
+        self.gh.prs[2]["body"] = _BODY + "- the owner's line\n" + _FOOTER
+        code, _, err = self.run_stack("submit", "--plan", path)
+        self.assertEqual(code, 1)
+        self.assertIn("#2: body differ", err)
+        self.assertIn("owner's line", self.gh.prs[2]["body"])
+
+    def test_a_missing_extension_stops_before_the_push(self):  # F10
+        path = self.built()
+        self.gh.no_extension = True
+        self.assert_refused_before_push(path, "install github/gh-stack")
+
+
+class TestEdges(StackCase):
+    def test_non_ascii_packaged_file_counts(self):  # F3
+        sha = self.commit("Addon/Ünï.lua", "u\n", "feat: unicode")
+        code, out, err = self.run_stack("commits", "--json")
+        self.assertEqual(code, 0, err)
+        row = json.loads(out)["commits"][-1]
+        self.assertEqual((row["sha"], row["files"], row["packaged"]), (sha, ["Addon/Ünï.lua"], True))
+
+    def test_a_source_name_without_ascii_still_makes_branches(self):  # F4
+        _git(self.root, "branch", "-m", "функция")
+        code, _, err = self.run_stack("build", "--plan", self.plan(source="функция", sourceSha=self.two))
+        self.assertEqual(code, 0, err)
+        self.assertRegex(self.branches()[0], r"^stack/src-[0-9a-f]{8}/01-one$")
+
+    def test_a_failure_between_branches_can_be_rebuilt(self):  # F5
+        path = self.plan()
+        real = stack._git
+
+        def flaky(root, *args):
+            if args[:2] == ("branch", "--no-track") and args[2].endswith("02-two"):
+                raise SystemExit(1)
+            return real(root, *args)
+
+        with mock.patch.object(stack, "_git", flaky):
+            self.run_stack("build", "--plan", path)
+        self.assertEqual(len(self.branches()), 1)
+        code, _, err = self.run_stack("build", "--plan", path)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.branches()), 2)
+
+    def test_a_base_that_looks_like_an_option_is_refused(self):  # F6
+        code, _, err = self.run_stack("commits", "--base=--upload-pack=x")
+        self.assertEqual(code, 2)
+        self.assertIn("not a branch name", err)
 
 
 if __name__ == "__main__":

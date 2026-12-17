@@ -58,9 +58,12 @@ uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/stack.py" build -
 uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/stack.py" submit --plan <dir>/plan.json
 ```
 
-Pushes without force, opens drafts, links the stack, sets and reads back each title and body.
+Pushes the unit branches without force or tags, opens drafts, links the stack, reads back each PR.
 
 - Success is only the `verified` line. Otherwise report the script's message; running it again is safe.
+- A title, body or base that differs is reported, never overwritten. Ask the owner whether to change
+  the PR or the plan's body file.
+- After part of a stack is pushed, rerun `submit` with the source unchanged, even if the base moved.
 - Do not run `gh stack submit` or `sync`: they rewrite bodies or force-push.
 - Never merge, and never mark a PR ready.
 

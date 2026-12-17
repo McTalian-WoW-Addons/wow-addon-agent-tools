@@ -28,7 +28,9 @@ import pr
 REMOTE = "origin"
 STATE_DIR = "wow-dev-stack"
 _SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
-_FOOTER_RE = re.compile(r"Stack created with .{0,40}GitHub Stacks", re.I)
+_FOOTER_RE = re.compile(r"Stack created with .{0,120}GitHub Stacks", re.I)
+# The whole of what gh stack appends to a body, and nothing else.
+_APPENDED_RE = re.compile(r"\s*(?:---\s*)?(?:<sub>)?Stack created with [^\n]{0,120}GitHub Stacks[^\n]*", re.I)
 _TEMPLATES = (
     ".github/pull_request_template.md",
     ".github/PULL_REQUEST_TEMPLATE.md",
@@ -62,20 +64,31 @@ def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
 
 
+def _paths(out: str) -> list[str]:
+    """Split ``-z`` output; without it git quotes a non-ASCII name."""
+    return [p for p in out.split("\0") if p]
+
+
 def _state_path(root: Path, source: str) -> Path:
     common = Path(_git(root, "rev-parse", "--git-common-dir"))
     digest = hashlib.sha256(source.encode()).hexdigest()[:8]
     return root / common / STATE_DIR / f"{_slug(source)}-{digest}.json"
 
 
-def source_commits(root: Path, base: str, source: str) -> list[str]:
-    """The commits *source* adds to ``origin/<base>``, oldest first."""
+def source_commits(root: Path, base: str, source: str, built_on: str | None = None) -> list[str]:
+    """The commits *source* adds to ``origin/<base>``, oldest first.
+
+    *built_on* is the base commit a partly submitted stack was built on; with it,
+    the source need not contain what the base gained since.
+    """
+    if base.startswith("-") or C.git("check-ref-format", "--branch", base, cwd=root) != base:
+        C.die(f"not a branch name for base: {base}", C.USAGE)
     if source == base:
         _fail(f"the source branch is {base}; give a finished feature branch")
     _git(root, "fetch", "--quiet", REMOTE, base)
     if _resolve(root, f"refs/heads/{source}") is None:
         _fail(f"no local branch {source}")
-    upstream = f"refs/remotes/{REMOTE}/{base}"
+    upstream = built_on or f"refs/remotes/{REMOTE}/{base}"
     if C.run(["git", "merge-base", "--is-ancestor", upstream, f"refs/heads/{source}"], cwd=root).returncode != 0:
         _fail(f"{source} does not contain the latest {REMOTE}/{base}; rebase it first (this script never rewrites it)")
     span = f"{upstream}..refs/heads/{source}"
@@ -88,7 +101,7 @@ def source_commits(root: Path, base: str, source: str) -> list[str]:
 
 
 def _files(root: Path, sha: str) -> list[str]:
-    return _git(root, "diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", sha).splitlines()
+    return _paths(_git(root, "diff-tree", "-z", "--no-commit-id", "--name-only", "--no-renames", "-r", sha))
 
 
 def _subject(root: Path, sha: str) -> str:
@@ -159,7 +172,7 @@ def _body_errors(body: str, headings: list[str]) -> list[str]:
     return errors
 
 
-def load_plan(root: Path, path: Path) -> dict:
+def load_plan(root: Path, path: Path, resume: dict | None = None) -> dict:
     """The plan with full commit shas and body texts, or exit naming every problem."""
     plan = C.read_json(path)
     if plan is None:
@@ -169,8 +182,13 @@ def load_plan(root: Path, path: Path) -> dict:
         C.die("the plan needs base, source and units", C.USAGE)
     if len(units) < 2:
         _fail("a stack needs two or more units; open one PR with pr.py create instead")
-    order = source_commits(root, base, source)
     tip = _resolve(root, f"refs/heads/{source}")
+    if resume and tip != resume["sourceSha"]:
+        _fail(
+            f"{source} changed after part of its stack was pushed. To finish that stack, put {source} back at "
+            f"{resume['sourceSha']}; to start over, close its PRs and delete its stack/ branches yourself."
+        )
+    order = source_commits(root, base, source, resume["baseSha"] if resume else None)
     if plan.get("sourceSha") != tip:
         _fail(f"{source} is at {tip}, not the plan's sourceSha; list the commits again and reconfirm the units")
 
@@ -227,7 +245,8 @@ def load_plan(root: Path, path: Path) -> dict:
     if errors:
         _fail("\n".join(errors))
     for i, unit in enumerate(out, 1):
-        unit["branch"] = f"stack/{_slug(source)}/{i:02d}-{unit['slug']}"
+        name = _slug(source) or f"src-{hashlib.sha256(source.encode()).hexdigest()[:8]}"
+        unit["branch"] = f"stack/{name}/{i:02d}-{unit['slug']}"
     return {"base": base, "source": source, "sourceSha": tip, "order": order, "units": out}
 
 
@@ -248,7 +267,7 @@ def _scratch_tree(root: Path, start: str) -> Iterator[Path]:
 
 
 def _conflict(tree: Path, plan: dict, unit: dict, sha: str, applied: set[str], detail: str) -> None:
-    clashing = set(C.git("diff", "--name-only", "--diff-filter=U", cwd=tree).splitlines())
+    clashing = set(_paths(C.git("diff", "-z", "--name-only", "--diff-filter=U", cwd=tree)))
     clashing = clashing or set(_files(tree, sha))
     owner = {s: u["slug"] for u in plan["units"] for s in u["commits"]}
     earlier = plan["order"][: plan["order"].index(sha)]
@@ -288,7 +307,7 @@ def _apply_units(root: Path, plan: dict) -> list[str]:
 
 def _check_tree(root: Path, plan: dict, tip: str) -> None:
     if _tree(root, tip) != _tree(root, plan["sourceSha"]):
-        files = C.git("diff", "--name-only", plan["sourceSha"], tip, cwd=root).splitlines()
+        files = _paths(C.git("diff", "-z", "--name-only", plan["sourceSha"], tip, cwd=root))
         _fail(
             f"the stack tip's tree differs from {plan['source']}'s: {', '.join(files)}\n"
             "Nothing was pushed."
@@ -322,9 +341,19 @@ def cmd_build(args, root: Path) -> int:
         if _resolve(root, f"refs/heads/{name}") is not None:
             _git(root, "branch", "--quiet", "-D", name)
     branches = [{"name": n, "sha": s} for n, s in zip(names, tips)]
+    # Written first, so a failure among the branches leaves each one recognised as ours.
+    C.write_json(
+        state_path,
+        {
+            "grouping": _grouping(plan),
+            "sourceSha": plan["sourceSha"],
+            "baseSha": _resolve(root, f"refs/remotes/{REMOTE}/{plan['base']}"),
+            "branches": branches,
+            "opened": {},
+        },
+    )
     for branch in branches:
         _git(root, "branch", "--no-track", branch["name"], branch["sha"])
-    C.write_json(state_path, {"grouping": _grouping(plan), "sourceSha": plan["sourceSha"], "branches": branches})
 
     def _text(obj: dict) -> None:
         for b in obj["branches"]:
@@ -335,7 +364,17 @@ def cmd_build(args, root: Path) -> int:
     return C.OK
 
 
-def _built(root: Path, plan: dict) -> list[dict]:
+def _pushed_state(root: Path, path: Path) -> dict | None:
+    """The build record of the plan's source, when any of its branches is on the remote."""
+    source = (C.read_json(path) or {}).get("source")
+    state = C.read_json(_state_path(root, source)) if isinstance(source, str) else None
+    if not state or not state.get("branches"):
+        return None
+    remote = _remote_heads(root, [b["name"] for b in state["branches"]])
+    return state if any(remote.get(b["name"]) == b["sha"] for b in state["branches"]) else None
+
+
+def _built(root: Path, plan: dict) -> dict:
     state = C.read_json(_state_path(root, plan["source"]))
     if not state or state.get("grouping") != _grouping(plan) or state.get("sourceSha") != plan["sourceSha"]:
         _fail("no build matches this plan; run build first")
@@ -343,7 +382,7 @@ def _built(root: Path, plan: dict) -> list[dict]:
         if _resolve(root, f"refs/heads/{branch['name']}") != branch["sha"]:
             _fail(f"branch {branch['name']} is not where build left it; nothing was pushed")
     _check_tree(root, plan, state["branches"][-1]["sha"])
-    return state["branches"]
+    return state
 
 
 def _push(root: Path, branches: list[dict]) -> None:
@@ -354,18 +393,8 @@ def _push(root: Path, branches: list[dict]) -> None:
     missing = [f"{b['sha']}:refs/heads/{b['name']}" for b in branches if b["name"] not in remote]
     if missing:
         # No force flag: a ref that appeared meanwhile and is not behind ours rejects the whole push.
-        _git(root, "push", "--quiet", "--atomic", REMOTE, *missing)
-
-
-def _existing_pr(branch: dict) -> int | None:
-    found = _gh.prs_for_head(branch["name"])
-    opened = [p for p in found if p["state"] == "OPEN"]
-    if len(opened) == 1 and opened[0]["headRefOid"] == branch["sha"]:
-        return opened[0]["number"]
-    if found:
-        numbers = ", ".join(f"#{p['number']}" for p in found)
-        _fail(f"{branch['name']} already has {numbers}, not one open PR at the built commit")
-    return None
+        # The user's push config must not add tags or submodule commits.
+        _git(root, "push", "--quiet", "--atomic", "--no-follow-tags", "--recurse-submodules=no", REMOTE, *missing)
 
 
 def _same_text(a: str, b: str) -> bool:
@@ -375,16 +404,50 @@ def _same_text(a: str, b: str) -> bool:
     return norm(a) == norm(b)
 
 
-def _pr_problems(number: int, unit: dict, base: str, sha: str) -> list[str]:
-    seen = _gh.pr_text(number)
+def _differences(seen: dict, unit: dict, base: str, sha: str) -> list[str]:
     checks = {
         "title": seen["title"] == unit["title"],
         "body": _same_text(seen["body"], unit["body"]),
         "base": seen["baseRefName"] == base,
         "head": seen["headRefOid"] == sha,
-        "draft": seen["isDraft"] is True,
     }
-    return [f"#{number}: {name} differs from the plan" for name, ok in checks.items() if not ok]
+    return [name for name, ok in checks.items() if not ok]
+
+
+def _only_footer_added(seen: dict, unit: dict) -> bool:
+    body, planned = (t.replace("\r\n", "\n").strip() for t in (seen["body"], unit["body"]))
+    return body.startswith(planned) and bool(_APPENDED_RE.fullmatch(body[len(planned) :]))
+
+
+def _report(number: int, names: list[str]) -> str:
+    return f"#{number}: {', '.join(names)} differ from the plan; not edited"
+
+
+def _pr_to_adopt(plan: dict, unit: dict, branch: dict, base: str, ours: int | None) -> int | None:
+    """The open PR to reuse for *branch*, None to open one, or exit when neither is safe."""
+    name, sha = branch["name"], branch["sha"]
+    # A fork's branch of the same name is not this one.
+    found = [p for p in _gh.prs_for_head(name) if not p.get("isCrossRepository")]
+    opened = [p for p in found if p["state"] == "OPEN"]
+    opened = [p for p in opened if p["number"] == ours] or opened
+    if not opened:
+        merged = [f"#{p['number']}" for p in found if p["state"] == "MERGED" and p["headRefOid"] == sha]
+        if merged:
+            _fail(f"{', '.join(merged)} already merged {name} at this commit; nothing was pushed")
+        return None
+    if len(opened) > 1:
+        _fail(f"{name} has several open PRs: {', '.join(f'#{p['number']}' for p in opened)}; nothing was pushed")
+    number = opened[0]["number"]
+    seen = _gh.pr_text(number)
+    differs = _differences(seen, unit, base, sha)
+    if number == ours and differs == ["body"] and _only_footer_added(seen, unit):
+        differs = []
+    if differs:
+        _fail(
+            f"{_report(number, differs)}. Nothing was pushed.\n"
+            "Change the PR or the plan so they agree, then run submit again."
+        )
+    return number
 
 
 def _stack_of(numbers: list[int]) -> dict | None:
@@ -397,18 +460,30 @@ def _stack_of(numbers: list[int]) -> dict | None:
 
 
 def cmd_submit(args, root: Path) -> int:
-    plan = load_plan(root, args.plan)
-    branches = _built(root, plan)
-    _push(root, branches)
-    base = plan["base"]
+    resume = _pushed_state(root, args.plan)
+    plan = load_plan(root, args.plan, resume)
+    state = _built(root, plan)
+    branches = state["branches"]
+    opened: dict[str, int] = state.setdefault("opened", {})
+    bases = [plan["base"], *[b["name"] for b in branches[:-1]]]
+    rows = list(zip(plan["units"], branches, bases))
     numbers: list[int] = []
     try:
-        for unit, branch in zip(plan["units"], branches):
-            number = _existing_pr(branch)
+        # Everything that can refuse does so before the push.
+        try:
+            _gh.stack_check()
+        except _gh.GhError as exc:
+            _fail(f"gh stack link is not available; install github/gh-stack. Nothing was pushed.\n{exc}")
+        adopt = [_pr_to_adopt(plan, u, b, base, opened.get(b["name"])) for u, b, base in rows]
+        _push(root, branches)
+        created: list[int] = []
+        for (unit, branch, base), number in zip(rows, adopt):
             if number is None:
                 number = _gh.create_pr(branch["name"], base, unit["title"], unit["body"])
+                created.append(number)
+                opened[branch["name"]] = number
+                C.write_json(_state_path(root, plan["source"]), state)
             numbers.append(number)
-            base = branch["name"]
 
         link_error = ""
         if _stack_of(numbers) is None:
@@ -424,15 +499,21 @@ def cmd_submit(args, root: Path) -> int:
                 "Run submit again; it reuses these PRs."
             )
 
-        # gh stack can rewrite a body, so set each one after linking and read it back.
+        # gh stack can append its footer to a body. Only that, and only on a PR
+        # opened here, is undone; anything else is reported.
         problems: list[str] = []
-        base = plan["base"]
-        for number, unit, branch in zip(numbers, plan["units"], branches):
-            if _pr_problems(number, unit, base, branch["sha"]):
-                _gh.set_title(number, unit["title"])
+        for number, (unit, branch, base) in zip(numbers, rows):
+            ours = opened.get(branch["name"]) == number
+            seen = _gh.pr_text(number)
+            differs = _differences(seen, unit, base, branch["sha"])
+            if ours and differs == ["body"] and _only_footer_added(seen, unit):
                 _gh.set_body(number, unit["body"])
-                problems += _pr_problems(number, unit, base, branch["sha"])
-            base = branch["name"]
+                seen = _gh.pr_text(number)
+                differs = _differences(seen, unit, base, branch["sha"])
+            if number in created and seen["isDraft"] is not True:
+                differs.append("draft state")
+            if differs:
+                problems.append(_report(number, differs))
     except _gh.GhError as exc:
         listed = " ".join(f"#{n}" for n in numbers) or "none"
         _fail(f"{exc}\nPRs so far: {listed}. Run submit again; it reuses them.")
@@ -441,7 +522,7 @@ def cmd_submit(args, root: Path) -> int:
     result = {"stack": stack["number"], "prs": numbers}
 
     def _text(obj: dict) -> None:
-        print(f"stack #{obj['stack']} verified: {' '.join(f'#{n}' for n in obj['prs'])} (bottom first, drafts)")
+        print(f"stack #{obj['stack']} verified: {' '.join(f'#{n}' for n in obj['prs'])} (bottom first)")
 
     C.emit(result, args.json, _text)
     return C.OK
