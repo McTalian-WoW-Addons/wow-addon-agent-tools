@@ -22,7 +22,7 @@ The restack was a new commit on the bottom branch, then `gh stack rebase` and `g
 **Merging.** The owner reported merging. What they showed of the GitHub mobile app is their report: two screenshots taken on #5 before the merge.
 
 - The first screenshot showed "Able to merge as a stack", each PR "Able to merge", and one button: "Squash and merge 3 pull requests".
-- The second showed a confirmation sheet with one commit message, #5's, marked "Default", with an edit control. The owner was asked to leave it as is, and did not report whether they edited it.
+- The second showed a confirmation sheet with one commit message, #5's, marked "Default", with an edit control. The owner was asked to leave it as is, and reported that they did not edit it. Editing it was not tried.
 - `main` gained three commits, one per PR, in the order #3, #4, #5, merged one second apart.
 - Each subject was the PR title plus ` (#n)`. Each body was the PR body, re-wrapped, with the stack footer.
 - Each commit had the `Co-Authored-By` trailer from the PR body and a second `Co-authored-by` line at the end. #3, the only PR with two commits, also had a `---------` line before the second one.
