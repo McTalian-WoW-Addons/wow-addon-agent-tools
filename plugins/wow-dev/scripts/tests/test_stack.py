@@ -398,6 +398,28 @@ class TestSubmit(StackCase):
         code, _, err = self.run_stack("submit", "--plan", path)
         self.assertEqual(code, 0, err)
 
+    def test_a_resume_refuses_another_base(self):  # F11
+        path = self.built()
+        self.gh.fail_create_at = 1
+        self.run_stack("submit", "--plan", path)
+        _git(self.root, "push", "--quiet", "origin", "main:refs/heads/release")
+        data = json.loads(Path(path).read_text())
+        data["base"] = "release"
+        Path(path).write_text(json.dumps(data))
+        code, _, err = self.run_stack("submit", "--plan", path)
+        self.assertEqual(code, 1)
+        self.assertIn("built on main, not release", err)
+        self.assertEqual(len(self.gh.prs), 1)
+
+    def test_a_resume_on_the_same_base_goes_on(self):  # F11
+        path = self.built()
+        self.gh.fail_create_at = 1
+        self.run_stack("submit", "--plan", path)
+        self.gh.fail_create_at = None
+        code, _, err = self.run_stack("submit", "--plan", path)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.gh.prs), 2)
+
     def test_an_unpushed_build_still_needs_the_latest_base(self):  # F2
         path = self.built()
         self.advance_main()

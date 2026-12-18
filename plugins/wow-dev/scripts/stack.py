@@ -183,6 +183,8 @@ def load_plan(root: Path, path: Path, resume: dict | None = None) -> dict:
     if len(units) < 2:
         _fail("a stack needs two or more units; open one PR with pr.py create instead")
     tip = _resolve(root, f"refs/heads/{source}")
+    if resume and base != resume.get("base"):
+        _fail(f"this stack was built on {resume.get('base')}, not {base}; use that base, or start over yourself")
     if resume and tip != resume["sourceSha"]:
         _fail(
             f"{source} changed after part of its stack was pushed. To finish that stack, put {source} back at "
@@ -347,6 +349,7 @@ def cmd_build(args, root: Path) -> int:
         {
             "grouping": _grouping(plan),
             "sourceSha": plan["sourceSha"],
+            "base": plan["base"],
             "baseSha": _resolve(root, f"refs/remotes/{REMOTE}/{plan['base']}"),
             "branches": branches,
             "opened": {},
