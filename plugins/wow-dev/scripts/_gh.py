@@ -207,6 +207,39 @@ def set_body(n: int, body: str, repo: str | None = None) -> None:
         _call(["gh", "pr", "edit", str(n), "--body-file", str(body_file), *_repo_flag(repo)])
 
 
+def pr_text(n: int, repo: str | None = None) -> dict:
+    """What a squash merge of PR *n* would ship, and where the PR points."""
+    fields = "title,body,isDraft,baseRefName,headRefOid"
+    return _json(["gh", "pr", "view", str(n), "--json", fields, *_repo_flag(repo)])
+
+
+def create_pr(head: str, base: str, title: str, body: str) -> int:
+    """Open a draft PR and return its number."""
+    with tempfile.TemporaryDirectory(prefix="wow-dev-gh-") as tmp:
+        body_file = Path(tmp) / "body.md"
+        body_file.write_bytes(body.encode("utf-8"))
+        argv = ["gh", "pr", "create", "--draft", "--head", head, "--base", base]
+        out = _call([*argv, "--title", title, "--body-file", str(body_file)])
+    number = out.strip().rsplit("/", 1)[-1]
+    if not number.isdigit():
+        raise GhError(argv, 0, f"no PR URL from gh: {out.strip()!r}")
+    return int(number)
+
+
+def stack_check() -> None:
+    """Raise unless the ``gh stack link`` command is installed."""
+    _call(["gh", "stack", "link", "--help"])
+
+
+def stack_link(numbers: list[int], base: str) -> None:
+    """Stack existing PRs, bottom first. Exit 0 does not prove a stack exists."""
+    _call(["gh", "stack", "link", "--base", base, *map(str, numbers)])
+
+
+def stacks_for_pr(n: int, repo: str | None = None) -> list[dict]:
+    return _json(["gh", "api", _path(f"stacks?pull_request={n}", repo)])
+
+
 def set_status(
     sha: str,
     context: str,
@@ -267,7 +300,7 @@ def mark_ready(n: int, repo: str | None = None) -> None:
 def prs_for_head(branch: str, repo: str | None = None) -> list[dict]:
     """Every PR, in any state, whose head branch is named *branch*."""
     argv = ["gh", "pr", "list", "--head", branch, "--state", "all", "--limit", "100"]
-    argv += ["--json", "number,state,headRefOid,baseRefName,mergedAt", *_repo_flag(repo)]
+    argv += ["--json", "number,state,headRefOid,baseRefName,mergedAt,isCrossRepository", *_repo_flag(repo)]
     return _json(argv)
 
 
