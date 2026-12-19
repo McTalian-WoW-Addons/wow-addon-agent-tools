@@ -114,6 +114,17 @@ class StructureTests(unittest.TestCase):
                 self.assertIn("Never `scriptPath`", text)
                 self.assertEqual(text.count("scriptPath"), 1, "the only mention is the ban")
 
+    def test_every_skill_with_a_workflow_verifies_the_copy(self) -> None:
+        """The inline copy is hash-checked against the shipped file after launch."""
+        for path in PLUGIN_DIR.glob("skills/*/SKILL.md"):
+            text = " ".join(path.read_text(encoding="utf-8").split())
+            if not re.search(r"[\w-]\.workflow\.js", text):
+                continue
+            with self.subTest(skill=path.parent.name):
+                self.assertIn("`run review.py fanout-verify --script-file <Script file>`", text)
+                self.assertIn("`mismatch` re-runs once, then", text)
+                self.assertIn("`unverified` goes in the", text)
+
     def test_try_detection(self) -> None:
         for text, inside in (
             ("try { const t = Date.now() }", True),

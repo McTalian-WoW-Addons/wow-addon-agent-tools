@@ -91,10 +91,11 @@ A failing check or a conflict is not a gate: the report turns it into a finding.
 
 `Read` `${CLAUDE_PLUGIN_ROOT}/skills/review-pr/fanout.workflow.js`, then call the
 `Workflow` tool with `script` set to that file's whole text, every line, and `args` set to
-`workflowArgs`, unchanged. Never `scriptPath`. It runs the reviewers and verifiers of
-`${CLAUDE_PLUGIN_ROOT}/ROSTER.md` and refutes the findings. It returns at once: wait for
-its completion notification. Write the whole returned object, every key, to the
-`fanoutResult` path. No `Workflow` tool, or the run fails: abort.
+`workflowArgs`, unchanged. Never `scriptPath`. Then
+`run review.py fanout-verify --script-file <Script file>`: `mismatch` re-runs once, then aborts;
+`unverified` goes in the report. It runs the reviewers and verifiers of
+`${CLAUDE_PLUGIN_ROOT}/ROSTER.md` and refutes the findings. It returns at once: wait for its
+notification. Write the whole returned object, every key, to `fanoutResult`. No `Workflow` tool or a failed run: abort.
 
 ```bash
 run review.py head --pr <n> --expect <sha>
