@@ -51,11 +51,11 @@ Every onboarded repo gets `docs/agent/conventions.md`; step 3 points to it. Fill
 `${CLAUDE_PLUGIN_ROOT}/skills/onboard-repo/templates/conventions.md.tmpl` and write it there:
 
 - Always: `Structure`, `Testing`, `Packaging`.
-- `WoW API` and `Strings`: only when the repo has Lua source; delete both headings otherwise.
+- Only with Lua source: `WoW API`, `Strings`; delete both headings otherwise.
 - Other headings the repo needs are allowed (`Scripts`, `Consumer contract`).
 - Bullets: imperative, ≤160 chars, ≤4096 B in all. Take them from what the repo already
   enforces — `docs/decisions/`, lint rules, CI workflows, README — not from `has.*` alone.
-  Skip a heading with no sourced bullet, except that every repo keeps `Structure`.
+- A heading with no sourced bullet gets the single line `- Nothing recorded yet.`
 - Ask the owner whether consumers rely on a contract (file layout, output schema, command
   names) worth documenting. Yes: add its bullets under `Consumer contract`. No: add none.
 

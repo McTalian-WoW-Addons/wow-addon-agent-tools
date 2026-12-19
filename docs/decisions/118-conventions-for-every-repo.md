@@ -5,3 +5,5 @@
 Bullets come from what the repo already enforces (decision docs, lint rules, CI, README), because `has.*` only says which tools exist, not which rules the team keeps. Onboarding asks the owner whether consumers rely on a contract; the answer is the owner's, so it is asked, not guessed.
 
 Rejected: keeping the skip and dropping the `CLAUDE.md` pointer for non-Lua repos. That leaves the repo's rules in no file the agents read. Reviewers for non-Lua conventions stay out of scope (#66).
+
+The file is required for every repo because `CLAUDE.md` always points to it. All three universal headings are always written; one with nothing sourced holds the line `Nothing recorded yet.`, so the file's shape does not depend on a repo's maturity. `WoW API` and `Strings` are the only headings tied to Lua source. A test parses the skill step and the contract row and compares the heading sets, so a reworded rule fails instead of passing on heading names alone.
