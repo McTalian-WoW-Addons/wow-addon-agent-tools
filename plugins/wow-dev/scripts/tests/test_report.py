@@ -1018,7 +1018,7 @@ class MergedFindingTests(RoundTestCase):
         result, body = self.first_round(self.pair())
         self.assertEqual(
             [(f["id"], f["severity"], f["where"], f["reviewer"].split(": ")[1]) for f in result["findings"]],
-            [("F1", "must", "a.lua:1, b.lua:2", "flavor-compat-reviewer, lua-convention-reviewer")],
+            [("F1", "must", "a.lua:1<br>b.lua:2", "flavor-compat-reviewer, lua-convention-reviewer")],
         )
         self.assertIn("1 ⛔ · 0 ⚠️", body.split("\n")[1])
         self.assertIn("F1 merges findings that share one cause: one missing argument", body)
@@ -1049,7 +1049,7 @@ class MergedFindingTests(RoundTestCase):
         reversed_ = self.pair()
         reversed_["findings"].reverse()
         result, _ = self.round_again(body, reversed_)
-        self.assertEqual([(f["id"], f["where"]) for f in result["findings"]], [("F1", "a.lua:1, b.lua:2")])
+        self.assertEqual([(f["id"], f["where"]) for f in result["findings"]], [("F1", "a.lua:1<br>b.lua:2")])
 
     def round_again(self, body: str, new: dict):
         self.post(body)
@@ -1081,7 +1081,7 @@ class MergedFindingTests(RoundTestCase):
         self.assertEqual(result["dismissed"], ["F2"])
         self.assertEqual(result["verdict"], "changes")
         self.assertIn("F1", [f["id"] for f in result["findings"]])
-        merged = [f for f in result["findings"] if ", " in f["where"]]
+        merged = [f for f in result["findings"] if "<br>" in f["where"]]
         self.assertEqual([f["id"] for f in merged], ["F3"])
 
     def test_members_unmerged_after_a_merge_are_new_findings_beside_the_carried_row(self):
@@ -1138,6 +1138,77 @@ class MergedFindingTests(RoundTestCase):
         result, _ = self.round_with(self.dismiss(), first=fanout(findings=[single]), new=fanout(findings=merged))
         self.assertEqual((result["dismissed"], result["verdict"]), (["F1"], "changes"))
         self.assertEqual([f["id"] for f in result["findings"]], ["F2"])
+
+
+    def trio(self, *groups: list[int]) -> dict:
+        """Three findings a.lua:1 'pa' (must), b.lua:2 'pb', c.lua:3 'pc', grouped as given."""
+        rows = [
+            found("pa", 1) | {"file": "a.lua"},
+            found("pb", 2, severity="should", reviewer=self.CALLEE) | {"file": "b.lua"},
+            found("pc", 3, severity="should") | {"file": "c.lua"},
+        ]
+        for n, ids in enumerate(groups, 1):
+            for i in ids:
+                rows[i] |= {"group": n, "mergeWhy": "x"}
+        return fanout(findings=rows)
+
+    def duo(self) -> dict:
+        """pa and pb as one merged finding: F1 of a first round."""
+        rows = self.trio([0, 1])["findings"][:2]
+        return fanout(findings=rows)
+
+    def test_a_dismissed_merge_stays_dismissed_when_regrouped_or_not(self):
+        for name, new in (("same", self.trio([0, 1])), ("ungrouped", self.trio())):
+            with self.subTest(new=name):
+                result, _ = self.round_with(self.dismiss("/dismiss F2 ok"), first=self.trio([0, 1]), new=new)
+                self.assertEqual(result["verdict"], "changes")
+                self.assertEqual([f["problem"] for f in result["findings"]], ["pc"])
+
+    def test_a_merge_of_a_dismissed_member_and_an_open_one_is_open(self):
+        result, _ = self.round_with(self.dismiss(), first=self.duo(), new=self.trio([1, 2]))
+        self.assertEqual(result["verdict"], "changes")
+        self.assertEqual(sorted(result["findings"][0]["where"].split("<br>")), ["b.lua:2", "c.lua:3"])
+
+    def test_a_dismissed_merge_of_three_holds_when_two_regroup(self):
+        result, _ = self.round_with(self.dismiss(), first=self.trio([0, 1, 2]), new=self.trio([1, 2]))
+        self.assertEqual((result["verdict"], result["findings"]), ("clean", []))
+
+    def test_a_dismissed_merge_does_not_hide_a_new_member(self):
+        new = fanout(findings=self.trio([0, 1, 2])["findings"])
+        result, _ = self.round_with(self.dismiss(), first=self.duo(), new=new)
+        self.assertEqual((result["verdict"], len(result["findings"])), ("changes", 1))
+        self.assertEqual(sorted(result["findings"][0]["where"].split("<br>")), ["a.lua:1", "b.lua:2", "c.lua:3"])
+
+    def test_a_dismissed_merge_does_not_hide_a_different_finding_at_a_member_location(self):
+        other = found("different", 2, severity="should", reviewer=self.CALLEE) | {"file": "b.lua"}
+        first = self.trio([0, 1])
+        result, _ = self.round_with(self.dismiss(), first=self.duo(), new=fanout(findings=[other]))
+        self.assertEqual((result["verdict"], [f["problem"] for f in result["findings"]]), ("changes", ["different"]))
+
+    def test_a_dismissal_of_one_member_alone_does_not_hold_a_merge_of_it(self):
+        result, _ = self.round_with(self.dismiss("/dismiss F2 ok"), first=fanout(findings=self.trio()["findings"]), new=self.trio([0, 1]))
+        self.assertEqual(result["verdict"], "changes")
+
+    def test_a_merged_row_in_a_file_named_with_a_comma_holds_after_a_line_shift(self):
+        self.head = commit(self.root, "c, d.lua", "l1\nl2\nl3\n")
+        def pair(line: int) -> dict:
+            rows = [found("p1", 1) | {"file": "a.lua"}, found("p2", line, severity="should", reviewer=self.CALLEE) | {"file": "c, d.lua"}]
+            return fanout(findings=[r | {"group": 1, "mergeWhy": "x"} for r in rows])
+        _, body = self.first_round(pair(2))
+        self.post(body)
+        self.comments.append(self.dismiss())
+        self.head = commit(self.root, "c, d.lua", "new\nl1\nl2\nl3\n")
+        self.new_round()
+        self.mechanical()
+        self.write("fanout-1.json", pair(3))
+        self.plan()
+        result, _ = self.render()
+        self.assertEqual((result["findings"], result["dismissed"]), ([], ["F1"]))
+
+    def test_the_old_dismissed_row_is_not_listed_twice_after_a_regroup(self):
+        result, body = self.round_with(self.dismiss("/dismiss F2 ok"), first=self.trio([0, 1]), new=self.trio())
+        self.assertEqual([r["problem"] for r in review.report_dismissed(body)], ["pa", "pb"])
+        self.assertEqual(len(result["dismissed"]), 2)
 
 
 class PrivatePathTests(RoundTestCase):
