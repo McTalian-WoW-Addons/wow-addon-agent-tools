@@ -357,6 +357,7 @@ def scope(root: Path, number: int, work: Path, rescope: bool) -> dict:
                 "reviewedSha": last["reviewedSha"],
                 "findings": context["findings"],
                 "dismissed": context["dismissed"],
+                "merges": context.get("merges") or {},
                 "dismissals": comments.dismissals(found["me"], issue, context["postedAt"]),
                 "unchecked": context["unchecked"],
                 "unreviewedFiles": context.get("unreviewedFiles"),
@@ -590,6 +591,9 @@ def _carried(prior: dict | None) -> list[dict]:
             row.get("problem", ""),
             row.get("fix", ""),
         )
+        # The one place a ``<`` survives is the join of a merged row's locations.
+        if carried["reviewer"].startswith(MERGED):
+            carried["where"] = SEP.join(verify._cell(p) for p in str(row.get("where", "-")).split(SEP))
         out.append(carried | {"id": row.get("id", "")})
     return out
 
@@ -702,6 +706,28 @@ def _member(m: dict) -> str:
     return "\0".join((m["reviewer"], file, " ".join(m["problem"].lower().split()).rstrip(".!?;:,")))
 
 
+SEP = "<br>"
+"""Joins the locations of a merged row. ``verify._cell`` turns every ``<`` of a file name
+into ``&lt;``, so no location can hold it: the cell splits back exactly."""
+
+
+def _problem_digest(problem: str) -> str:
+    return hashlib.sha256(" ".join(problem.lower().split()).rstrip(".!?;:,").encode()).hexdigest()[:10]
+
+
+def _member_key(m: dict) -> list[str]:
+    """What one finding is, apart from its wording: reviewer, location, problem digest,
+    and its own severity (an older marker has only the first three)."""
+    return [m["reviewer"], m["where"], _problem_digest(m["problem"]), m["severity"]]
+
+
+def _members_of(f: dict) -> list[list[str]]:
+    """The findings a row stands for. A merged row whose members are unknown stands for none."""
+    if "members" in f:
+        return f["members"]
+    return [] if _is_merged(f) else [_member_key(f)]
+
+
 def _merged(members: list[dict]) -> dict:
     """One row for findings the merge pass found to share a cause: the highest
     severity, every location, and the fix of each distinct one. The row is worded
@@ -714,7 +740,8 @@ def _merged(members: list[dict]) -> dict:
     return first | {
         "severity": max((m["severity"] for m in members), key=_RANK.index),
         "reviewer": f"{MERGED}{digest}: {names}",
-        "where": ", ".join(sorted({m["where"] for m in members})),
+        "where": SEP.join(sorted({m["where"] for m in members})),
+        "members": sorted(_member_key(m) for m in members),
         "fix": " / ".join(dict.fromkeys(m["fix"] for m in members)),
     }
 
@@ -773,10 +800,13 @@ def standing_findings(
         _redact_row(f, tree)
         for f in _carried({"findings": [r for r in prior.get("dismissed", []) if r.get("reviewer") != MECHANICAL]})
     ]
+    stored = prior.get("merges") or {}
     for f in carried:
-        # Only a merge names several locations.
-        places = f["where"].split(", ") if _is_merged(f) else [f["where"]]
-        f["where"] = ", ".join(moved_where(tree, prior["reviewedSha"], sha, w) for w in places)
+        # Only a merge names several locations, joined by SEP.
+        places = f["where"].split(SEP) if _is_merged(f) else [f["where"]]
+        f["where"] = SEP.join(moved_where(tree, prior["reviewedSha"], sha, w) for w in places)
+        if _is_merged(f) and f["id"] in stored:
+            f["members"] = sorted([m[0], moved_where(tree, prior["reviewedSha"], sha, m[1]), *m[2:]] for m in stored[f["id"]])
     # Mechanical rows are measured again; resolving one means nothing.
     measured = {
         (r.get("where"), r.get("problem")): r.get("id", "")
@@ -838,6 +868,19 @@ def standing_findings(
                 notes_merge.append((row["id"], merges[_key(f)]))
             continue
         row["severity"] = max(row["severity"], f["severity"], key=_RANK.index)
+        # A repeat of a merge raises each carried member to the severity it has now, unless the
+        # row's dismissal still applies: a member that rose under it stays as the owner saw it,
+        # so it is not held later. A member stored without a severity (an older marker) stays unknown.
+        covered_by = dismissed.get(row["id"])
+        still_dismissed = covered_by is not None and _RANK.index(row["severity"]) <= _RANK.index(
+            _SEVERITIES.get(covered_by["sev"], "info")
+        )
+        if "members" in row and not still_dismissed:
+            fresh_sev = {tuple(m[:3]): m[3] for m in f.get("members", [])}
+            row["members"] = [
+                [*m[:3], max(m[3], fresh_sev[tuple(m[:3])], key=_RANK.index)] if len(m) > 3 and tuple(m[:3]) in fresh_sev else m
+                for m in row["members"]
+            ]
         if not earlier and row in numbered:
             resolvable.discard(row["id"])
     for f in _mechanical_findings(mech, scope_["base"]):
@@ -855,14 +898,47 @@ def standing_findings(
     for finding_id, why in notes_merge:
         notes.append(f"{finding_id} merges findings that share one cause: {WITHHELD if _cites_private(why, tree) else verify._cell(_clean(why, tree))}")
     standing, accepted = [], []
+    # A dismissal passes to a row of this round only when every finding the row stands for
+    # is one the owner dismissed, whatever the grouping: an open member keeps it open.
+    # key (reviewer, location, digest) -> (dismissal, the member's severity then or None)
+    held_members: dict[tuple, tuple[dict, str | None]] = {}
+    for f in carried:
+        if f["id"] in dismissed and f["id"] not in resolved:
+            for m in _members_of(f):
+                held_members[tuple(m[:3])] = (dismissed[f["id"]], m[3] if len(m) > 3 else None)
+    fresh_ids = {f["id"] for f in numbered}
+    covered: set[tuple] = set()
     for f in (f for f in [*carried, *numbered] if f["id"] not in resolved):
         held = dismissed.get(f["id"])
+        if held is None and f["id"] in fresh_ids and f["reviewer"] != MECHANICAL:
+            members = _members_of(f)
+            # Each member is held at the severity it had when dismissed; one that rose, or whose
+            # earlier severity is unknown, keeps the row open.
+            if members and all(
+                (h := held_members.get(tuple(m[:3]))) is not None
+                and h[1] in _RANK
+                and _RANK.index(m[3]) <= _RANK.index(h[1])
+                for m in members
+            ):
+                covered.update(tuple(m[:3]) for m in members)
+                first = held_members[tuple(members[0][:3])][0]
+                accepted.append(f | {"by": first["by"], "reason": first["reason"]})
+                continue
         if held and _RANK.index(f["severity"]) <= _RANK.index(_SEVERITIES.get(held["sev"], "info")):
             accepted.append(f | {"by": held["by"], "reason": held["reason"]})
             continue
         if held:
             notes.append(f"{f['id']} dismissal no longer applies: its severity rose")
         standing.append(f)
+    # A dismissed row whose every member is now held by a row of this round is that row.
+    accepted = [
+        f
+        for f in accepted
+        if f["id"] in fresh_ids
+        or f["id"] not in dismissed
+        or not (members := _members_of(f))
+        or not all(tuple(m[:3]) in covered for m in members)
+    ]
     return standing, accepted, notes, last_id
 
 
@@ -1265,6 +1341,16 @@ def render(work: Path) -> dict:
         "",
         _markers.render("reviewed", **digest),
     ]
+    # What each merged row stands for, so a dismissal can follow its members next round.
+    members = {f["id"]: f["members"] for f in [*findings, *dismissed] if _is_merged(f) and f.get("members")}
+    if members:
+        try:
+            payload = _markers.render_json("merged", members)
+        except ValueError:
+            payload = ""
+        # Too long to carry: the merged rows then carry no dismissal across rounds.
+        if payload and len(payload) <= _UNREVIEWED_CAP:
+            head.append(payload)
     if unreviewed:
         try:
             payload = _markers.render_json("unreviewed", {"files": unreviewed})

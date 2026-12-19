@@ -1,4 +1,4 @@
-**144. One cause found twice is one finding — a merge pass after the refuters.** Amends 105.
+**144. One cause found twice is one finding — a merge pass after the refuters.** Amends 105. Amended by #172 (below).
 
 Grouping merged only findings of one reviewer with one problem text, so two reviewers (or two files) reporting one bug gave two ids, two counts and two items for `address-comments`. `fanout.workflow.js` now ends with one sonnet agent that reads only the surviving findings (reviewer, location, problem, fix) and returns groups of ids with a one-line reason each. It is told to leave findings out when unsure and that one line is not one cause. The script drops a group it cannot trust (not an object, under two ids, every finding of a round of more than two (with two findings, a group of both is valid), an unknown id, an id in an earlier group, no reason) and marks members with `group` and `mergeWhy`; the result gains `merge: {status, groups}`.
 
@@ -8,8 +8,22 @@ Grouping merged only findings of one reviewer with one problem text, so two revi
 
 A group whose members share one reviewer and one location is refused (in the script and again when the row is built): the members stay separate findings.
 
-**A merged row is marked.** Its Reviewer cell is `merged#<digest>: <reviewers>`, where the digest covers every member's reviewer, file (without the line) and problem. The Reviewer cell holds only registered reviewer names and this marker, so no file name or problem text can forge it. The row's key is then its cells as for any finding: two merges that differ in any member differ in the digest, and a merge's key never equals a single finding's. Only a marked row has its Where cell read as several locations; every other finding goes through the code it used before this change. `comments.py`, `org.py` and `address.py` read the id, severity, first location, problem and fix, and never the Reviewer cell.
+**A merged row is marked.** Its Reviewer cell is `merged#<digest>: <reviewers>`, where the digest covers every member's reviewer, file (without the line) and problem. The Reviewer cell holds only registered reviewer names and this marker, so no file name or problem text can forge it. The row's key is then its cells as for any finding: two merges that differ in any member differ in the digest, and a merge's key never equals a single finding's. Only a marked row has its Where cell read as several locations, split at `<br>`; every other finding goes through the code it used before this change. `comments.py`, `org.py` and `address.py` read the id, severity, first location, problem and fix, and never the Reviewer cell.
 
-Limitation: a `/dismiss` on a merged id holds only while that same merged row is reported again (same reviewers, locations and problem); it does not follow its members into a later round. A merged row stays until `resolved` names it, so resolve it only when every location is fixed (SKILL.md).
+A merged row stays until `resolved` names it, so resolve it only when every location is fixed (SKILL.md).
 
-Not taken: a merged row losing a location when one member is fixed (the row stays until the orchestrator resolves it, as for any carried finding); a timeout on the pass (the script API's option was not checked; a throw or empty reply counts as failed); merging `mechanical`, false-claim and orchestrator rows.
+Not taken: a merged row losing a location when one member is fixed (the row stays until the orchestrator resolves it, as for any carried finding); merging `mechanical`, false-claim and orchestrator rows.
+
+## Amendment (#172): a dismissal follows its members
+
+**Locations are joined by `<br>`, not ", ".** `verify._cell` turns every `<` of a file name into `&lt;`, so a file name cannot hold `<br>`; a merged row's Where cell splits back into exactly its locations, whatever the file names hold (review F13). A row from a report written before this change, with ", ", is read as one location and its dismissal fails open.
+
+**The report records what a merged row stands for.** A hidden `wow-dev:merged` JSON marker above the first section maps each merged row id (standing or dismissed) to its members, each `[reviewer, location, digest of the normalised problem]`. The digest keeps problem text out of the marker, so it cannot hold `-->`; a marker that is too long or cannot render is left out and the rows carry no dismissal across rounds. The marker is read only above the first section of the owner's own report.
+
+**A dismissal passes to a row only when every member of that row is a dismissed member, each at no higher a severity than it had when dismissed (the marker stores it as a fourth element; an older marker without it holds nothing).** A row of this round that has no carried row of the same key stands for its members (a single finding stands for itself). It is held when each member is a member of a dismissed row, at a severity no higher than the lowest of those dismissals. One open, new or differently worded member keeps the row open, so a dismissal never hides an open finding (F9, F12). This holds whether the same members are merged again, merged differently, or reported unmerged. A dismissed carried row whose every member is now held by such rows is dropped, so one cause is not listed twice. A merged row from before this change has no members and carries as before: only the same row is held.
+
+Known limit: a carried merged row whose members were left out (marker over its size cap or malformed) never regains them, so a dismissal of it holds only while the same row is reported again.
+
+Not changed: a pair merged in one round and not the next still shows as two open rows until one is dismissed or resolved when only one member was dismissed (F10); the dismissal is the owner's word about those members, not about their neighbours.
+
+**No timeout on the merge pass.** The workflow `agent()` accepts `label`, `phase`, `model`, `effort`, `schema`, `isolation` and `agentType`, and no timeout; scripts have no timer (`setTimeout`, `Date.now()` and `Math.random()` are unavailable), so `Promise.race` against a deadline cannot be written. A hang is left to the run's own limit; a throw or an empty reply still counts as failed and the findings are reported unmerged.

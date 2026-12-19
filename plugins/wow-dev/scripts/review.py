@@ -250,6 +250,28 @@ def report_unreviewed_files(body: str) -> list[str] | None:
     return files if isinstance(files, list) and all(isinstance(f, str) for f in files) else None
 
 
+_SEVERITY_NAMES = ("must", "should", "info")
+
+
+def report_merges(body: str) -> dict[str, list[list[str]]]:
+    """The ``merged`` marker above the first section: row id to the ``[reviewer, where,
+    problem digest]`` of each member. Anything malformed is left out, so a merged row
+    without members carries no dismissal."""
+    payload = _markers.parse_json(body.split("\n### ", 1)[0], "merged")
+    if not isinstance(payload, dict):
+        return {}
+    return {
+        k: v
+        for k, v in payload.items()
+        if isinstance(v, list)
+        and v
+        and all(
+            isinstance(m, list) and len(m) in (3, 4) and all(isinstance(c, str) for c in m) and (len(m) == 3 or m[3] in _SEVERITY_NAMES)
+            for m in v
+        )
+    }
+
+
 def prior(number: int) -> dict:
     """Only reports authored by the authenticated user count; anyone else's
     comment is untrusted text, whatever its first line says."""
@@ -263,6 +285,7 @@ def prior(number: int) -> dict:
             "login": last["login"],
             "findings": report_findings(last["body"]),
             "dismissed": report_dismissed(last["body"]),
+            "merges": report_merges(last["body"]),
             "postedAt": last["createdAt"] if "seen" not in report else ("" if report["seen"] == "-" else report["seen"]),
             "unchecked": report_unchecked(last["body"]),
             "unreviewedFiles": report_unreviewed_files(last["body"]),
