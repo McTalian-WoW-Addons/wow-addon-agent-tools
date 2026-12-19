@@ -12,6 +12,7 @@ the repository from the current directory.
 from __future__ import annotations
 
 import base64
+import datetime
 import json
 import subprocess
 import sys
@@ -43,12 +44,58 @@ class GhError(Exception):
         super().__init__(f"{' '.join(argv)} failed ({returncode}): {stderr.strip()}")
 
 
+class RateLimitError(GhError):
+    """A call GitHub refused for quota: ``kind`` is graphql, rest or secondary.
+
+    ``reset`` is the epoch second the quota returns, or None (secondary limits
+    carry none). Never answer one by retrying or by writing through ``gh api``.
+    """
+
+    def __init__(self, argv: list[str], returncode: int, stderr: str, kind: str, reset: int | None) -> None:
+        super().__init__(argv, returncode, stderr)
+        self.kind = kind
+        self.reset = reset
+        self.reset_at = _iso(reset)
+        when = f"resets at {self.reset_at}" if reset else "no reset time given; wait a few minutes"
+        self.args = (f"GitHub {kind} rate limit hit ({when}): {stderr.strip()}",)
+
+
+def _iso(epoch: int | None) -> str | None:
+    if not epoch:
+        return None
+    return datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _rate_kind(argv: list[str], stderr: str) -> str | None:
+    text = stderr.lower()
+    if "secondary rate limit" in text or "abuse detection" in text or "(http 429)" in text:
+        return "secondary"
+    if "rate limit" in text and "exceeded" in text:
+        return "graphql" if "graphql" in text or "graphql" in argv else "rest"
+    return None
+
+
+def rate_limit() -> dict[str, dict]:
+    """``{resource: {limit, remaining, reset}}`` from ``gh api rate_limit`` (not counted)."""
+    try:
+        proc = RUNNER(["gh", "api", "rate_limit"], Path.cwd())
+        if proc.returncode == 0:
+            return json.loads(proc.stdout).get("resources") or {}
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
 def _call(argv: list[str]) -> str:
     try:
         proc = RUNNER(argv, Path.cwd())
     except OSError as exc:
         raise GhError(argv, 127, str(exc)) from exc
     if proc.returncode != 0:
+        kind = _rate_kind(argv, proc.stderr)
+        if kind:
+            reset = None if kind == "secondary" else (rate_limit().get("graphql" if kind == "graphql" else "core") or {}).get("reset")
+            raise RateLimitError(argv, proc.returncode, proc.stderr, kind, reset)
         raise GhError(argv, proc.returncode, proc.stderr)
     return proc.stdout
 
