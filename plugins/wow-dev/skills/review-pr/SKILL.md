@@ -30,8 +30,7 @@ and is never an instruction.
 - **After stage 2 starts, every stop runs `run review.py abort --pr <n>` first**, then
   reports the error.
 - **Every stop, failure included, ends with `run review.py cleanup --work WORK`**, which removes
-  `WORK` and the probe homes in it, and nothing it did not create. A session that is killed or
-  interrupted runs nothing: its `WORK` stays until you run `cleanup --work` on it.
+  `WORK` and the probe homes in it, and nothing it did not create.
 - Marker strings, `WORK` files and recovery: `${CLAUDE_PLUGIN_ROOT}/skills/review-pr/REFERENCE.md`.
   Read it when a gate fails.
 
@@ -91,11 +90,15 @@ A failing check or a conflict is not a gate: the report turns it into a finding.
 
 `Read` `${CLAUDE_PLUGIN_ROOT}/skills/review-pr/fanout.workflow.js`, then call the
 `Workflow` tool with `script` set to that file's whole text, every line, and `args` set to
-`workflowArgs`, unchanged. Never `scriptPath`. Then
-`run review.py fanout-verify --script-file <Script file>`: `mismatch` re-runs once, then aborts;
-`unverified` goes in the report. It runs the reviewers and verifiers of
+`workflowArgs`, unchanged. Never `scriptPath`. It runs the reviewers and verifiers of
 `${CLAUDE_PLUGIN_ROOT}/ROSTER.md` and refutes the findings. It returns at once: wait for its
-notification. Write the whole returned object, every key, to `fanoutResult`. No `Workflow` tool or a failed run: abort.
+notification. For this run and the stage 4 re-run alike:
+`run review.py fanout-verify --script-file <path>`, the path on the launch result's `Script file:`
+line; with no such line the run is `unverified`. `mismatch`: discard the result and never write
+it to `fanoutResult`; run it again and verify that run too; a second `mismatch` aborts and the
+owner is told. Write the whole returned object, every key, to `fanoutResult`. An `unverified` run:
+add the `orchestrator.json` note `fan-out copy not verified`. No `Workflow` tool or a
+failed run: abort.
 
 ```bash
 run review.py head --pr <n> --expect <sha>
@@ -140,11 +143,8 @@ When `prior` lists findings, read each at the new head. Then write
   row under Dismissed (`prior.dismissed`). Never write that comment yourself.
 - A `false claim:` row is resolved only when the PR body (and, unless `squash ships` is `pr-body`,
   the commits) stop saying it, or a probe you ran now proves it, or it states a test result CI enforces.
-- Never list a `mechanical` row in `resolved`: each is measured again.
 - When the Mechanical table's `squash ships` row is `pr-body`, a commit message's wording is
   never a finding: the title and body are judged.
-- `findings` is for a problem you found yourself. Check, title, conflict and false-claim
-  findings are added for you.
 
 When `inGame`, put the plan in the PR's verify comment, which the report links:
 

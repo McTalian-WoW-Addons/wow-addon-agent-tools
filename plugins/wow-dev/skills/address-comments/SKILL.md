@@ -133,9 +133,11 @@ run address.py delta --pr <n> --since <headSha> --work WORK --json
 
 `Read` `${CLAUDE_PLUGIN_ROOT}/skills/review-pr/fanout.workflow.js`, then call the
 `Workflow` tool with `script` set to that file's whole text, every line, and `args` set to
-`workflowArgs`, unchanged. Never `scriptPath`. Then
-`run review.py fanout-verify --script-file <Script file>`: `mismatch` re-runs once, then fails
-the run; `unverified` goes in the summary. Wait for its completion notification.
+`workflowArgs`, unchanged. Never `scriptPath`. Then verify it:
+`run review.py fanout-verify --script-file <path>`, the path on the launch result's `Script file:`
+line; with no such line the run is `unverified`. `mismatch`: discard the result; run it again and
+verify that run too; a second `mismatch` fails the run. An `unverified` run: put
+`fan-out copy not verified` in the summary. Wait for its completion notification.
 
 Do not push when `findings` holds a `must`, `reviewersSkipped` says an agent returned
 nothing, or the run fails. Attended: show it. Unattended: put it in the summary. List other

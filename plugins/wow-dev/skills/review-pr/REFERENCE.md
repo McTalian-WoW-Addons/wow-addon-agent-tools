@@ -93,6 +93,12 @@ The report is public. `render` withholds the text of any row that cites a home-d
 
 A fork PR is never checked out in place (§Fork PRs). Otherwise, in place only in a spawned session's own worktree: a linked worktree on a `worktree-bridge-cse_*` branch, with a clean tree. The head is checked out detached, because git refuses a branch another worktree holds. After that `review.py env` reports an empty branch, so a second review in the same session uses `EnterWorktree`.
 
+## Fan-out copy
+
+- Never list a `mechanical` row in `resolved`: each is measured again. `orchestrator.json` `findings` is for a problem you found yourself; check, title, conflict and false-claim findings are added for you.
+- A session that is killed or interrupted runs no cleanup: its `WORK` stays until you run `cleanup --work` on it.
+- `fanout-verify` hashes the script the tool persisted for the run against the shipped file. `unverified` exits 0 and the report carries one note, `fan-out copy not verified`, so a run that never verifies shows. `docs/decisions/186-fanout-copy-verified.md`.
+
 ## Why not
 
 - No formal approve or request-changes: author and reviewer are one account.
