@@ -717,6 +717,28 @@ class PostTests(RecordCase):
         self.post(self.twins())
         self.assertEqual(self.results(), [("S1", "unverified"), ("S2", "pass")])
 
+    def test_a_replaced_failure_is_cleared_once_every_current_check_passes(self):
+        self.recorded(self.twins(), row(self.twins()), answers=[answer("S1", "fail"), answer("S2")])
+        self.post(self.twins("S3", "S4"))
+        self.assertEqual(self.records()[0]["state"], "failure")
+        self.assertEqual(self.results(), [("S3", "unverified"), ("S4", "unverified"), ("S1", "fail")])
+        later = self.twins("S3", "S4")
+        self.recorded(later, row(later), answers=[answer("S3"), answer("S4")])
+        self.assertEqual(self.results(), [("S3", "pass"), ("S4", "pass")])
+        self.assertEqual(self.records()[0]["state"], "success")
+        self.post(self.twins("S3", "S4"))
+        self.assertEqual(self.records()[0]["state"], "success")
+        self.post(self.twins())
+        self.assertEqual(self.results(), [("S1", "fail"), ("S2", "pass")])
+        self.assertEqual(self.records()[0]["state"], "failure")
+
+    def test_a_replaced_failure_stays_while_a_current_check_is_not_passing(self):
+        self.recorded(self.twins(), row(self.twins()), answers=[answer("S1", "fail"), answer("S2")])
+        self.post(self.twins("S3", "S4"))
+        later = self.twins("S3", "S4")
+        self.recorded(later, row(later), answers=[answer("S3")])
+        self.assertEqual(self.records()[0]["state"], "failure")
+
     def test_one_renamed_scenario_keeps_its_pass(self):
         self.recorded(self.twins("S1"), row(self.twins("S1")), answers=[answer("S1")])
         self.post(self.twins("S9"))
