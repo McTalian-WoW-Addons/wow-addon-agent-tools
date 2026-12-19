@@ -868,6 +868,14 @@ def standing_findings(
                 notes_merge.append((row["id"], merges[_key(f)]))
             continue
         row["severity"] = max(row["severity"], f["severity"], key=_RANK.index)
+        # A repeat of a merge raises each carried member to the severity it has now; a member
+        # stored without one (an older marker) stays unknown, so it is never held.
+        if "members" in row:
+            fresh_sev = {tuple(m[:3]): m[3] for m in f.get("members", [])}
+            row["members"] = [
+                [*m[:3], max(m[3], fresh_sev[tuple(m[:3])], key=_RANK.index)] if len(m) > 3 and tuple(m[:3]) in fresh_sev else m
+                for m in row["members"]
+            ]
         if not earlier and row in numbered:
             resolvable.discard(row["id"])
     for f in _mechanical_findings(mech, scope_["base"]):

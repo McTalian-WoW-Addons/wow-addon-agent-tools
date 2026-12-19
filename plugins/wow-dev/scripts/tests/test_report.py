@@ -1223,6 +1223,36 @@ class MergedFindingTests(RoundTestCase):
         bad = {"F1": [["r", "a.lua:1", "0123456789", "loud"]]}
         self.assertEqual(review.report_merges("<!-- wow-dev:merged\n" + json.dumps(bad) + "\n-->"), {})
 
+    def test_a_raised_merge_keeps_its_members_at_the_raised_severity(self):
+        # Review of #193, F2: a repeat raises a carried merge, it is then dismissed, then regrouped.
+        def pair(first: str) -> dict:
+            rows = self.trio([0, 1])["findings"][:2]
+            rows[0] |= {"severity": first}
+            rows[1] |= {"severity": "should"}
+            return fanout(findings=rows)
+
+        _, body = self.round_with(first=pair("should"), new=pair("must"))
+        self.post(body)
+        self.comments.append(self.dismiss())
+        for n, (name, groups) in enumerate((("ungrouped", ()), ("regrouped", ([0, 1],))), 1):
+            with self.subTest(round=name):
+                self.head = commit(self.root, f"r{n}.lua", f"{n}\n")
+                self.new_round()
+                self.mechanical()
+                rows = self.trio(*groups)["findings"][:2]
+                rows[0] |= {"severity": "must"}
+                rows[1] |= {"severity": "should"}
+                self.write("fanout-1.json", fanout(findings=rows))
+                self.plan()
+                result, _ = self.render()
+                self.assertEqual((result["verdict"], result["findings"]), ("clean", []))
+
+    def test_a_raised_merge_does_not_hold_an_open_member(self):
+        rows = self.trio([0, 1])["findings"][:2]
+        up = [r | {"severity": "must"} for r in rows]
+        result, _ = self.round_with(self.dismiss(), first=self.duo(), new=fanout(findings=[*up[:1], *self.trio()["findings"][2:]]))
+        self.assertEqual([f["problem"] for f in result["findings"]], ["pc"])
+
     def test_the_old_dismissed_row_is_not_listed_twice_after_a_regroup(self):
         result, body = self.round_with(self.dismiss("/dismiss F2 ok"), first=self.trio([0, 1]), new=self.trio())
         self.assertEqual([r["problem"] for r in review.report_dismissed(body)], ["pa", "pb"])
