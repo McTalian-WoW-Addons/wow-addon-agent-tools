@@ -868,9 +868,14 @@ def standing_findings(
                 notes_merge.append((row["id"], merges[_key(f)]))
             continue
         row["severity"] = max(row["severity"], f["severity"], key=_RANK.index)
-        # A repeat of a merge raises each carried member to the severity it has now; a member
-        # stored without one (an older marker) stays unknown, so it is never held.
-        if "members" in row:
+        # A repeat of a merge raises each carried member to the severity it has now, unless the
+        # row's dismissal still applies: a member that rose under it stays as the owner saw it,
+        # so it is not held later. A member stored without a severity (an older marker) stays unknown.
+        covered_by = dismissed.get(row["id"])
+        still_dismissed = covered_by is not None and _RANK.index(row["severity"]) <= _RANK.index(
+            _SEVERITIES.get(covered_by["sev"], "info")
+        )
+        if "members" in row and not still_dismissed:
             fresh_sev = {tuple(m[:3]): m[3] for m in f.get("members", [])}
             row["members"] = [
                 [*m[:3], max(m[3], fresh_sev[tuple(m[:3])], key=_RANK.index)] if len(m) > 3 and tuple(m[:3]) in fresh_sev else m

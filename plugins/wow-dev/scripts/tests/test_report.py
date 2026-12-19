@@ -1253,6 +1253,68 @@ class MergedFindingTests(RoundTestCase):
         result, _ = self.round_with(self.dismiss(), first=self.duo(), new=fanout(findings=[*up[:1], *self.trio()["findings"][2:]]))
         self.assertEqual([f["problem"] for f in result["findings"]], ["pc"])
 
+    # The lifecycle of a dismissed merge of pa (a.lua:1) and pb (b.lua:2): a member's stored
+    # severity is what the owner saw when the row was last open, never a later rise.
+    def life(self, first: dict, *steps: tuple[list[dict], dict]) -> list[dict]:
+        """Rounds of `first`, then each step's owner comments and findings. One result per round."""
+        result, body = self.first_round(first)
+        out = [result]
+        for extra, new in steps:
+            self.post(body)
+            self.comments += extra
+            self.head = commit(self.root, f"life{len(out)}.lua", f"{len(out)}\n")
+            self.new_round()
+            self.mechanical()
+            self.write("fanout-1.json", new)
+            self.plan()
+            result, body = self.render()
+            out.append(result)
+        return out
+
+    def two(self, a: str, b: str, *, merged: bool = True) -> dict:
+        rows = self.trio([0, 1] if merged else [])["findings"][:2]
+        rows[0] |= {"severity": a}
+        rows[1] |= {"severity": b}
+        return fanout(findings=rows)
+
+    def problems(self, result: dict) -> list[str]:
+        return sorted(f["problem"] for f in result["findings"])
+
+    def test_a_member_that_rose_while_dismissed_stays_open_when_ungrouped(self):
+        # Review of #193, F3. pa must, pb should: dismissed at must. pb rises to must under the
+        # dismissal (row still covered), the merge is repeated, then pb is reported alone.
+        rounds = self.life(
+            self.two("must", "should"),
+            ([self.dismiss()], self.two("must", "should")),
+            ([], self.two("must", "must")),
+            ([], self.two("must", "must", merged=False)),
+        )
+        self.assertEqual([r["verdict"] for r in rounds], ["changes", "clean", "clean", "changes"])
+        self.assertEqual(self.problems(rounds[3]), ["pb"])
+
+    def test_a_row_that_rises_past_its_dismissal_reopens_and_is_stored_as_seen(self):
+        # Dismissed at should; pa rises to must: open, with the members as the owner now sees them.
+        rounds = self.life(
+            self.two("should", "should"),
+            ([self.dismiss()], self.two("should", "should")),
+            ([], self.two("must", "should")),
+            ([self.dismiss(n=31)], self.two("must", "should", merged=False)),
+            ([], self.two("should", "should", merged=False)),
+        )
+        self.assertEqual([r["verdict"] for r in rounds], ["changes", "clean", "changes", "clean", "clean"])
+        self.assertEqual(rounds[2]["dismissed"], [])
+
+    def test_a_member_that_rose_after_the_redismissal_is_not_held(self):
+        rounds = self.life(
+            self.two("should", "should"),
+            ([self.dismiss()], self.two("should", "should")),
+            ([], self.two("must", "should")),
+            ([self.dismiss(n=31)], self.two("must", "should")),
+            ([], self.two("must", "must", merged=False)),
+        )
+        self.assertEqual([r["verdict"] for r in rounds], ["changes", "clean", "changes", "clean", "changes"])
+        self.assertEqual(self.problems(rounds[4]), ["pb"])
+
     def test_the_old_dismissed_row_is_not_listed_twice_after_a_regroup(self):
         result, body = self.round_with(self.dismiss("/dismiss F2 ok"), first=self.trio([0, 1]), new=self.trio())
         self.assertEqual([r["problem"] for r in review.report_dismissed(body)], ["pa", "pb"])
