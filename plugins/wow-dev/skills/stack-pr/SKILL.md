@@ -67,6 +67,10 @@ Pushes the unit branches without force or tags, opens drafts, links the stack, r
 - Do not run `gh stack submit` or `sync`: they rewrite bodies or force-push.
 - Never merge, and never mark a PR ready.
 
+## Rate limits
+
+A `rate limit hit` error: stop, report its reset time. Never retry or write via `gh api`.
+
 ## Report
 
 The PR numbers bottom first, each with its title. Review each with `/wow-dev:review-pr <n>`.

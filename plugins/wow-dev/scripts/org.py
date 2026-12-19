@@ -3,7 +3,7 @@
 # ///
 """Onboarded repos, their open PRs, what each PR needs, and the sessions spawned for them.
 
-``repos``, ``prs``, ``needs`` and ``status`` only read GitHub. ``track`` writes
+``repos``, ``prs``, ``needs``, ``status`` and ``quota`` only read GitHub. ``track`` writes
 one local file, ``$XDG_STATE_HOME/wow-dev/sessions.json``. Nothing here starts a
 session. Settings: ``org.json`` at the plugin root. Output is always JSON.
 Exit codes: 0 ok, 1 fail, 2 usage.
@@ -293,6 +293,31 @@ def track_remove(session: str) -> dict:
 
 
 # --------------------------------------------------------------------------
+# quota
+# --------------------------------------------------------------------------
+
+# Provisional: about 5000 GraphQL calls an hour over the 16 sessions of the
+# 2026-12-05 incident (docs/decisions/84-rate-limit-budget.md); not measured.
+GRAPHQL_PER_SESSION = 300
+GRAPHQL_MARGIN = 500
+
+
+def quota(live: int) -> dict:
+    """GraphQL left against the floor for one more session beside *live* running ones."""
+    graphql = _gh.rate_limit().get("graphql")
+    if not graphql:
+        raise _gh.GhError(["gh", "api", "rate_limit"], 0, "could not read the rate limit")
+    floor = GRAPHQL_PER_SESSION * (live + 1) + GRAPHQL_MARGIN
+    return {
+        "remaining": graphql["remaining"],
+        "limit": graphql["limit"],
+        "floor": floor,
+        "resetAt": _gh._iso(graphql["reset"]),
+        "ok": graphql["remaining"] >= floor,
+    }
+
+
+# --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
 
@@ -307,6 +332,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_needs = sub.add_parser("needs", parents=common)
     p_needs.add_argument("--repo", metavar="O/R")
     p_needs.add_argument("--pr", type=int)
+    sub.add_parser("quota", parents=common).add_argument("--live", type=int, default=0, help="sessions running now")
     track = sub.add_parser("track", parents=common).add_subparsers(dest="action", required=True)
     add = track.add_parser("add", parents=common)
     add.add_argument("--session", required=True)
@@ -327,6 +353,8 @@ def _run(args: argparse.Namespace) -> dict:
         if args.action == "list":
             return {"sessions": sessions()}
         return (track_done if args.action == "done" else track_remove)(args.session)
+    if args.command == "quota":
+        return quota(args.live)
     config = load_config()
     if args.command == "repos":
         return {"repos": repos(config)}
@@ -348,6 +376,9 @@ def main(argv: list[str] | None = None) -> int:
         print(exc, file=sys.stderr)
         return C.FAIL
     C.emit(result, True, print)
+    if args.command == "quota" and not result["ok"]:
+        print(f"GitHub quota too low to start a session: {result['remaining']} left, need {result['floor']}; resets at {result['resetAt']}", file=sys.stderr)
+        return C.FAIL
     return C.OK
 
 

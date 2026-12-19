@@ -268,6 +268,51 @@ class WriteTests(GhTestCase):
         self.assertEqual(runner.calls, [["gh", "pr", "ready", "7"]])
 
 
+RATE = {"resources": {"graphql": {"limit": 5000, "remaining": 0, "reset": 1800000000},
+                      "core": {"limit": 5000, "remaining": 0, "reset": 1800000600}}}
+
+
+class RateLimitTests(GhTestCase):
+    def raises(self, stderr, call):
+        with self.assertRaises(_gh.RateLimitError) as ctx:
+            call()
+        self.assertIsInstance(ctx.exception, _gh.GhError)
+        return ctx.exception
+
+    def test_graphql_primary_carries_the_graphql_reset(self):
+        runner = self.fake((1, "GraphQL: API rate limit already exceeded for user ID 1. (HTTP 200)"), RATE)
+        exc = self.raises("", lambda: _gh.mark_ready(7))
+        self.assertEqual((exc.kind, exc.reset, exc.reset_at), ("graphql", 1800000000, "2027-01-15T08:00:00Z"))
+        self.assertIn("2027-01-15T08:00:00Z", str(exc))
+        self.assertEqual(runner.calls[1], ["gh", "api", "rate_limit"])
+
+    def test_rest_primary_carries_the_core_reset(self):
+        self.fake((1, "gh: API rate limit exceeded for user ID 1. (HTTP 403)"), RATE)
+        exc = self.raises("", lambda: _gh.whoami())
+        self.assertEqual((exc.kind, exc.reset), ("rest", 1800000600))
+
+    def test_secondary_is_a_403_with_no_reset_and_no_lookup(self):
+        runner = self.fake((1, "gh: You have exceeded a secondary rate limit. (HTTP 403)"))
+        exc = self.raises("", lambda: _gh.whoami())
+        self.assertEqual((exc.kind, exc.reset, exc.reset_at), ("secondary", None, None))
+        self.assertIn("wait a few minutes", str(exc))
+        self.assertEqual(len(runner.calls), 1)
+
+    def test_a_failed_reset_lookup_still_raises_without_a_reset(self):
+        self.fake((1, "gh: API rate limit exceeded (HTTP 403)"), (1, "boom"))
+        self.assertIsNone(self.raises("", lambda: _gh.whoami()).reset)
+
+    def test_other_failures_stay_plain(self):
+        self.fake((1, "gh: Forbidden (HTTP 403)"))
+        with self.assertRaises(_gh.GhError) as ctx:
+            _gh.whoami()
+        self.assertNotIsInstance(ctx.exception, _gh.RateLimitError)
+
+    def test_rate_limit_reads_resources(self):
+        self.fake(RATE)
+        self.assertEqual(_gh.rate_limit()["graphql"]["remaining"], 0)
+
+
 class ErrorTests(GhTestCase):
     def test_non_zero_exit_raises_with_stderr(self):
         self.fake((4, "boom"))
