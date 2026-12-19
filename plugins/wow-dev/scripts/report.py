@@ -716,8 +716,9 @@ def _problem_digest(problem: str) -> str:
 
 
 def _member_key(m: dict) -> list[str]:
-    """What one finding is, apart from its wording: reviewer, location, problem digest."""
-    return [m["reviewer"], m["where"], _problem_digest(m["problem"])]
+    """What one finding is, apart from its wording: reviewer, location, problem digest,
+    and its own severity (an older marker has only the first three)."""
+    return [m["reviewer"], m["where"], _problem_digest(m["problem"]), m["severity"]]
 
 
 def _members_of(f: dict) -> list[list[str]]:
@@ -805,7 +806,7 @@ def standing_findings(
         places = f["where"].split(SEP) if _is_merged(f) else [f["where"]]
         f["where"] = SEP.join(moved_where(tree, prior["reviewedSha"], sha, w) for w in places)
         if _is_merged(f) and f["id"] in stored:
-            f["members"] = sorted([r, moved_where(tree, prior["reviewedSha"], sha, w), d] for r, w, d in stored[f["id"]])
+            f["members"] = sorted([m[0], moved_where(tree, prior["reviewedSha"], sha, m[1]), *m[2:]] for m in stored[f["id"]])
     # Mechanical rows are measured again; resolving one means nothing.
     measured = {
         (r.get("where"), r.get("problem")): r.get("id", "")
@@ -886,22 +887,30 @@ def standing_findings(
     standing, accepted = [], []
     # A dismissal passes to a row of this round only when every finding the row stands for
     # is one the owner dismissed, whatever the grouping: an open member keeps it open.
-    held_members: dict[tuple, tuple[str, dict]] = {}
+    # key (reviewer, location, digest) -> (dismissal, the member's severity then or None)
+    held_members: dict[tuple, tuple[dict, str | None]] = {}
     for f in carried:
         if f["id"] in dismissed and f["id"] not in resolved:
             for m in _members_of(f):
-                held_members[tuple(m)] = (f["id"], dismissed[f["id"]])
+                held_members[tuple(m[:3])] = (dismissed[f["id"]], m[3] if len(m) > 3 else None)
     fresh_ids = {f["id"] for f in numbered}
     covered: set[tuple] = set()
     for f in (f for f in [*carried, *numbered] if f["id"] not in resolved):
         held = dismissed.get(f["id"])
         if held is None and f["id"] in fresh_ids and f["reviewer"] != MECHANICAL:
-            keys = [tuple(m) for m in _members_of(f)]
-            if keys and all(k in held_members for k in keys):
-                top = min(_RANK.index(_SEVERITIES.get(held_members[k][1]["sev"], "info")) for k in keys)
-                if _RANK.index(f["severity"]) <= top:
-                    held = held_members[keys[0]][1]
-                    covered.update(keys)
+            members = _members_of(f)
+            # Each member is held at the severity it had when dismissed; one that rose, or whose
+            # earlier severity is unknown, keeps the row open.
+            if members and all(
+                (h := held_members.get(tuple(m[:3]))) is not None
+                and h[1] in _RANK
+                and _RANK.index(m[3]) <= _RANK.index(h[1])
+                for m in members
+            ):
+                covered.update(tuple(m[:3]) for m in members)
+                first = held_members[tuple(members[0][:3])][0]
+                accepted.append(f | {"by": first["by"], "reason": first["reason"]})
+                continue
         if held and _RANK.index(f["severity"]) <= _RANK.index(_SEVERITIES.get(held["sev"], "info")):
             accepted.append(f | {"by": held["by"], "reason": held["reason"]})
             continue
@@ -915,7 +924,7 @@ def standing_findings(
         if f["id"] in fresh_ids
         or f["id"] not in dismissed
         or not (members := _members_of(f))
-        or not all(tuple(m) in covered for m in members)
+        or not all(tuple(m[:3]) in covered for m in members)
     ]
     return standing, accepted, notes, last_id
 

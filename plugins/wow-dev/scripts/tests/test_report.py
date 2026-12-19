@@ -1094,6 +1094,7 @@ class MergedFindingTests(RoundTestCase):
         return fanout(findings=[r | {"group": 1, "mergeWhy": "x"} for r in rows])
 
     def test_a_group_at_one_reviewer_and_location_stays_separate_findings(self):
+        # #171 review F9: p1 dismissed, then grouped with a new problem at the same reviewer and location.
         first = fanout(findings=[found("p1", 1) | {"file": "a.lua"}])
         for extra, expected in (([], "changes"), ([self.dismiss()], "changes")):
             with self.subTest(dismissed=bool(extra)):
@@ -1108,6 +1109,7 @@ class MergedFindingTests(RoundTestCase):
         self.assertEqual(len(result["findings"]), 1)
 
     def test_a_dismissed_finding_in_a_file_named_with_a_comma_stays_dismissed(self):
+        # #171 review F11: a single finding in 'a, b.lua' dismissed, then the file gains lines.
         self.head = commit(self.root, "a, b.lua", "l1\nl2\nl3\n")
         at = lambda line: fanout(findings=[found("bad", line) | {"file": "a, b.lua"}])  # noqa: E731
         _, body = self.first_round(at(3))
@@ -1122,6 +1124,7 @@ class MergedFindingTests(RoundTestCase):
         self.assertEqual((result["findings"], result["dismissed"]), ([], ["F1"]))
 
     def test_merges_that_differ_in_a_later_member_are_two_rows(self):
+        # #171 review F12: two merges alike in top problem, reviewers and locations, different in another member.
         def pair(other: str) -> dict:
             top = found("top problem", 1) | {"file": "a.lua", "group": 1, "mergeWhy": "x"}
             low = found(other, 2, severity="should", reviewer=self.CALLEE) | {"file": "b.lua", "group": 1}
@@ -1190,6 +1193,7 @@ class MergedFindingTests(RoundTestCase):
         self.assertEqual(result["verdict"], "changes")
 
     def test_a_merged_row_in_a_file_named_with_a_comma_holds_after_a_line_shift(self):
+        # #171 review F13: merged row 'a.lua:1' + 'c, d.lua:2' dismissed, then both files shift.
         self.head = commit(self.root, "c, d.lua", "l1\nl2\nl3\n")
         def pair(line: int) -> dict:
             rows = [found("p1", 1) | {"file": "a.lua"}, found("p2", line, severity="should", reviewer=self.CALLEE) | {"file": "c, d.lua"}]
@@ -1204,6 +1208,20 @@ class MergedFindingTests(RoundTestCase):
         self.plan()
         result, _ = self.render()
         self.assertEqual((result["findings"], result["dismissed"]), ([], ["F1"]))
+
+    def test_a_member_whose_severity_rose_is_not_hidden_by_its_merged_dismissal(self):
+        # Review of #193, F1: the row's dismissal is at its highest member's severity (must);
+        # pb was should, and is reported alone at must.
+        risen = self.trio()["findings"][:2]
+        risen[1] = risen[1] | {"severity": "must"}
+        result, _ = self.round_with(self.dismiss(), first=self.duo(), new=fanout(findings=risen))
+        self.assertEqual((result["verdict"], [f["problem"] for f in result["findings"]]), ("changes", ["pb"]))
+
+    def test_a_marker_from_before_member_severities_holds_nothing(self):
+        old = {"F1": [["r", "a.lua:1", "0123456789"]]}
+        self.assertEqual(review.report_merges("<!-- wow-dev:merged\n" + json.dumps(old) + "\n-->"), old)
+        bad = {"F1": [["r", "a.lua:1", "0123456789", "loud"]]}
+        self.assertEqual(review.report_merges("<!-- wow-dev:merged\n" + json.dumps(bad) + "\n-->"), {})
 
     def test_the_old_dismissed_row_is_not_listed_twice_after_a_regroup(self):
         result, body = self.round_with(self.dismiss("/dismiss F2 ok"), first=self.trio([0, 1]), new=self.trio())

@@ -250,6 +250,9 @@ def report_unreviewed_files(body: str) -> list[str] | None:
     return files if isinstance(files, list) and all(isinstance(f, str) for f in files) else None
 
 
+_SEVERITY_NAMES = ("must", "should", "info")
+
+
 def report_merges(body: str) -> dict[str, list[list[str]]]:
     """The ``merged`` marker above the first section: row id to the ``[reviewer, where,
     problem digest]`` of each member. Anything malformed is left out, so a merged row
@@ -260,7 +263,12 @@ def report_merges(body: str) -> dict[str, list[list[str]]]:
     return {
         k: v
         for k, v in payload.items()
-        if isinstance(v, list) and v and all(isinstance(m, list) and len(m) == 3 and all(isinstance(c, str) for c in m) for m in v)
+        if isinstance(v, list)
+        and v
+        and all(
+            isinstance(m, list) and len(m) in (3, 4) and all(isinstance(c, str) for c in m) and (len(m) == 3 or m[3] in _SEVERITY_NAMES)
+            for m in v
+        )
     }
 
 
