@@ -172,6 +172,122 @@ class TestLibNoBusted(unittest.TestCase):
         self.assertEqual(self.profile["checks"], [{"name": "test", "cmd": "make test"}])
 
 
+LIB_FOLDER = {
+    "LibThing/LibThing.lua": "local lib = {}\n",
+    "LibThing/lib.xml": "<Ui/>\n",
+}
+
+
+def _profile(name, extra=None, repo_json=None):
+    files = dict(extra or {})
+    if repo_json is not None:
+        files[".claude/repo.json"] = json.dumps(repo_json)
+    root = _helpers.fixture_repo(name, extra=files, commits=[{"message": "chore: init"}])
+    cp = _helpers.run_script("repo_profile.py", "--root", str(root), "--json", cwd=root)
+    shutil.rmtree(root, ignore_errors=True)
+    return cp
+
+
+class TestLibLayout(unittest.TestCase):
+    """A toc-less library folder stands in for the addon dir."""
+
+    def test_detected_with_spec_dir(self):
+        cp = _profile("lib", {**LIB_FOLDER, "spec/a_spec.lua": "\n"})
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        p = _helpers.json_out(cp)
+        self.assertEqual(p["kind"], "lib")
+        self.assertEqual(p["addonDir"], "LibThing")
+        self.assertIsNone(p["toc"])
+        self.assertEqual(p["guardPaths"], ["LibThing/"])
+        self.assertEqual(p["flavors"], [])
+        self.assertEqual(
+            p["addons"],
+            [
+                {
+                    "name": "LibThing",
+                    "dir": "LibThing",
+                    "toc": None,
+                    "specDir": "LibThing_spec",
+                    "localeDir": None,
+                    "interfaces": [],
+                }
+            ],
+        )
+
+    def test_plain_spec_dir(self):
+        root = _helpers.fixture_repo(
+            "lib", extra={**LIB_FOLDER, "spec/a_spec.lua": "\n"}, commits=[{"message": "x"}]
+        )
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        shutil.rmtree(root / "LibThing_spec")
+        cp = _helpers.run_script("repo_profile.py", "--root", str(root), "--json", cwd=root)
+        p = _helpers.json_out(cp)
+        self.assertEqual(p["specDir"], "spec")
+        self.assertEqual(p["addons"][0]["specDir"], "spec")
+
+    def test_without_spec_dir(self):
+        root = _helpers.fixture_repo("lib", extra=LIB_FOLDER, commits=[{"message": "x"}])
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        shutil.rmtree(root / "LibThing_spec")
+        cp = _helpers.run_script("repo_profile.py", "--root", str(root), "--json", cwd=root)
+        p = _helpers.json_out(cp)
+        self.assertEqual(p["addonDir"], "LibThing")
+        self.assertIsNone(p["specDir"])
+        self.assertIsNone(p["addons"][0]["specDir"])
+
+    def test_root_level_lib_unchanged(self):
+        p = _helpers.json_out(_profile("lib"))
+        self.assertIsNone(p["addonDir"])
+        self.assertEqual(p["addons"], [])
+        self.assertEqual(p["guardPaths"], [])
+
+    def test_folder_with_toc_is_an_addon_not_a_lib(self):
+        p = _helpers.json_out(_profile("addon_full"))
+        self.assertEqual(p["kind"], "addon")
+        self.assertEqual(p["addons"][0]["interfaces"], [11509, 20506, 50504, 120100])
+
+
+class TestLibOverrides(unittest.TestCase):
+    def test_flavors_and_spec_dir_override(self):
+        cp = _profile(
+            "lib",
+            LIB_FOLDER,
+            {"specDir": "LibThing_spec", "flavors": [11509, 120100]},
+        )
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        p = _helpers.json_out(cp)
+        self.assertEqual([f["name"] for f in p["flavors"]], ["classic_era", "retail"])
+        self.assertEqual(p["interfaces"], [11509, 120100])
+        self.assertEqual(p["addons"][0]["interfaces"], [11509, 120100])
+        self.assertEqual(p["specDir"], "LibThing_spec")
+
+    def test_spec_dir_override_reaches_the_entry(self):
+        p = _helpers.json_out(_profile("lib", LIB_FOLDER, {"specDir": "tests"}))
+        self.assertEqual(p["specDir"], "tests")
+        self.assertEqual(p["addons"][0]["specDir"], "tests")
+
+    def test_addon_dir_override_names_the_lib_folder(self):
+        extra = {**LIB_FOLDER, "Other/Other.lua": "\n"}
+        p = _helpers.json_out(_profile("lib", extra, {"addonDir": "Other"}))
+        self.assertEqual(p["addonDir"], "Other")
+        self.assertEqual(p["addons"][0]["dir"], "Other")
+
+    def test_flavors_override_on_an_addon(self):
+        p = _helpers.json_out(_profile("addon_full", None, {"flavors": [11509]}))
+        self.assertEqual([f["name"] for f in p["flavors"]], ["classic_era"])
+        self.assertEqual(p["addons"][0]["interfaces"], [11509])
+
+    def test_bad_flavors_exit_usage(self):
+        for bad in ("11509", ["classic_era"], [True]):
+            cp = _profile("lib", LIB_FOLDER, {"flavors": bad})
+            self.assertEqual(cp.returncode, C.USAGE, bad)
+            self.assertIn("flavors must be a list of interface numbers", cp.stderr)
+
+    def test_bad_spec_dir_exits_usage(self):
+        cp = _profile("lib", LIB_FOLDER, {"specDir": 3})
+        self.assertEqual(cp.returncode, C.USAGE)
+
+
 class TestGoTool(unittest.TestCase):
     def setUp(self):
         self.root = _helpers.fixture_repo("gotool", commits=[{"message": "chore: init"}])
