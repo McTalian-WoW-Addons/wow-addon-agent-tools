@@ -172,6 +172,83 @@ class HunksTests(RepoTestCase):
         self.assertEqual(cp.returncode, 2)
 
 
+class FanoutVerifyTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.shipped = self.dir / "shipped.js"
+        self.shipped.write_text("const a = 1\nreturn a\n", encoding="utf-8")
+
+    def verify(self, path: Path | None) -> dict:
+        return review.fanout_verify(path, self.shipped)
+
+    def test_identical_copy_matches(self) -> None:
+        copy = self.dir / "copy.js"
+        copy.write_text("const a = 1\nreturn a\n", encoding="utf-8")
+        out = self.verify(copy)
+        self.assertEqual(out["status"], "match")
+        self.assertEqual(out["actual"], out["expected"])
+
+    def test_line_endings_and_trailing_blank_space_do_not_count(self) -> None:
+        copy = self.dir / "copy.js"
+        copy.write_bytes(b"const a = 1\r\nreturn a")
+        self.assertEqual(self.verify(copy)["status"], "match")
+
+    def test_changed_line_is_a_mismatch(self) -> None:
+        copy = self.dir / "copy.js"
+        copy.write_text("const a = 2\nreturn a\n", encoding="utf-8")
+        out = self.verify(copy)
+        self.assertEqual(out["status"], "mismatch")
+        self.assertNotEqual(out["actual"], out["expected"])
+
+    def test_dropped_line_is_a_mismatch(self) -> None:
+        copy = self.dir / "copy.js"
+        copy.write_text("const a = 1\n", encoding="utf-8")
+        self.assertEqual(self.verify(copy)["status"], "mismatch")
+
+    def test_missing_path_warns(self) -> None:
+        out = self.verify(None)
+        self.assertEqual(out["status"], "unverified")
+        self.assertIn("not checked", out["warning"])
+
+    def test_unreadable_path_warns(self) -> None:
+        for path in (self.dir / "absent.js", self.dir):
+            with self.subTest(path=path.name):
+                out = self.verify(path)
+                self.assertEqual(out["status"], "unverified")
+                self.assertIn("not checked", out["warning"])
+
+    def test_not_text_warns(self) -> None:
+        copy = self.dir / "copy.js"
+        copy.write_bytes(b"\xff\xfe\x00")
+        self.assertEqual(self.verify(copy)["status"], "unverified")
+
+    def test_the_shipped_file_matches_itself(self) -> None:
+        self.assertEqual(review.fanout_verify(review.FANOUT_PATH)["status"], "match")
+
+    def test_command_exit_codes(self) -> None:
+        copy = self.dir / "copy.js"
+        for text, status, code in (
+            (FANOUT_TEXT_SENTINEL, "mismatch", 1),
+        ):
+            copy.write_text(text, encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                got = review.main(["fanout-verify", "--json", "--script-file", str(copy)])
+            self.assertEqual(got, code)
+            self.assertEqual(json.loads(out.getvalue())["status"], status)
+        shipped = review.FANOUT_PATH.read_text(encoding="utf-8")
+        copy.write_text(shipped, encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(review.main(["fanout-verify", "--json", "--script-file", str(copy)]), 0)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(review.main(["fanout-verify", "--json"]), 0)
+        self.assertEqual(json.loads(out.getvalue())["status"], "unverified")
+
+
+FANOUT_TEXT_SENTINEL = "not the fan-out\n"
+
+
 class EnvTests(RepoTestCase):
     def add_worktree(self, branch: str) -> Path:
         parent = Path(tempfile.mkdtemp(prefix="wow-dev-test-"))

@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.12"
 # ///
-"""PR review facts (intake, prior, head, ranges, hunks, env, select), report posting
+"""PR review facts (intake, prior, head, ranges, hunks, env, select, fanout-verify), report posting
 and the review verdict.
 
 ``start``, ``finish`` and ``abort`` write to the PR: a placeholder comment, the
@@ -21,6 +21,7 @@ import argparse
 import contextlib
 import fnmatch
 import glob
+import hashlib
 import json
 import os
 import re
@@ -1075,6 +1076,38 @@ def hunks(root: Path, range_: str) -> dict:
 
 
 # --------------------------------------------------------------------------
+# fanout-verify
+# --------------------------------------------------------------------------
+
+FANOUT_PATH = Path(__file__).resolve().parent.parent / "skills" / "review-pr" / "fanout.workflow.js"
+
+
+def _script_digest(path: Path) -> str:
+    """sha256 of a script's text; line endings and trailing blank space at the end do not count."""
+    text = path.read_bytes().decode("utf-8").replace("\r\n", "\n").rstrip()
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def fanout_verify(script_file: Path | None, shipped: Path = FANOUT_PATH) -> dict:
+    """Compare the script the tool persisted for a run with the shipped fan-out.
+
+    status: ``match``, ``mismatch`` or ``unverified`` (no path, or it cannot be read).
+    """
+    expected = _script_digest(shipped)
+    out: dict = {"status": "unverified", "expected": expected, "actual": None}
+    if script_file is None:
+        out["warning"] = "no Script file path given: the copy was not checked"
+        return out
+    try:
+        out["actual"] = _script_digest(script_file)
+    except (OSError, UnicodeDecodeError) as exc:
+        out["warning"] = f"cannot read {script_file}: {exc.__class__.__name__}: the copy was not checked"
+        return out
+    out["status"] = "match" if out["actual"] == expected else "mismatch"
+    return out
+
+
+# --------------------------------------------------------------------------
 # select
 # --------------------------------------------------------------------------
 
@@ -1312,6 +1345,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_sl.add_argument("--files-from", metavar="FILE|-", required=True)
     p_sl.add_argument("--incremental-from", metavar="FILE")
     sub.add_parser("env", parents=[_common_parser()])
+    p_fv = sub.add_parser("fanout-verify", parents=[_common_parser()])
+    p_fv.add_argument("--script-file", type=Path, metavar="FILE")
     p_vd = sub.add_parser("verdict", parents=[_common_parser()])
     p_vd.add_argument("--findings", type=Path, metavar="FILE", required=True)
     p_vd.add_argument("--plan", type=Path, metavar="FILE", required=True)
@@ -1353,6 +1388,9 @@ def main(argv: list[str] | None = None) -> int:
         place = args.work.resolve()
     elif args.command == "build-tree":
         place = args.path.resolve()
+    elif args.command == "fanout-verify":
+        # Before the chdir below: the path is the caller's.
+        place = None if args.script_file is None else Path(os.path.abspath(args.script_file))
     try:
         with contextlib.chdir(root):
             if args.command == "intake":
@@ -1393,6 +1431,9 @@ def main(argv: list[str] | None = None) -> int:
                 result = ranges(root, args.base, args.since)
             elif args.command == "hunks":
                 result = hunks(root, args.range_)
+            elif args.command == "fanout-verify":
+                result = fanout_verify(place)
+                code = C.FAIL if result["status"] == "mismatch" else C.OK
             elif args.command == "select":
                 try:
                     rows = parse_reviewers(ROSTER_PATH.read_text(encoding="utf-8"))

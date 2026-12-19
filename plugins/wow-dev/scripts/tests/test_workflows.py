@@ -114,6 +114,31 @@ class StructureTests(unittest.TestCase):
                 self.assertIn("Never `scriptPath`", text)
                 self.assertEqual(text.count("scriptPath"), 1, "the only mention is the ban")
 
+    def test_every_skill_with_a_workflow_verifies_the_copy(self) -> None:
+        """Each run's persisted copy is hash-checked; each outcome has a rule."""
+        checked = 0
+        for path in PLUGIN_DIR.glob("skills/*/SKILL.md"):
+            text = " ".join(path.read_text(encoding="utf-8").split())
+            if not re.search(r"[\w-]\.workflow\.js", text):
+                continue
+            checked += 1
+            with self.subTest(skill=path.parent.name):
+                self.assertIn("`run review.py fanout-verify --script-file <path>`", text)
+                self.assertIn("the path on the launch result's `Script file:` line", text)
+                self.assertIn("with no such line the run is `unverified`", text)
+                self.assertIn("`mismatch`: discard the result", text)
+                self.assertIn("run it again and verify that run too", text)
+                self.assertIn("a second `mismatch`", text)
+                self.assertIn("`fan-out copy not verified`", text)
+        self.assertGreaterEqual(checked, 2)
+
+    def test_review_pr_covers_the_rerun_and_the_report_line(self) -> None:
+        text = " ".join((PLUGIN_DIR / "skills/review-pr/SKILL.md").read_text(encoding="utf-8").split())
+        self.assertIn("for this run and the stage 4 re-run alike", text.lower())
+        self.assertIn("never write it to `fanoutResult`", text)
+        self.assertIn("a second `mismatch` aborts and the owner is told", text)
+        self.assertIn("add the `orchestrator.json` note `fan-out copy not verified`", text)
+
     def test_try_detection(self) -> None:
         for text, inside in (
             ("try { const t = Date.now() }", True),
