@@ -732,6 +732,19 @@ class PostTests(RecordCase):
         self.assertEqual(self.results(), [("S1", "fail"), ("S2", "pass")])
         self.assertEqual(self.records()[0]["state"], "failure")
 
+    def test_a_held_failure_is_not_revived_by_a_rename(self):
+        self.recorded(self.twins(), row(self.twins()), answers=[answer("S1", "fail"), answer("S2")])
+        later = self.twins("S3", "S4")
+        self.recorded(later, row(later), answers=[answer("S3"), answer("S4")])
+        self.assertEqual(self.records()[0]["state"], "success")
+        for names in (("S5", "S6"), ("S7", "S8")):
+            self.post(self.twins(*names))
+            self.assertEqual(self.results(), [(n, "unverified") for n in names])
+            self.assertEqual(self.records()[0]["state"], "pending")
+            self.assertEqual(self.gh.statuses[SHA]["state"], "pending")
+        self.post(self.twins())
+        self.assertEqual(self.results(), [("S1", "fail"), ("S2", "pass")])
+
     def test_a_replaced_failure_stays_while_a_current_check_is_not_passing(self):
         self.recorded(self.twins(), row(self.twins()), answers=[answer("S1", "fail"), answer("S2")])
         self.post(self.twins("S3", "S4"))
