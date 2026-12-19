@@ -26,6 +26,8 @@ CI_KEYS = ("prChecks", "releaseChecks", "ci", "tocUpdater")
 OVERRIDE_KEYS = {
     "kind",
     "addonDir",
+    "specDir",
+    "flavors",
     "checks",
     "guardPaths",
     "localeVersionStyle",
@@ -59,6 +61,21 @@ def _find_addon_dirs(root: Path) -> list[str]:
         if toc.is_file():
             candidates.append(child.name)
     return candidates
+
+
+def _find_lib_dirs(root: Path) -> list[str]:
+    """Every top-level ``<Name>/`` holding ``<Name>.lua`` or ``lib.xml`` and no ``<Name>.toc``."""
+    found = []
+    for child in sorted(root.iterdir()):
+        if not child.is_dir() or child.name.startswith("."):
+            continue
+        if child.name == "spec" or child.name.endswith("_spec"):
+            continue
+        if (child / f"{child.name}.toc").is_file():
+            continue
+        if (child / f"{child.name}.lua").is_file() or (child / "lib.xml").is_file():
+            found.append(child.name)
+    return found
 
 
 def _parse_make_targets(makefile_path: Path) -> list[str]:
@@ -112,6 +129,18 @@ def _addon_entry(root: Path, name: str) -> dict:
     }
 
 
+def _lib_entry(name: str, spec_dir: str | None) -> dict:
+    """The ``addons`` entry for a library folder: no toc, no locale, no interfaces."""
+    return {
+        "name": name,
+        "dir": name,
+        "toc": None,
+        "specDir": spec_dir,
+        "localeDir": None,
+        "interfaces": [],
+    }
+
+
 def _interface_warnings(addons: list[dict]) -> list[str]:
     """Module interfaces the core does not list: the module can never load there."""
     if not addons or not addons[0]["interfaces"]:
@@ -133,10 +162,11 @@ def _has_trunk(root: Path) -> bool:
 
 
 def _find_generic_spec_dir(root: Path) -> str | None:
+    """The first top-level ``*_spec`` folder, else a plain ``spec/``."""
     for child in sorted(root.iterdir()):
         if child.is_dir() and not child.name.startswith(".") and child.name.endswith("_spec"):
             return child.name
-    return None
+    return "spec" if (root / "spec").is_dir() else None
 
 
 def _detect_ci(root: Path) -> dict:
@@ -164,6 +194,14 @@ def _load_override(root: Path) -> dict:
     for key in obj:
         if key not in OVERRIDE_KEYS:
             C.die(f"unknown key in {C.PROFILE_REL}: {key}", C.USAGE)
+    if "flavors" in obj:
+        nums = obj["flavors"]
+        if not isinstance(nums, list) or not all(
+            isinstance(n, int) and not isinstance(n, bool) for n in nums
+        ):
+            C.die(f"{C.PROFILE_REL}: flavors must be a list of interface numbers", C.USAGE)
+    if "specDir" in obj and not _is_text(obj["specDir"]):
+        C.die(f"{C.PROFILE_REL}: specDir must be a folder name", C.USAGE)
     return obj
 
 
@@ -285,6 +323,15 @@ def build_profile(root: Path) -> dict:
     elif generic_spec_dir is not None:
         spec_dir = generic_spec_dir
 
+    # A library has no toc: a folder holding <Name>.lua or lib.xml stands in for the addon dir.
+    lib_names = _find_lib_dirs(root) if kind == "lib" else []
+    if core_override in lib_names:
+        lib_names.remove(core_override)
+        lib_names.insert(0, core_override)
+    if lib_names:
+        addon_dir = lib_names[0]
+        addons = [_lib_entry(lib_names[0], spec_dir)]
+
     has_i18n = any(
         a["localeDir"] and (root / a["localeDir"] / "enUS.lua").is_file() for a in addons
     )
@@ -303,7 +350,7 @@ def build_profile(root: Path) -> dict:
 
     ci = _detect_ci(root)
 
-    if kind == "addon":
+    if kind == "addon" or (kind == "lib" and addons):
         guard_paths = [f"{a['dir']}/" for a in addons]
     elif kind == "go-tool":
         guard_paths = ["cmd/", "internal/", "go.mod", "go.sum"]
@@ -317,6 +364,16 @@ def build_profile(root: Path) -> dict:
         kind = overrides["kind"]
     if "addonDir" in overrides:
         addon_dir = overrides["addonDir"]
+    if "specDir" in overrides:
+        spec_dir = overrides["specDir"]
+    if "flavors" in overrides:
+        interfaces = list(overrides["flavors"])
+        flavors = []
+        for i in interfaces:
+            f = C.flavor_for(i)
+            flavors.append(
+                {"interface": i, "name": f["name"], "ref": f["ref"], "product": f["product"]}
+            )
     if "checks" in overrides:
         checks = overrides["checks"]
     if "guardPaths" in overrides:
@@ -331,7 +388,7 @@ def build_profile(root: Path) -> dict:
     has["ingameTests"] = addon_dir is not None and (root / addon_dir / "GameTesting").is_dir()
 
     # An override naming a folder detection did not find stands in for the core entry.
-    if kind == "addon" and addon_dir is not None and addon_dir not in addon_names:
+    if kind in ("addon", "lib") and addon_dir is not None and addon_dir not in addon_names + lib_names:
         override_entry = {
             "name": addon_dir,
             "dir": addon_dir,
@@ -341,6 +398,12 @@ def build_profile(root: Path) -> dict:
             "interfaces": interfaces,
         }
         addons = [override_entry, *addons[1:]]
+    # The overrides that describe the core follow it into its entry, which review globs read.
+    if addons and ("specDir" in overrides or "flavors" in overrides):
+        addons[0] = addons[0] | {
+            "specDir": spec_dir if "specDir" in overrides else addons[0]["specDir"],
+            "interfaces": interfaces if "flavors" in overrides else addons[0]["interfaces"],
+        }
 
     return {
         "root": str(root),
