@@ -47,10 +47,17 @@ structure alongside the new one.
 
 ## 4. Conventions
 
-Fill `${CLAUDE_PLUGIN_ROOT}/skills/onboard-repo/templates/conventions.md.tmpl` — one
-bullet under each of `Structure`, `WoW API`, `Strings`, `Testing`, `Packaging` — and
-write it to `docs/agent/conventions.md`. Skip this step only when the profile has no
-Lua source.
+Every onboarded repo gets `docs/agent/conventions.md`; step 3 points to it. Fill
+`${CLAUDE_PLUGIN_ROOT}/skills/onboard-repo/templates/conventions.md.tmpl` and write it there:
+
+- Always: `Structure`, `Testing`, `Packaging`.
+- Only with Lua source: `WoW API`, `Strings`; delete both headings otherwise.
+- Other headings the repo needs are allowed (`Scripts`, `Consumer contract`).
+- Bullets: imperative, ≤160 chars, ≤4096 B in all. Take them from what the repo already
+  enforces — `docs/decisions/`, lint rules, CI workflows, README — not from `has.*` alone.
+- A heading with no sourced bullet gets the single line `- Nothing recorded yet.`
+- Ask the owner whether consumers rely on a contract (file layout, output schema, command
+  names) worth documenting. Yes: add its bullets under `Consumer contract`. No: add none.
 
 ## 5. Verification doc
 
