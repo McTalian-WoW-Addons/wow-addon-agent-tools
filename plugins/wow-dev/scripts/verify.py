@@ -625,9 +625,14 @@ def _combine(old: dict | None, new: dict) -> dict:
         scenarios.append(s)
     matched = {_identity(m) for m in matches if m}
     rest = [s for s in stored if _identity(s) not in matched]
-    # A newer plan that dropped a failed scenario observed nothing about it.
-    scenarios += [s for s in rest if s["result"] == "fail"]
-    held = [s for s in rest if s["result"] != "fail"]
+    # A newer plan that dropped a failed scenario observed nothing about it, so the
+    # failure stands until every current scenario with its check passes. A failure
+    # already held is never carried again; only a match brings it back.
+    passing = {k: all(s["result"] == "pass" for s in scenarios if s["key"] == k) for k in {s["key"] for s in scenarios}}
+    live = {_identity(s) for s in old["scenarios"]}
+    kept = [s for s in rest if s["result"] == "fail" and _identity(s) in live and not passing.get(s["key"])]
+    scenarios += kept
+    held = [s for s in rest if s not in kept]
     if held:
         out["held"] = held
     else:
