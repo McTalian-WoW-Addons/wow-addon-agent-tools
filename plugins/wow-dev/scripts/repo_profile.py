@@ -69,6 +69,18 @@ EMBEDS_DIRS = {
 }
 
 
+def _check_folder(key: str, root: Path, value: object) -> None:
+    """Exit USAGE unless *value* names an existing folder inside the repo."""
+    if not _is_text(value):
+        C.die(f"{C.PROFILE_REL}: {key} must be a folder name", C.USAGE)
+    if Path(value).is_absolute() or ".." in Path(value).parts:
+        C.die(f"{C.PROFILE_REL}: {key} must be repo-relative, with no ..: {value}", C.USAGE)
+    if not (root / value).resolve().is_relative_to(root.resolve()):
+        C.die(f"{C.PROFILE_REL}: {key} resolves outside the repo: {value}", C.USAGE)
+    if not (root / value).is_dir():
+        C.die(f"{C.PROFILE_REL}: {key} does not exist: {value}", C.USAGE)
+
+
 def _find_lib_dirs(root: Path) -> list[str]:
     """Candidate library folders: ``<Name>/`` holding ``<Name>.lua`` or ``lib.xml``, no toc.
 
@@ -232,15 +244,7 @@ def _load_override(root: Path) -> dict:
             if C.flavor_for(n)["band"] is None:
                 C.die(f"{C.PROFILE_REL}: flavors lists an unknown interface number: {n}", C.USAGE)
     if "specDir" in obj:
-        spec = obj["specDir"]
-        if not _is_text(spec):
-            C.die(f"{C.PROFILE_REL}: specDir must be a folder name", C.USAGE)
-        if Path(spec).is_absolute() or ".." in Path(spec).parts:
-            C.die(f"{C.PROFILE_REL}: specDir must be repo-relative, with no ..: {spec}", C.USAGE)
-        if not (root / spec).resolve().is_relative_to(root.resolve()):
-            C.die(f"{C.PROFILE_REL}: specDir resolves outside the repo: {spec}", C.USAGE)
-        if not (root / spec).is_dir():
-            C.die(f"{C.PROFILE_REL}: specDir does not exist: {spec}", C.USAGE)
+        _check_folder("specDir", root, obj["specDir"])
     return obj
 
 
@@ -365,6 +369,10 @@ def build_profile(root: Path) -> dict:
     # A library has no toc: a folder holding <Name>.lua or lib.xml stands in for the addon dir.
     lib_mode = kind == "lib" or overrides.get("kind") == "lib"
     lib_names = _find_lib_dirs(root) if lib_mode and not addon_names else []
+    if lib_mode and not addon_names and core_override is not None:
+        # The override is the way to name a folder detection skips; it must be a real folder.
+        _check_folder("addonDir", root, core_override)
+        lib_names = [core_override]
     if core_override in lib_names:
         lib_names.remove(core_override)
         lib_names.insert(0, core_override)

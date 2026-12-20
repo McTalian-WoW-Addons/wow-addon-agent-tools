@@ -55,11 +55,11 @@ An addon folder is any top-level `<Name>/` holding `<Name>/<Name>.toc`; folder n
 
 ## Library repos
 
-A library has no toc. With `kind` `lib` (detected, or set by the `kind` override), a top-level `<Name>/` holding `<Name>/<Name>.lua` or `<Name>/lib.xml` and no `<Name>.toc` is the library folder. Spec and embeds-style folders (`Libs`, `lib`, `libraries`, `embeds`, `vendor`, `external`, `tools`, `scripts`, any case) never qualify. The folder named like the repo directory or the `.pkgmeta` `package-as` wins; else a lone candidate; else `addonDir` is null. An `addonDir` override picks any folder.
+A library has no toc. With `kind` `lib` (detected, or set by the `kind` override), a top-level `<Name>/` holding `<Name>/<Name>.lua` or `<Name>/lib.xml` and no `<Name>.toc` is the library folder. Spec and embeds-style folders (`Libs`, `lib`, `libraries`, `embeds`, `vendor`, `external`, `tools`, `scripts`, any case) never qualify. The folder named like the repo directory or the `.pkgmeta` `package-as` wins; else a lone candidate; else `addonDir` is null. An `addonDir` override picks any existing repo-relative folder, an embeds-named one included, and sets `guardPaths` and the `addons` entry for it; a missing folder or one outside the repo is a `USAGE` error. In a repo with a toc the override works as before.
 
 - `addonDir` is that folder, `guardPaths` is `["<Name>/"]`, and `addons` has one entry with `toc` and `localeDir` null and `interfaces` `[]`. `toc`, `localeDir` and `has.i18n` stay empty.
 - `specDir` is the first `*_spec/` folder, else a plain `spec/`; `specDir` in `.claude/repo.json` overrides it and must be an existing repo-relative folder, with no `..`.
-- A lib repo declares `flavors` in `.claude/repo.json`, because nothing derives them; the list is non-empty and holds known interface numbers only (an unknown one is an error). Declare at least two distinct flavors: `flavor-compat-reviewer` stops below two, and the review `flavors>=2` condition fails.
+- A lib repo declares `flavors` in `.claude/repo.json`, because nothing derives them; the list is non-empty and holds known interface numbers only (an unknown one is an error, for a repo of any kind, not only a library). Declare at least two distinct flavors: `flavor-compat-reviewer` stops below two, and the review `flavors>=2` condition fails.
 - `lua-convention-reviewer` runs once `<Name>/` and `specDir` are set; its globs read the `addons` entry.
 - Once `addonDir` or `flavors` is set, `report.py` reports `inGame` true, so review-pr runs its in-game stage for the repo.
 - `docs/agent/conventions.md` in the lib repo states what differs from an addon: no namespace header, no locale table, no toc.

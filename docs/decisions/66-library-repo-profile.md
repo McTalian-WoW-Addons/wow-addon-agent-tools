@@ -18,3 +18,8 @@
 - A `kind: lib` override runs the same detection as a detected `lib`; a repo with a toc is never re-read as a library.
 - The library folder is the one named like the repo directory or the `.pkgmeta` `package-as`, else the only candidate; embeds-style names (`Libs`, `lib`, `tools`, `vendor` and the like) never qualify, and several unnamed candidates give no `addonDir`. Remaining limit: a library whose folder matches neither the repo name nor `package-as` and sits beside another candidate needs `addonDir` in `.claude/repo.json`; an embeds-named library folder needs it too.
 - `specDir` must be an existing repo-relative folder (no absolute path, no `..`, no symlink out of the repo), and `flavors` a non-empty list of known interface numbers; both fail with `USAGE` rather than yield an `unknown-N` flavor.
+
+**Round 2 amendments.**
+- In a repo with no toc addon, `addonDir` in `.claude/repo.json` must name an existing repo-relative folder (the `specDir` checks) and then sets `addonDir`, `guardPaths` and the `addons` entry, so it works for several unnamed candidates and embeds-named folders; otherwise `USAGE`. A repo with a toc keeps its earlier handling of the key.
+- The known-flavor check on `flavors` applies to every repo kind, not only libraries; it is not loosened, so a toc-less repo cannot declare an unreleased or unknown band.
+- Side effect outside libraries: a repo with no addon folder, a plain `spec/` and a Makefile `test` target now has `has.tests` true and `kind` `lib` instead of `unknown`, because `spec/` counts as a spec folder.
