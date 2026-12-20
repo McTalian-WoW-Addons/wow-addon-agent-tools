@@ -369,12 +369,22 @@ class TestLibAddonDirOverride(unittest.TestCase):
 
 
 def _forms_repo(name, repo_json):
-    """A lib (or addon) repo with the folders the path-form tests name."""
-    root = _helpers.fixture_repo(name, extra={**LIB_FOLDER, "LibThing/sub/x.lua": "\n",
-        "Libs/lib.xml": "<Ui/>\n", "spec/sub/a.lua": "\n", "afile": "x\n",
-        ".hidden/h.lua": "\n"}, commits=[{"message": "x"}])
+    """A repo with the folders, files and symlinks the path-form tests name."""
+    extra = {
+        **LIB_FOLDER,
+        "LibThing/sub/x.lua": "\n",
+        "Libs/lib.xml": "<Ui/>\n",
+        "spec/sub/a.lua": "\n",
+        "afile": "x\n",
+        ".hidden/h.lua": "\n",
+    }
+    root = _helpers.fixture_repo(name, extra=extra, commits=[{"message": "x"}])
+    (root / ".git" / "x").mkdir()
     (root / "outlink").symlink_to("/tmp")
     (root / "inlink").symlink_to("LibThing/sub")
+    (root / "gitlink").symlink_to(".git/x")
+    (root / "speclink").symlink_to("spec")
+    (root / "spec" / "slink").symlink_to("sub")
     (root / ".claude").mkdir(exist_ok=True)
     (root / ".claude" / "repo.json").write_text(json.dumps(repo_json), encoding="utf-8")
     cp = _helpers.run_script("repo_profile.py", "--root", str(root), "--json", cwd=root)
@@ -387,22 +397,26 @@ ADDON_DIR_FORMS = {
     ".": None,
     "": None,
     "LibThing": ["LibThing/"],
+    "Libs": ["Libs/"],
     "LibThing/": None,
     "./LibThing": None,
     "LibThing/sub": None,
+    "sub/deep": None,
     "../LibThing": None,
     "/tmp": None,
-    "outlink": None,  # symlink to a folder outside the repo
-    "inlink": ["inlink/"],  # symlink to a folder inside the repo
-    "afile": None,  # a file
+    "outlink": None,
+    "inlink": None,
+    "gitlink": None,  # symlink to .git/x
+    "speclink": None,  # symlink to spec
+    "afile": None,
     "LibThing ": None,
     "LibThing\\": None,
-    "libthing": None,  # case variant: the override is exact, only name matching ignores case
+    "libthing": None,  # exact name; only repo-name matching ignores case
     "spec": None,
     "LibThing_spec": None,
-    "Libs": ["Libs/"],
     ".hidden": None,
     "missing": None,
+    "a\x00b": None,
 }
 
 SPEC_DIR_FORMS = {
@@ -411,18 +425,22 @@ SPEC_DIR_FORMS = {
     "spec": "spec",
     "spec/": None,
     "./spec": None,
-    "spec/sub": "spec/sub",  # nested is fine for a spec folder
+    "spec/sub": "spec/sub",
+    "sub/deep": None,
     "../spec": None,
     "/tmp": None,
     "outlink": None,
-    "inlink": "inlink",
+    "inlink": None,
+    "gitlink": None,
+    "speclink": None,
+    "spec/slink": None,  # symlink inside the path
     "afile": None,
     "spec ": None,
-    "spec\\": None,
     "Spec": None,
     "Libs": "Libs",
     "LibThing_spec": "LibThing_spec",
     "missing": None,
+    "a\x00b": None,
 }
 
 
@@ -433,8 +451,7 @@ class TestPathForms(unittest.TestCase):
                 cp = _forms_repo("lib", {"addonDir": value})
                 if want is None:
                     self.assertEqual(cp.returncode, C.USAGE, cp.stdout)
-                    self.assertIn("addonDir", cp.stderr)
-                    self.assertIn(repr(value), cp.stderr)
+                    self.assertIn(f"addonDir is not an allowed existing folder: {value!r}", cp.stderr)
                 else:
                     self.assertEqual(cp.returncode, 0, cp.stderr)
                     p = _helpers.json_out(cp)
@@ -448,7 +465,7 @@ class TestPathForms(unittest.TestCase):
                 cp = _forms_repo("lib", {"specDir": value})
                 if want is None:
                     self.assertEqual(cp.returncode, C.USAGE, cp.stdout)
-                    self.assertIn("specDir", cp.stderr)
+                    self.assertIn(f"specDir is not an allowed existing folder: {value!r}", cp.stderr)
                 else:
                     self.assertEqual(cp.returncode, 0, cp.stderr)
                     p = _helpers.json_out(cp)
@@ -471,6 +488,19 @@ class TestPathForms(unittest.TestCase):
             with self.subTest(specDir=value):
                 cp = _forms_repo("addon_full", {"specDir": value})
                 self.assertEqual(cp.returncode == 0, want is not None, cp.stderr)
+
+
+class TestPlainSpecInGoTool(unittest.TestCase):
+    def test_go_tool_with_plain_spec_gets_spec_dir_and_tests(self):
+        extra = {"spec/a_spec.lua": "\n"}
+        root = _helpers.fixture_repo("gotool", extra=extra, commits=[{"message": "x"}])
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        p = _helpers.json_out(
+            _helpers.run_script("repo_profile.py", "--root", str(root), "--json", cwd=root)
+        )
+        self.assertEqual(p["kind"], "go-tool")
+        self.assertEqual(p["specDir"], "spec")
+        self.assertTrue(p["has"]["tests"])
 
 
 class TestGoTool(unittest.TestCase):

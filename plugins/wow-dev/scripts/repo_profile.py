@@ -10,7 +10,7 @@ import argparse
 import re
 import shutil
 import sys
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _common as C
@@ -70,37 +70,25 @@ EMBEDS_DIRS = {
 
 
 def _check_folder(key: str, root: Path, value: object, top_level: bool = False) -> str:
-    """Exit USAGE unless *value* is a normalized name of an existing folder inside the repo.
+    """Exit USAGE unless *value* names an existing folder inside the repo, and return it.
 
-    Normalized means ``PurePosixPath`` leaves it unchanged: no ``./`` prefix, no trailing
-    or doubled ``/``, no ``.`` or ``..`` segment, no backslash, no edge whitespace, not
-    absolute. With *top_level* the value is also one visible segment that is not a spec
-    folder. Returns *value*, which is then safe to build paths from.
+    The path has no empty, ``.`` or ``..`` segment and no part of it is a symlink. With
+    *top_level* it is one visible folder directly under the root, and not a spec folder.
     """
-
-    def fail(why: str):
-        C.die(f"{C.PROFILE_REL}: {key} {why}: {value!r}", C.USAGE)
-
-    if not _is_text(value):
-        C.die(f"{C.PROFILE_REL}: {key} must be a folder name: {value!r}", C.USAGE)
-    if value != value.strip() or "\\" in value:
-        fail("must not have edge whitespace or a backslash")
-    if value.startswith("/") or PurePosixPath(value).is_absolute():
-        fail("must be repo-relative")
+    bad = not isinstance(value, str) or not value or "\0" in value
+    if bad:
+        C.die(f"{C.PROFILE_REL}: {key} is not an allowed existing folder: {value!r}", C.USAGE)
     parts = value.split("/")
-    if value != PurePosixPath(value).as_posix() or any(p in ("", ".", "..") for p in parts):
-        fail("must be a plain folder path, with no ., .., empty or trailing / segment")
+    bad = any(p in ("", ".", "..") for p in parts)
     if top_level:
-        if len(parts) != 1:
-            fail("must be one top-level folder name, not a path")
-        if value.startswith("."):
-            fail("must not be a hidden folder")
-        if value == "spec" or value.endswith("_spec"):
-            fail("must not be a spec folder; use specDir")
-    if not (root / value).resolve().is_relative_to(root.resolve()):
-        fail("resolves outside the repo")
-    if not (root / value).is_dir():
-        fail("does not exist as a folder")
+        bad = bad or len(parts) > 1 or value.startswith(".")
+        bad = bad or value == "spec" or value.endswith("_spec")
+    path = root
+    for part in parts:
+        path = path / part
+        bad = bad or path.is_symlink()
+    if bad or not path.is_dir():
+        C.die(f"{C.PROFILE_REL}: {key} is not an allowed existing folder: {value!r}", C.USAGE)
     return value
 
 
