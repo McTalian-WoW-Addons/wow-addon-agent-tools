@@ -10,7 +10,7 @@ import argparse
 import re
 import shutil
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _common as C
@@ -69,16 +69,39 @@ EMBEDS_DIRS = {
 }
 
 
-def _check_folder(key: str, root: Path, value: object) -> None:
-    """Exit USAGE unless *value* names an existing folder inside the repo."""
+def _check_folder(key: str, root: Path, value: object, top_level: bool = False) -> str:
+    """Exit USAGE unless *value* is a normalized name of an existing folder inside the repo.
+
+    Normalized means ``PurePosixPath`` leaves it unchanged: no ``./`` prefix, no trailing
+    or doubled ``/``, no ``.`` or ``..`` segment, no backslash, no edge whitespace, not
+    absolute. With *top_level* the value is also one visible segment that is not a spec
+    folder. Returns *value*, which is then safe to build paths from.
+    """
+
+    def fail(why: str):
+        C.die(f"{C.PROFILE_REL}: {key} {why}: {value!r}", C.USAGE)
+
     if not _is_text(value):
-        C.die(f"{C.PROFILE_REL}: {key} must be a folder name", C.USAGE)
-    if Path(value).is_absolute() or ".." in Path(value).parts:
-        C.die(f"{C.PROFILE_REL}: {key} must be repo-relative, with no ..: {value}", C.USAGE)
+        C.die(f"{C.PROFILE_REL}: {key} must be a folder name: {value!r}", C.USAGE)
+    if value != value.strip() or "\\" in value:
+        fail("must not have edge whitespace or a backslash")
+    if value.startswith("/") or PurePosixPath(value).is_absolute():
+        fail("must be repo-relative")
+    parts = value.split("/")
+    if value != PurePosixPath(value).as_posix() or any(p in ("", ".", "..") for p in parts):
+        fail("must be a plain folder path, with no ., .., empty or trailing / segment")
+    if top_level:
+        if len(parts) != 1:
+            fail("must be one top-level folder name, not a path")
+        if value.startswith("."):
+            fail("must not be a hidden folder")
+        if value == "spec" or value.endswith("_spec"):
+            fail("must not be a spec folder; use specDir")
     if not (root / value).resolve().is_relative_to(root.resolve()):
-        C.die(f"{C.PROFILE_REL}: {key} resolves outside the repo: {value}", C.USAGE)
+        fail("resolves outside the repo")
     if not (root / value).is_dir():
-        C.die(f"{C.PROFILE_REL}: {key} does not exist: {value}", C.USAGE)
+        fail("does not exist as a folder")
+    return value
 
 
 def _find_lib_dirs(root: Path) -> list[str]:
@@ -371,8 +394,7 @@ def build_profile(root: Path) -> dict:
     lib_names = _find_lib_dirs(root) if lib_mode and not addon_names else []
     if lib_mode and not addon_names and core_override is not None:
         # The override is the way to name a folder detection skips; it must be a real folder.
-        _check_folder("addonDir", root, core_override)
-        lib_names = [core_override]
+        lib_names = [_check_folder("addonDir", root, core_override, top_level=True)]
     if core_override in lib_names:
         lib_names.remove(core_override)
         lib_names.insert(0, core_override)

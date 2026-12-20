@@ -290,28 +290,6 @@ class TestLibOverrides(unittest.TestCase):
         self.assertEqual(cp.returncode, C.USAGE)
         self.assertIn("unknown interface number: 99999", cp.stderr)
 
-    def test_bad_spec_dir_exits_usage(self):
-        cases = {
-            3: "specDir must be a folder name",
-            "/etc": "repo-relative",
-            "../x": "repo-relative",
-            "a/../../x": "repo-relative",
-            "nope": "specDir does not exist: nope",
-        }
-        for bad, msg in cases.items():
-            cp = _profile("lib", LIB_FOLDER, {"specDir": bad})
-            self.assertEqual(cp.returncode, C.USAGE, bad)
-            self.assertIn(msg, cp.stderr)
-
-    def test_spec_dir_symlink_out_of_repo_exits_usage(self):
-        root = _helpers.fixture_repo("lib", extra=LIB_FOLDER, commits=[{"message": "x"}])
-        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
-        (root / "out").symlink_to("/tmp")
-        (root / ".claude").mkdir(exist_ok=True)
-        (root / ".claude" / "repo.json").write_text('{"specDir": "out"}', encoding="utf-8")
-        cp = _helpers.run_script("repo_profile.py", "--root", str(root), "--json", cwd=root)
-        self.assertEqual(cp.returncode, C.USAGE)
-        self.assertIn("resolves outside the repo", cp.stderr)
 
 
 class TestLibKindAndPick(unittest.TestCase):
@@ -381,22 +359,118 @@ class TestLibAddonDirOverride(unittest.TestCase):
         self.assertEqual(p["guardPaths"], ["Libs/"])
         self.assertEqual(p["addons"][0]["dir"], "Libs")
 
-    def test_missing_or_bad_folder_exits_usage(self):
-        for bad, msg in {
-            "Nope": "addonDir does not exist: Nope",
-            "../x": "repo-relative",
-            "/etc": "repo-relative",
-        }.items():
-            cp = _profile("lib", LIB_FOLDER, {"addonDir": bad})
-            self.assertEqual(cp.returncode, C.USAGE, bad)
-            self.assertIn(msg, cp.stderr)
-
     def test_addon_repo_with_the_override_stays_as_before(self):
         base = _helpers.json_out(_profile("addon_full", None, {"addonDir": "Addon"}))
         self.assertEqual(base["guardPaths"], ["Addon/"])
         self.assertEqual(base["addons"][0]["toc"], "Addon/Addon.toc")
         cp = _profile("addon_full", None, {"addonDir": "Missing"})
         self.assertEqual(cp.returncode, 0, cp.stderr)
+
+
+
+def _forms_repo(name, repo_json):
+    """A lib (or addon) repo with the folders the path-form tests name."""
+    root = _helpers.fixture_repo(name, extra={**LIB_FOLDER, "LibThing/sub/x.lua": "\n",
+        "Libs/lib.xml": "<Ui/>\n", "spec/sub/a.lua": "\n", "afile": "x\n",
+        ".hidden/h.lua": "\n"}, commits=[{"message": "x"}])
+    (root / "outlink").symlink_to("/tmp")
+    (root / "inlink").symlink_to("LibThing/sub")
+    (root / ".claude").mkdir(exist_ok=True)
+    (root / ".claude" / "repo.json").write_text(json.dumps(repo_json), encoding="utf-8")
+    cp = _helpers.run_script("repo_profile.py", "--root", str(root), "--json", cwd=root)
+    shutil.rmtree(root, ignore_errors=True)
+    return cp
+
+
+# value -> None for an error, else the expected guardPaths (addonDir) or specDir.
+ADDON_DIR_FORMS = {
+    ".": None,
+    "": None,
+    "LibThing": ["LibThing/"],
+    "LibThing/": None,
+    "./LibThing": None,
+    "LibThing/sub": None,
+    "../LibThing": None,
+    "/tmp": None,
+    "outlink": None,  # symlink to a folder outside the repo
+    "inlink": ["inlink/"],  # symlink to a folder inside the repo
+    "afile": None,  # a file
+    "LibThing ": None,
+    "LibThing\\": None,
+    "libthing": None,  # case variant: the override is exact, only name matching ignores case
+    "spec": None,
+    "LibThing_spec": None,
+    "Libs": ["Libs/"],
+    ".hidden": None,
+    "missing": None,
+}
+
+SPEC_DIR_FORMS = {
+    ".": None,
+    "": None,
+    "spec": "spec",
+    "spec/": None,
+    "./spec": None,
+    "spec/sub": "spec/sub",  # nested is fine for a spec folder
+    "../spec": None,
+    "/tmp": None,
+    "outlink": None,
+    "inlink": "inlink",
+    "afile": None,
+    "spec ": None,
+    "spec\\": None,
+    "Spec": None,
+    "Libs": "Libs",
+    "LibThing_spec": "LibThing_spec",
+    "missing": None,
+}
+
+
+class TestPathForms(unittest.TestCase):
+    def test_addon_dir_forms_in_a_lib_repo(self):
+        for value, want in ADDON_DIR_FORMS.items():
+            with self.subTest(addonDir=value):
+                cp = _forms_repo("lib", {"addonDir": value})
+                if want is None:
+                    self.assertEqual(cp.returncode, C.USAGE, cp.stdout)
+                    self.assertIn("addonDir", cp.stderr)
+                    self.assertIn(repr(value), cp.stderr)
+                else:
+                    self.assertEqual(cp.returncode, 0, cp.stderr)
+                    p = _helpers.json_out(cp)
+                    self.assertEqual(p["guardPaths"], want)
+                    self.assertEqual(p["addonDir"], value)
+                    self.assertEqual(p["addons"][0]["dir"], value)
+
+    def test_spec_dir_forms(self):
+        for value, want in SPEC_DIR_FORMS.items():
+            with self.subTest(specDir=value):
+                cp = _forms_repo("lib", {"specDir": value})
+                if want is None:
+                    self.assertEqual(cp.returncode, C.USAGE, cp.stdout)
+                    self.assertIn("specDir", cp.stderr)
+                else:
+                    self.assertEqual(cp.returncode, 0, cp.stderr)
+                    p = _helpers.json_out(cp)
+                    self.assertEqual(p["specDir"], want)
+                    self.assertEqual(p["addons"][0]["specDir"], want)
+
+    def test_addon_dir_forms_in_a_toc_repo_are_not_validated(self):
+        base = _helpers.json_out(_forms_repo("addon_full", {}))
+        for value in ADDON_DIR_FORMS:
+            with self.subTest(addonDir=value):
+                cp = _forms_repo("addon_full", {"addonDir": value})
+                self.assertEqual(cp.returncode, 0, cp.stderr)
+                self.assertEqual(_helpers.json_out(cp)["guardPaths"], base["guardPaths"])
+
+    def test_spec_dir_forms_in_a_toc_repo_are_validated(self):
+        # LibThing_spec exists only in the lib fixture.
+        for value, want in SPEC_DIR_FORMS.items():
+            if value == "LibThing_spec":
+                continue
+            with self.subTest(specDir=value):
+                cp = _forms_repo("addon_full", {"specDir": value})
+                self.assertEqual(cp.returncode == 0, want is not None, cp.stderr)
 
 
 class TestGoTool(unittest.TestCase):

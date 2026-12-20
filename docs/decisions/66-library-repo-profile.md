@@ -22,4 +22,9 @@
 **Round 2 amendments.**
 - In a repo with no toc addon, `addonDir` in `.claude/repo.json` must name an existing repo-relative folder (the `specDir` checks) and then sets `addonDir`, `guardPaths` and the `addons` entry, so it works for several unnamed candidates and embeds-named folders; otherwise `USAGE`. A repo with a toc keeps its earlier handling of the key.
 - The known-flavor check on `flavors` applies to every repo kind, not only libraries; it is not loosened, so a toc-less repo cannot declare an unreleased or unknown band.
-- Side effect outside libraries: a repo with no addon folder, a plain `spec/` and a Makefile `test` target now has `has.tests` true and `kind` `lib` instead of `unknown`, because `spec/` counts as a spec folder.
+- Side effect outside libraries: any repo with a plain `spec/` and a Makefile `test` target, a repo with a toc addon included, now has `has.tests` true where it was false (the rule counts `spec/` as a spec folder). In a repo with no addon folder, `kind` becomes `lib` instead of `unknown`. With a toc addon, `kind`, `specDir` and `checks` are unchanged.
+
+**Round 3 amendments.**
+- In a toc-less lib repo, `addonDir` names one visible top-level folder, exactly as spelled: no `.`, empty, `./X`, `X/`, `X/Y`, `..`, absolute, backslash or edge-space form, no spec folder (`spec`, `*_spec`; use `specDir`), no file, no symlink leaving the repo. A symlink to a folder inside the repo is accepted. Case variants are not matched: the override is exact (only the repo-name match in detection ignores case). `guardPaths` and the `addons` entry use only the validated name.
+- `specDir` uses the same checks except that it may be a nested path (`spec/unit`) and may name an embeds-style folder. It is validated for every repo kind, as a new key.
+- `addonDir` in a repo with a toc addon is not validated, as on main.
