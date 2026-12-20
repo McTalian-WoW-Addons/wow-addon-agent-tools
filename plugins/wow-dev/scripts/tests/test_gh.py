@@ -298,6 +298,17 @@ class RateLimitTests(GhTestCase):
         self.assertIn("wait a few minutes", str(exc))
         self.assertEqual(len(runner.calls), 1)
 
+    def test_429_without_retry_after_has_no_reset(self):
+        self.fake((1, "gh: Too Many Requests (HTTP 429)"))
+        exc = self.raises("", lambda: _gh.whoami())
+        self.assertEqual((exc.kind, exc.reset), ("secondary", None))
+
+    def test_429_with_retry_after_carries_the_reset(self):
+        self.fake((1, "gh: Too Many Requests (HTTP 429)\nRetry-After: 60"))
+        with mock.patch.object(_gh.time, "time", return_value=1800000000):
+            exc = self.raises("", lambda: _gh.whoami())
+        self.assertEqual((exc.kind, exc.reset, exc.reset_at), ("secondary", 1800000060, "2027-01-15T08:01:00Z"))
+
     def test_a_failed_reset_lookup_still_raises_without_a_reset(self):
         self.fake((1, "gh: API rate limit exceeded (HTTP 403)"), (1, "boom"))
         self.assertIsNone(self.raises("", lambda: _gh.whoami()).reset)

@@ -14,9 +14,11 @@ from __future__ import annotations
 import base64
 import datetime
 import json
+import re
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.parse
 from pathlib import Path
 from typing import Callable
@@ -66,6 +68,10 @@ def _iso(epoch: int | None) -> str | None:
     return datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+# A Retry-After header, when gh's output includes it: seconds to wait.
+_RETRY_AFTER = re.compile(r"retry-after\W+(\d+)", re.IGNORECASE)
+
+
 def _rate_kind(argv: list[str], stderr: str) -> str | None:
     text = stderr.lower()
     if "secondary rate limit" in text or "abuse detection" in text or "(http 429)" in text:
@@ -94,7 +100,11 @@ def _call(argv: list[str]) -> str:
     if proc.returncode != 0:
         kind = _rate_kind(argv, proc.stderr)
         if kind:
-            reset = None if kind == "secondary" else (rate_limit().get("graphql" if kind == "graphql" else "core") or {}).get("reset")
+            wait = _RETRY_AFTER.search(proc.stderr)
+            if wait:
+                reset = int(time.time()) + int(wait.group(1))
+            else:
+                reset = None if kind == "secondary" else (rate_limit().get("graphql" if kind == "graphql" else "core") or {}).get("reset")
             raise RateLimitError(argv, proc.returncode, proc.stderr, kind, reset)
         raise GhError(argv, proc.returncode, proc.stderr)
     return proc.stdout

@@ -170,6 +170,8 @@ def start(number: int, unattended: bool = False, max_rounds: int = ROUND_CAP) ->
             _gh.delete_comment(posted["id"])
         except _gh.GhError as failed:
             why = f"{failed.stderr.strip()}; round comment {posted['id']} is still there and counts toward the cap"
+            if isinstance(failed, _gh.RateLimitError):
+                raise _gh.RateLimitError(failed.argv, failed.returncode, why, failed.kind, failed.reset) from exc
             raise _gh.GhError(failed.argv, failed.returncode, why) from exc
         raise
     return result | {"round": used + 1, "comment": posted["id"], "items": found}

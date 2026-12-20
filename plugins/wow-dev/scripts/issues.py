@@ -59,7 +59,7 @@ def _gh_ok(call, *args):
 
 
 def _error_text(exc: "_gh.GhError") -> str:
-    return exc.stderr.strip() or f"gh exited {exc.returncode}"
+    return str(exc) if isinstance(exc, _gh.RateLimitError) else exc.stderr.strip() or f"gh exited {exc.returncode}"
 
 
 def _parse_repo(text: str) -> str:

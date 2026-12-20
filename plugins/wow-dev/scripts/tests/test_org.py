@@ -345,10 +345,6 @@ class TrackTests(unittest.TestCase):
         self.assertEqual(self.path.read_text(encoding="utf-8"), "{")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class QuotaTests(unittest.TestCase):
     def cli(self, remaining: int, *args: str) -> tuple[int, dict, str]:
         rate = {"resources": {"graphql": {"limit": 5000, "remaining": remaining, "reset": 1800000000}}}
@@ -375,3 +371,7 @@ class QuotaTests(unittest.TestCase):
 
         with mock.patch.object(_gh, "RUNNER", runner), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(org.main(["quota"]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
