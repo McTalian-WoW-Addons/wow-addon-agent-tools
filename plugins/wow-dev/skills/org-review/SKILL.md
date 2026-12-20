@@ -53,6 +53,7 @@ Any other session is **running**.
 4. `--pr` is the pick. Otherwise ask with `AskUserQuestion` (`multiSelect`); with one row to offer, or more than four, ask for the numbers in chat.
 5. For each pick, one at a time. Refuse it, saying why, when any of these holds:
    - three tracked sessions are running;
+   - `run org.py quota --live <running count>` fails: say the quota left and `resetAt`, and start no more sessions;
    - a tracked session for this repo and PR is running;
    - `run org.py needs --repo O/R --pr <n>`, run again now, does not show both the picked `needs` and `dispatchable`.
 

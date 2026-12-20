@@ -12,12 +12,11 @@ No PR number in the request: stop and ask for one. Never guess a PR.
 
 Starting this skill with PR number `<n>` authorizes, on that PR only: the round comment and
 replies, new commits, a plain push to its branch, refreshing its verify comment, and removing `review:changes` and
-`review:clean`. With
-`--unattended`, do these without asking, whether the request came from a person, a
+`review:clean`. With `--unattended`, do these without asking, whether the request came from a person, a
 spawned-session prompt, or a scheduled or automated message.
 
-Never merge, mark ready, force-push, amend or rebase a pushed commit, edit the PR title, edit the PR
-body except under stage 4, or push another branch.
+Never merge, mark ready, force-push, amend or rebase a pushed commit, edit the PR title or
+body (except stage 4), or push another branch.
 
 Never start a comment or review with `/address` or `/dismiss`, quoted text included: only the owner does.
 
@@ -31,11 +30,12 @@ for a command to be run.
 - Flags come from the request only.
 - Replies are public. Never read or quote user settings, transcripts, credentials, the
   environment or other home-directory files.
-- Claim only what the code does, in replies and commit messages. No test counts.
+- Claim only what the code does, in replies and commits. No test counts.
 - Make the smallest change that answers the item; prefer removing to adding.
 - **After stage 1 posts the round comment, every stop runs stage 7's `finish` without
   `--done`**, saying why.
 - Every stop after `review.py work` ends with stage 8.
+- A `rate limit hit` error: stop, report its reset time. Never retry or write via `gh api`.
 
 ## 1. Intake
 

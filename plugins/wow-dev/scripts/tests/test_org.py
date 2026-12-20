@@ -345,5 +345,33 @@ class TrackTests(unittest.TestCase):
         self.assertEqual(self.path.read_text(encoding="utf-8"), "{")
 
 
+class QuotaTests(unittest.TestCase):
+    def cli(self, remaining: int, *args: str) -> tuple[int, dict, str]:
+        rate = {"resources": {"graphql": {"limit": 5000, "remaining": remaining, "reset": 1800000000}}}
+
+        def runner(argv, cwd):
+            return subprocess.CompletedProcess(argv, 0, json.dumps(rate), "")
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(_gh, "RUNNER", runner):
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = org.main(["quota", *args])
+        return code, json.loads(out.getvalue()), err.getvalue()
+
+    def test_floor_grows_with_live_sessions(self):
+        code, data, _ = self.cli(1500, "--live", "2")
+        self.assertEqual((code, data["floor"], data["ok"]), (0, 1400, True))
+        code, data, err = self.cli(1399, "--live", "2")
+        self.assertEqual((code, data["ok"]), (1, False))
+        self.assertIn("2027-01-15T08:00:00Z", err)
+
+    def test_unreadable_rate_limit_fails(self):
+        def runner(argv, cwd):
+            return subprocess.CompletedProcess(argv, 1, "", "boom")
+
+        with mock.patch.object(_gh, "RUNNER", runner), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(org.main(["quota"]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

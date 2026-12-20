@@ -180,6 +180,13 @@ class TestCreate(_Base):
         self.assertIn("label 'x' not found", err)
         self.assertEqual(len(self.gh.calls), 1)
 
+    def test_rate_limit_reaches_the_user_with_its_reset_time(self):
+        self.gh.on(lambda a: a[:2] == ["issue", "create"], stderr="gh: API rate limit exceeded (HTTP 403)", code=1)
+        self.gh.on(lambda a: a[:3] == ["api", "rate_limit"], stdout='{"resources": {"core": {"reset": 1800000000}}}')
+        code, _, err = self.create()
+        self.assertEqual(code, 1)
+        self.assertIn("rate limit hit (resets at 2027-01-15T08:00:00Z)", err)
+
     def test_bad_title_refused_before_any_gh_call(self):
         code, _, err = self.create("--create-labels", "--label", "x", title="Add a thing")
         self.assertEqual(code, 2)
