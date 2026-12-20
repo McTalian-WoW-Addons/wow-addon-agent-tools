@@ -63,19 +63,44 @@ def _find_addon_dirs(root: Path) -> list[str]:
     return candidates
 
 
+EMBEDS_DIRS = {
+    "lib", "libs", "library", "libraries", "embeds", "embed", "vendor", "external",
+    "tool", "tools", "script", "scripts",
+}
+
+
 def _find_lib_dirs(root: Path) -> list[str]:
-    """Every top-level ``<Name>/`` holding ``<Name>.lua`` or ``lib.xml`` and no ``<Name>.toc``."""
+    """Candidate library folders: ``<Name>/`` holding ``<Name>.lua`` or ``lib.xml``, no toc.
+
+    Spec and embeds-style folders never qualify. The folder named like the repo (its
+    directory name or the ``package-as`` of ``.pkgmeta``) comes first. With no such
+    folder, a lone candidate is the library; several give none, since the first in
+    sorted order would be a guess.
+    """
     found = []
     for child in sorted(root.iterdir()):
         if not child.is_dir() or child.name.startswith("."):
             continue
         if child.name == "spec" or child.name.endswith("_spec"):
             continue
+        if child.name.lower() in EMBEDS_DIRS:
+            continue
         if (child / f"{child.name}.toc").is_file():
             continue
         if (child / f"{child.name}.lua").is_file() or (child / "lib.xml").is_file():
             found.append(child.name)
-    return found
+    wanted = {root.name.lower()}
+    try:
+        pkgmeta = (root / ".pkgmeta").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        pkgmeta = ""
+    m = re.search(r"^package-as:\s*(\S+)\s*$", pkgmeta, re.MULTILINE)
+    if m:
+        wanted.add(m.group(1).lower())
+    named = [n for n in found if n.lower() in wanted]
+    if named:
+        return named + [n for n in found if n not in named]
+    return found if len(found) == 1 else []
 
 
 def _parse_make_targets(makefile_path: Path) -> list[str]:
@@ -196,12 +221,26 @@ def _load_override(root: Path) -> dict:
             C.die(f"unknown key in {C.PROFILE_REL}: {key}", C.USAGE)
     if "flavors" in obj:
         nums = obj["flavors"]
-        if not isinstance(nums, list) or not all(
-            isinstance(n, int) and not isinstance(n, bool) for n in nums
+        if not isinstance(nums, list) or not nums or not all(
+            isinstance(n, int) and not isinstance(n, bool) and n > 0 for n in nums
         ):
-            C.die(f"{C.PROFILE_REL}: flavors must be a list of interface numbers", C.USAGE)
-    if "specDir" in obj and not _is_text(obj["specDir"]):
-        C.die(f"{C.PROFILE_REL}: specDir must be a folder name", C.USAGE)
+            C.die(
+                f"{C.PROFILE_REL}: flavors must be a non-empty list of positive interface numbers",
+                C.USAGE,
+            )
+        for n in nums:
+            if C.flavor_for(n)["band"] is None:
+                C.die(f"{C.PROFILE_REL}: flavors lists an unknown interface number: {n}", C.USAGE)
+    if "specDir" in obj:
+        spec = obj["specDir"]
+        if not _is_text(spec):
+            C.die(f"{C.PROFILE_REL}: specDir must be a folder name", C.USAGE)
+        if Path(spec).is_absolute() or ".." in Path(spec).parts:
+            C.die(f"{C.PROFILE_REL}: specDir must be repo-relative, with no ..: {spec}", C.USAGE)
+        if not (root / spec).resolve().is_relative_to(root.resolve()):
+            C.die(f"{C.PROFILE_REL}: specDir resolves outside the repo: {spec}", C.USAGE)
+        if not (root / spec).is_dir():
+            C.die(f"{C.PROFILE_REL}: specDir does not exist: {spec}", C.USAGE)
     return obj
 
 
@@ -324,11 +363,12 @@ def build_profile(root: Path) -> dict:
         spec_dir = generic_spec_dir
 
     # A library has no toc: a folder holding <Name>.lua or lib.xml stands in for the addon dir.
-    lib_names = _find_lib_dirs(root) if kind == "lib" else []
+    lib_mode = kind == "lib" or overrides.get("kind") == "lib"
+    lib_names = _find_lib_dirs(root) if lib_mode and not addon_names else []
     if core_override in lib_names:
         lib_names.remove(core_override)
         lib_names.insert(0, core_override)
-    if lib_names:
+    if lib_names and (core_override is None or core_override in lib_names):
         addon_dir = lib_names[0]
         addons = [_lib_entry(lib_names[0], spec_dir)]
 
@@ -350,7 +390,7 @@ def build_profile(root: Path) -> dict:
 
     ci = _detect_ci(root)
 
-    if kind == "addon" or (kind == "lib" and addons):
+    if kind == "addon" or (lib_mode and addons and not addon_names):
         guard_paths = [f"{a['dir']}/" for a in addons]
     elif kind == "go-tool":
         guard_paths = ["cmd/", "internal/", "go.mod", "go.sum"]

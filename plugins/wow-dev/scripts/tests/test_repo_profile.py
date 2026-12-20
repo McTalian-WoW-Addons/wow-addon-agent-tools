@@ -262,12 +262,17 @@ class TestLibOverrides(unittest.TestCase):
         self.assertEqual(p["specDir"], "LibThing_spec")
 
     def test_spec_dir_override_reaches_the_entry(self):
-        p = _helpers.json_out(_profile("lib", LIB_FOLDER, {"specDir": "tests"}))
+        extra = {**LIB_FOLDER, "tests/a_spec.lua": "\n"}
+        p = _helpers.json_out(_profile("lib", extra, {"specDir": "tests"}))
         self.assertEqual(p["specDir"], "tests")
         self.assertEqual(p["addons"][0]["specDir"], "tests")
 
     def test_addon_dir_override_names_the_lib_folder(self):
         extra = {**LIB_FOLDER, "Other/Other.lua": "\n"}
+        p = _helpers.json_out(_profile("lib", extra, {"addonDir": "Other"}))
+        self.assertEqual(p["addons"][0]["dir"], "Other")
+        p = _helpers.json_out(_profile("lib", LIB_FOLDER, {"addonDir": "Libs"}))
+        self.assertEqual(p["addonDir"], "Libs")
         p = _helpers.json_out(_profile("lib", extra, {"addonDir": "Other"}))
         self.assertEqual(p["addonDir"], "Other")
         self.assertEqual(p["addons"][0]["dir"], "Other")
@@ -278,14 +283,90 @@ class TestLibOverrides(unittest.TestCase):
         self.assertEqual(p["addons"][0]["interfaces"], [11509])
 
     def test_bad_flavors_exit_usage(self):
-        for bad in ("11509", ["classic_era"], [True]):
+        for bad in ("11509", ["classic_era"], [True], [], [-11509], [0]):
             cp = _profile("lib", LIB_FOLDER, {"flavors": bad})
             self.assertEqual(cp.returncode, C.USAGE, bad)
-            self.assertIn("flavors must be a list of interface numbers", cp.stderr)
+            self.assertIn("flavors must be a non-empty list of positive interface", cp.stderr)
+
+    def test_unknown_flavor_number_names_it(self):
+        cp = _profile("lib", LIB_FOLDER, {"flavors": [11509, 99999]})
+        self.assertEqual(cp.returncode, C.USAGE)
+        self.assertIn("unknown interface number: 99999", cp.stderr)
 
     def test_bad_spec_dir_exits_usage(self):
-        cp = _profile("lib", LIB_FOLDER, {"specDir": 3})
+        cases = {
+            3: "specDir must be a folder name",
+            "/etc": "repo-relative",
+            "../x": "repo-relative",
+            "a/../../x": "repo-relative",
+            "nope": "specDir does not exist: nope",
+        }
+        for bad, msg in cases.items():
+            cp = _profile("lib", LIB_FOLDER, {"specDir": bad})
+            self.assertEqual(cp.returncode, C.USAGE, bad)
+            self.assertIn(msg, cp.stderr)
+
+    def test_spec_dir_symlink_out_of_repo_exits_usage(self):
+        root = _helpers.fixture_repo("lib", extra=LIB_FOLDER, commits=[{"message": "x"}])
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        (root / "out").symlink_to("/tmp")
+        (root / ".claude").mkdir(exist_ok=True)
+        (root / ".claude" / "repo.json").write_text('{"specDir": "out"}', encoding="utf-8")
+        cp = _helpers.run_script("repo_profile.py", "--root", str(root), "--json", cwd=root)
         self.assertEqual(cp.returncode, C.USAGE)
+        self.assertIn("resolves outside the repo", cp.stderr)
+
+
+class TestLibKindAndPick(unittest.TestCase):
+    def test_kind_override_lib_triggers_detection(self):
+        # No tests, so the kind is detected as unknown; the override makes it a lib.
+        root = _helpers.fixture_repo("lib", extra=LIB_FOLDER, commits=[{"message": "x"}])
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        for name in ("Makefile", ".busted"):
+            (root / name).unlink(missing_ok=True)
+        shutil.rmtree(root / "LibThing_spec")
+        (root / ".claude").mkdir(exist_ok=True)
+        (root / ".claude" / "repo.json").write_text('{"kind": "lib"}', encoding="utf-8")
+        p = _helpers.json_out(
+            _helpers.run_script("repo_profile.py", "--root", str(root), "--json", cwd=root)
+        )
+        self.assertEqual(p["kind"], "lib")
+        self.assertEqual(p["addonDir"], "LibThing")
+        self.assertEqual(p["guardPaths"], ["LibThing/"])
+        self.assertEqual(p["addons"][0]["dir"], "LibThing")
+
+    def test_kind_override_lib_leaves_an_addon_repo_alone(self):
+        base = _helpers.json_out(_profile("addon_full"))
+        p = _helpers.json_out(_profile("addon_full", None, {"kind": "lib"}))
+        self.assertEqual(p["addons"], base["addons"])
+        self.assertEqual(p["addonDir"], base["addonDir"])
+        self.assertEqual(p["guardPaths"], base["guardPaths"])
+
+    def test_embeds_folder_is_never_the_library(self):
+        extra = {"Libs/lib.xml": "<Ui/>\n", "Libs/Libs.lua": "\n", "tools/lib.xml": "\n"}
+        p = _helpers.json_out(_profile("lib", extra))
+        self.assertIsNone(p["addonDir"])
+        self.assertEqual(p["addons"], [])
+        self.assertEqual(p["guardPaths"], [])
+
+    def test_embeds_beside_the_library(self):
+        extra = {**LIB_FOLDER, "Libs/lib.xml": "<Ui/>\n"}
+        self.assertEqual(_helpers.json_out(_profile("lib", extra))["addonDir"], "LibThing")
+
+    def test_several_candidates_without_a_name_match_give_none(self):
+        extra = {**LIB_FOLDER, "Other/Other.lua": "\n"}
+        p = _helpers.json_out(_profile("lib", extra))
+        self.assertIsNone(p["addonDir"])
+
+    def test_package_as_picks_among_candidates(self):
+        extra = {
+            **LIB_FOLDER,
+            "Other/Other.lua": "\n",
+            ".pkgmeta": "package-as: Other\n\nignore:\n  - spec\n",
+        }
+        p = _helpers.json_out(_profile("lib", extra))
+        self.assertEqual(p["addonDir"], "Other")
+        self.assertEqual(p["guardPaths"], ["Other/"])
 
 
 class TestGoTool(unittest.TestCase):
