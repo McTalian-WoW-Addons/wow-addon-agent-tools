@@ -166,6 +166,15 @@ class RealPluginTests(unittest.TestCase):
         self.assertEqual(check_workflow_models(PLUGIN_DIR), [])
 
 
+class SecurityPathspecTests(unittest.TestCase):
+    def test_diff_pathspecs_are_the_roster_globs(self) -> None:
+        text = (PLUGIN_DIR / "agents" / "security-reviewer.md").read_text(encoding="utf-8")
+        specs = re.findall(r"':\(glob\)([^']+)'", text)
+        rows = review.parse_reviewers((PLUGIN_DIR / "ROSTER.md").read_text(encoding="utf-8"))
+        globs = next(r["globs"] for r in rows if r["name"] == "security-reviewer")
+        self.assertEqual(specs, globs)
+
+
 class ReviewerLineTests(unittest.TestCase):
     def parse(self, *lines: str) -> list[dict]:
         return review.parse_reviewers("\n".join(["## Reviewers", "Intro.", *lines, "## Verifiers"]))

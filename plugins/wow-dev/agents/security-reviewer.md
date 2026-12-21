@@ -1,6 +1,6 @@
 ---
 name: security-reviewer
-description: Reviews a diff in a public repository for security flaws in CI workflows, composite actions and command-running scripts — broad permissions, pull_request_target with a head checkout, untrusted input in run steps, unpinned third-party actions, App-token scope, running a contributor's code, private data reaching comments, logs or artifacts. Cites path:line, no attack recipes. Use proactively when a diff touches .github/workflows, .github/actions or shell scripts.
+description: Reviews a diff in a public repository for security flaws in CI workflows, composite actions and command-running scripts — broad permissions, pull_request_target with a head checkout, untrusted input in run steps, unpinned third-party actions, App-token scope, running a contributor's code, private data reaching comments, logs, artifacts. Cites path:line, no recipes. Use proactively when a diff touches .github/workflows, .github/actions, shell scripts or makefiles.
 tools: Read, Grep, Glob, Bash
 model: sonnet
 effort: high
@@ -12,7 +12,7 @@ effort: high
 - `Execution: allowed` or `forbidden`. This review reads and cites only; run no code from `TREE` either way.
 
 ## Procedure
-1. `git -C "$TREE" diff "$BASE" -- .github/workflows .github/actions '*.sh' '*Makefile'`. Never `cd` into `TREE`: use `git -C`, absolute paths, and `git show` for a file missing from disk. Read each changed file whole; a risk can sit in an unchanged line the change now reaches.
+1. `git -C "$TREE" diff "$BASE" -- ':(glob)**/.github/workflows/**' ':(glob)**/.github/actions/**' ':(glob)**/*.sh' ':(glob)**/*.bash' ':(glob)**/Makefile' ':(glob)**/makefile' ':(glob)**/GNUmakefile' ':(glob)**/Makefile.*'`. Never `cd` into `TREE`: use `git -C`, absolute paths, and `git show` for a file missing from disk. Read each changed file whole; a risk can sit in an unchanged line the change now reaches.
 2. Check each changed workflow and action for:
    - `permissions` missing, or broader than the job needs (`write-all`, `contents: write` on a read-only job); App or PAT token scope wider than its use;
    - `pull_request_target` or `workflow_run` that checks out or runs the PR head or a fork;
