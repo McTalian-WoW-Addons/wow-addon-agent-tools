@@ -749,6 +749,53 @@ class TestGuardGaps(PublishedRepoTestCase):
             root, "env -S '' -- git push origin feature/test", "env -S '' -i git status", "env -S ''", "env -S '' --"
         )
 
+    def test_env_options_are_skipped_by_one_table(self):
+        root = self._ahead_repo()
+        push = "git push -f origin main"
+        forms = (
+            "-iu X", "-P DIR", "-a NAME", "-i -u X", "-uX", "-iuX", "-0", "-v", "-vi", "-ia NAME", "-iC /", "-iPDIR",
+            "--ignore-environment", "--null", "--debug", "--unset=X", "--unset X", "--chdir=/", "--argv0=NAME",
+            "--argv0 NAME", "--ignore-env", "--unset=X --debug", "--block-signal", "--block-signal=PIPE",
+            "--default-signal=PIPE", "--ignore-signal", "--list-signal-handling", "--env0-from=FILE", "-", "-i -",
+            "-i -- FOO=1", "-iu X -a NAME -v FOO=1",
+        )
+        for form in forms:
+            self.assertBlocks(root, "R10", f"env {form} {push}", f"sudo env {form} {push}", f"bash -c 'env {form} {push}'")
+        self.assertBlocks(root, "R10", f"sudo -u root env -iu X {push}", f"env -iu X env -a NAME {push}")
+        self.assertBlocks(root, "R2", "env -iu X git commit --no-verify -m x", "env -a NAME git commit -n -m x")
+        self.assertBlocks(root, "R7", "env -iu X gh pr create --fill", "env -P DIR gh pr create --fill")
+
+    def test_env_with_an_unknown_option_blocks_a_guarded_command(self):
+        root = self._ahead_repo()
+        for option in ("-Z", "-iZ", "--bogus", "--ign", "-i-"):
+            self.assertBlocks(
+                root,
+                "R11",
+                f"env {option} git push -f origin main",
+                f"sudo env {option} git push origin feature/test",
+                f"env {option} git commit -m x",
+                f"env {option} gh pr create --fill",
+            )
+        self.assertAllows(root, "env -Z ls", "env --bogus make test", "env -Z")
+
+    def test_env_options_do_not_block_other_commands(self):
+        root = self._ahead_repo()
+        self.assertAllows(
+            root,
+            "env -iu X git push origin feature/test",
+            "env -P DIR git push origin feature/test",
+            "env -a NAME git push origin feature/test",
+            "env --unset=X --argv0=NAME git push origin feature/test",
+            "env -i",
+            "env -iu X",
+            "env FOO=1 ls",
+            "env FOO=1 make test",
+            "env -u X -a NAME ls",
+            "env -iu X git status",
+            "env -iu X git push -n -f origin main",
+            "sudo env -iu X git push origin feature/test",
+        )
+
     def test_every_listed_wrapper_is_looked_into(self):
         root = self._ahead_repo()
         for shell in ("zsh", "dash", "ksh", "ash"):

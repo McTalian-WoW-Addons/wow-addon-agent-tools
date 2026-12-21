@@ -111,14 +111,73 @@ def _program_name(word: str) -> str:
     return word.rsplit("/", 1)[-1]
 
 
+# `env` options (GNU coreutils; `-P` is BSD's). Short ones may be combined (`-iu X`);
+# a value is attached (`-uX`) or the next word. Long ones may be shortened to a unique prefix.
+_ENV_SHORT_FLAGS = "iv0"
+_ENV_SHORT_VALUES = "aCSuP"
+_ENV_LONG_FLAGS = ("debug", "help", "ignore-environment", "list-signal-handling", "null", "version")
+_ENV_LONG_VALUES = ("argv0", "chdir", "env0-from", "split-string", "unset")
+_ENV_LONG_OPTIONAL = ("block-signal", "default-signal", "ignore-signal")  # value only as `=SIG`
+_ENV_LONG_SHORT = {"argv0": "a", "chdir": "C", "split-string": "S", "unset": "u"}
+
+
+def _parse_env(words: list[str], i: int) -> tuple[int, str | None, str | None, bool]:
+    """Parse the options after `env` at words[i:].
+
+    Returns (index after the options, last `-C` directory, `-S` string, readable).
+    Stops at the `-S` string (the rest is its words). Not readable: an option
+    `env` does not have, or one missing its value.
+    """
+    chdir = split = None
+    while i < len(words) and words[i].startswith("-") and words[i] != "--":
+        word = words[i]
+        i += 1
+        if word == "-":  # a lone `-` implies -i
+            continue
+        if word.startswith("--"):
+            name, eq, value = word[2:].partition("=")
+            names = _ENV_LONG_FLAGS + _ENV_LONG_VALUES + _ENV_LONG_OPTIONAL
+            hits = [n for n in names if n == name] or [n for n in names if n.startswith(name)]
+            if len(hits) != 1:
+                return len(words), chdir, split, False
+            name = hits[0]
+            if name in _ENV_LONG_VALUES:
+                if not eq:
+                    if i >= len(words):
+                        return len(words), chdir, split, False
+                    value, i = words[i], i + 1
+                key = _ENV_LONG_SHORT.get(name)
+            elif eq and name in _ENV_LONG_FLAGS:
+                return len(words), chdir, split, False
+            else:
+                key = None
+        else:
+            key, value = None, ""
+            for j, ch in enumerate(word[1:], 1):
+                if ch in _ENV_SHORT_VALUES:
+                    value = word[j + 1 :]
+                    if not value:
+                        if i >= len(words):
+                            return len(words), chdir, split, False
+                        value, i = words[i], i + 1
+                    key = ch
+                    break
+                if ch not in _ENV_SHORT_FLAGS:
+                    return len(words), chdir, split, False
+        if key == "C":
+            chdir = value
+        elif key == "S":
+            return i, chdir, value, True
+    return i, chdir, split, True
+
+
 def _skip_env_options(words: list[str], i: int) -> int:
     """Return the index after `env`'s options, or the end when they move the
-    command elsewhere (`-C`) or hide it in a string (`-S`)."""
-    while i < len(words) and words[i].startswith("-"):
-        if words[i].startswith(("-C", "-S", "--chdir", "--split-string")):
-            return len(words)
-        i += 2 if words[i] in ("-u", "--unset") else 1
-    return i
+    command elsewhere (`-C`), hide it in a string (`-S`) or are not readable."""
+    end, chdir, split, readable = _parse_env(words, i)
+    if chdir is not None or split is not None or not readable:
+        return len(words)
+    return end + (end < len(words) and words[end] == "--")
 
 
 def _program_args(words: list[str], program: str) -> list[str] | None:
@@ -259,7 +318,7 @@ def _move(here: Path | None, path: str) -> Path | None:
     return None if here is None else here / target
 
 
-def _peel(words: list[str], here: Path | None) -> tuple[int, Path | None, str | None, bool]:
+def _peel(words: list[str], here: Path | None, text: str = "") -> tuple[int, Path | None, str | None, bool]:
     """Skip what precedes the program in *words*.
 
     Returns (index of the program, directory after `env -C` / `sudo -D`, the
@@ -279,25 +338,28 @@ def _peel(words: list[str], here: Path | None) -> tuple[int, Path | None, str | 
         elif name in ("env", "sudo", "doas"):
             wrapped = True
             i += 1
-            while i < len(words) and words[i].startswith("-") and words[i] != "--":
-                opt = words[i]
-                value = words[i + 1] if i + 1 < len(words) else ""
-                if name == "env" and (opt in ("-C", "--chdir") or opt.startswith("--chdir=") or opt.startswith("-C")):
-                    attached = opt.partition("=")[2] if opt.startswith("--") else opt[2:]
-                    here = _move(here, attached or value)
-                    i += 1 if attached else 2
-                elif name == "env" and (opt in ("-S", "--split-string") or opt.startswith(("--split-string=", "-S"))):
-                    attached = opt.partition("=")[2] if opt.startswith("--") else opt[2:]
-                    script = attached or value
-                    i += 1 if attached else 2
+            if name == "env":
+                i, chdir, script, readable = _parse_env(words, i)
+                if not readable:
+                    if _MENTIONS_RE.search(text):
+                        _block(
+                            "R11 blocked: an env option the hook cannot read comes before a command that mentions git push, git commit or gh pr create",
+                            "run the plain command itself, or use only options env documents (-i -0 -v -u -C -S -a)",
+                        )
+                    return len(words), here, None, wrapped
+                if chdir is not None:
+                    here = _move(here, chdir)
+                if script is not None:
                     return i, here, script, wrapped
-                elif name == "env":
-                    i += 2 if opt in ("-u", "--unset") else 1
-                elif opt in _SUDO_DIR_OPTIONS or opt.startswith("--chdir="):
-                    here = _move(here, opt.partition("=")[2] or value)
-                    i += 1 if "=" in opt else 2
-                else:
-                    i += 2 if opt in _SUDO_VALUE_OPTIONS else 1
+            else:
+                while i < len(words) and words[i].startswith("-") and words[i] != "--":
+                    opt = words[i]
+                    value = words[i + 1] if i + 1 < len(words) else ""
+                    if opt in _SUDO_DIR_OPTIONS or opt.startswith("--chdir="):
+                        here = _move(here, opt.partition("=")[2] or value)
+                        i += 1 if "=" in opt else 2
+                    else:
+                        i += 2 if opt in _SUDO_VALUE_OPTIONS else 1
             if i < len(words) and words[i] == "--":
                 i += 1
         else:
@@ -388,7 +450,7 @@ def _expand(words: list[str], here: Path | None, text: str, depth: int):
     """Return (argv, join, directory) for each command *words* really runs:
     unwrapped from sudo/env, a `-c` script or a git alias, with the directory
     of `env -C`. Joins are "" for the first command (the caller's applies)."""
-    index, here, script, wrapped = _peel(words, here)
+    index, here, script, wrapped = _peel(words, here, text)
     if script is not None:
         inner = _script_commands(script, words[index:], here, text, depth, env_split=True)
         return inner or [(words, "", here)]
