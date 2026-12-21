@@ -170,6 +170,10 @@ def start(number: int, unattended: bool = False, max_rounds: int = ROUND_CAP) ->
             _gh.delete_comment(posted["id"])
         except _gh.GhError as failed:
             why = f"{failed.stderr.strip()}; round comment {posted['id']} is still there and counts toward the cap"
+            if isinstance(exc, _gh.RateLimitError):
+                # Keep the first failure: a rate limit is not hidden by a later one.
+                first = f"{exc.stderr.strip()}; then deleting the round comment failed: {why}"
+                raise _gh.RateLimitError(exc.argv, exc.returncode, first, exc.kind, exc.reset) from failed
             if isinstance(failed, _gh.RateLimitError):
                 raise _gh.RateLimitError(failed.argv, failed.returncode, why, failed.kind, failed.reset) from exc
             raise _gh.GhError(failed.argv, failed.returncode, why) from exc

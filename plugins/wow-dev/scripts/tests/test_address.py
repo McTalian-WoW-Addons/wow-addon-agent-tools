@@ -73,6 +73,8 @@ class FakeGh:
             return subprocess.CompletedProcess(argv, 0, "", "")
         if "label" in self.broken and argv[:3] == ["gh", "pr", "edit"]:
             return subprocess.CompletedProcess(argv, 1, "", "HTTP 502")
+        if "readlimited" in self.broken and self.posts and argv[-1].endswith("/pulls/7/reviews"):
+            return subprocess.CompletedProcess(argv, 1, "", "gh: You have exceeded a secondary rate limit. (HTTP 403)")
         if "read" in self.broken and self.posts and argv[-1].endswith("/pulls/7/reviews"):
             return subprocess.CompletedProcess(argv, 1, "", "HTTP 500")
         return subprocess.CompletedProcess(argv, 0, self.reply(argv), "")
@@ -191,6 +193,15 @@ class RoundCapTests(GhCase):
         runner = self.fake([comment(1, "me", report_body(), 1)])
         runner.broken = {"read", "limited"}
         with self.assertRaisesRegex(_gh.RateLimitError, "rate limit hit.*round comment 900 is still there") as ctx:
+            address.start(7)
+        self.assertEqual(ctx.exception.kind, "secondary")
+
+    def test_a_rate_limited_read_survives_a_different_delete_failure(self):
+        runner = self.fake([comment(1, "me", report_body(), 1)])
+        runner.broken = {"readlimited", "delete"}
+        with self.assertRaisesRegex(
+            _gh.RateLimitError, "secondary rate limit.*HTTP 502.*round comment 900 is still there"
+        ) as ctx:
             address.start(7)
         self.assertEqual(ctx.exception.kind, "secondary")
 
