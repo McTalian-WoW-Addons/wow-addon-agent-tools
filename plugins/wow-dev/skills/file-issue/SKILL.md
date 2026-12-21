@@ -78,4 +78,4 @@ uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/issues.py" tree -
 - Create an issue without the owner's OK on the exact draft.
 - Replace a failed link with a body line or a label.
 - Edit or close an existing issue beyond adding the links asked for.
-- On a `rate limit hit` error: stop, report its reset time. Never retry or write via `gh api`.
+- A `rate limit hit` error: stop, report its reset time. Never retry or write via `gh api`.

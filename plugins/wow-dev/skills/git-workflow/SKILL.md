@@ -84,7 +84,7 @@ uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" create --t
   (`verify.py`).
 - `Closes #N` goes in the body only, never the title.
 - Use `--body-file`, never inline `--body`; never `gh pr comment --edit-last`.
-- A `rate limit hit` error from a script or `gh`: stop, report its reset time. Never retry or write via `gh api`.
+- A `rate limit hit` error: stop, report its reset time. Never retry or write via `gh api`.
 
 ## Resolve the locale placeholder
 

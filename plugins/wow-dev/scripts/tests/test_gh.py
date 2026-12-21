@@ -309,6 +309,13 @@ class RateLimitTests(GhTestCase):
             exc = self.raises("", lambda: _gh.whoami())
         self.assertEqual((exc.kind, exc.reset, exc.reset_at), ("secondary", 1800000060, "2027-01-15T08:01:00Z"))
 
+    def test_a_malformed_retry_after_gives_no_reset(self):
+        for value in ("-5", "99999999999999999999999999", "Wed, 21 Oct 2026 07:28:00 GMT", "", "1e3", "٣"):
+            with self.subTest(value=value):
+                self.fake((1, f"gh: Too Many Requests (HTTP 429)\nRetry-After: {value}"))
+                exc = self.raises("", lambda: _gh.whoami())
+                self.assertEqual((exc.kind, exc.reset), ("secondary", None))
+
     def test_a_failed_reset_lookup_still_raises_without_a_reset(self):
         self.fake((1, "gh: API rate limit exceeded (HTTP 403)"), (1, "boom"))
         self.assertIsNone(self.raises("", lambda: _gh.whoami()).reset)
@@ -344,6 +351,20 @@ class ErrorTests(GhTestCase):
             with self.assertRaises(_gh.GhError):
                 _gh.whoami()
 
+
+
+class RateLimitRuleTextTests(unittest.TestCase):
+    RULE = "`rate limit hit` error: stop, report its reset time. Never retry or write via `gh api`."
+
+    def test_the_five_skills_carry_the_same_rule(self):
+        skills = Path(__file__).resolve().parents[2] / "skills"
+        for name in ("file-issue", "address-comments", "git-workflow", "stack-pr", "review-pr"):
+            with self.subTest(skill=name):
+                lines = (skills / name / "SKILL.md").read_text(encoding="utf-8").splitlines()
+                self.assertTrue(
+                    any(line.removeprefix("- ").removeprefix("A ") == self.RULE for line in lines),
+                    f"{name} lacks the rule word for word",
+                )
 
 if __name__ == "__main__":
     unittest.main()

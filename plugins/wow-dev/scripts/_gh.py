@@ -69,7 +69,17 @@ def _iso(epoch: int | None) -> str | None:
 
 
 # A Retry-After header, when gh's output includes it: seconds to wait.
-_RETRY_AFTER = re.compile(r"retry-after\W+(\d+)", re.IGNORECASE)
+_RETRY_AFTER = re.compile(r"retry-after[ \t]*:?[ \t]*(\S*)", re.IGNORECASE)
+_RETRY_AFTER_CAP = 24 * 3600  # a longer wait is not one GitHub sends; treat it as no reset
+
+
+def _retry_after(stderr: str) -> int | None:
+    """Seconds from a ``Retry-After`` line, or None unless it is a plain whole number within the cap."""
+    found = _RETRY_AFTER.search(stderr)
+    if not found or not found.group(1).isascii() or not found.group(1).isdigit():
+        return None
+    seconds = int(found.group(1))
+    return seconds if seconds <= _RETRY_AFTER_CAP else None
 
 
 def _rate_kind(argv: list[str], stderr: str) -> str | None:
@@ -100,9 +110,9 @@ def _call(argv: list[str]) -> str:
     if proc.returncode != 0:
         kind = _rate_kind(argv, proc.stderr)
         if kind:
-            wait = _RETRY_AFTER.search(proc.stderr)
-            if wait:
-                reset = int(time.time()) + int(wait.group(1))
+            wait = _retry_after(proc.stderr)
+            if wait is not None:
+                reset = int(time.time()) + wait
             else:
                 reset = None if kind == "secondary" else (rate_limit().get("graphql" if kind == "graphql" else "core") or {}).get("reset")
             raise RateLimitError(argv, proc.returncode, proc.stderr, kind, reset)
