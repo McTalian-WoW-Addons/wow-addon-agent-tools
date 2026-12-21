@@ -12,7 +12,7 @@ Consumers: **S** = plugin scripts, **M** = model via skills/agents.
 | `.github/workflows/*.yml` | if CI | S | `uses: McTalian-WoW-Addons/wow-build-tools/.github/workflows/<name>.yml` → `ci.{prChecks,releaseChecks,ci,tocUpdater}` |
 | `<Addon>/GameTesting/` | if in-game tests | S | folder in the core addon → `has.ingameTests` |
 | `go.mod` | go-tool | S | kind = `go-tool`; `guardPaths` default `cmd/ internal/ go.mod go.sum` |
-| `.claude/repo.json` | optional | S | Override keys only: `kind`, `addonDir`, `checks` (ordered shell commands replacing detection), `guardPaths` (globs that require checks before commit), `localeVersionStyle` (`"v"` or `""`), `skipChecks` (names to drop, e.g. `all_checks`), `verify` (the one-command in-game check; see Verify contract). Unknown keys are an error. |
+| `.claude/repo.json` | optional | S | Override keys only: `kind`, `addonDir`, `specDir` (spec folder, when not `*_spec/` or `spec/`), `flavors` (interface numbers, e.g. `[11509, 120100]`, expanded like toc interfaces; for a repo with no toc), `checks` (ordered shell commands replacing detection), `guardPaths` (globs that require checks before commit), `localeVersionStyle` (`"v"` or `""`), `skipChecks` (names to drop, e.g. `all_checks`), `verify` (the one-command in-game check; see Verify contract). Unknown keys are an error. |
 | `.claude/settings.json` | yes | harness | `extraKnownMarketplaces` + `enabledPlugins` block (verbatim from `onboard-repo/templates/settings.json`). |
 | `CLAUDE.md` | yes | M | ≤2048 B. Required H2s in order: `## Commands` (only commands that differ from `make help`/plugin defaults, ≤8 lines), `## Conventions` (≤8 imperative one-liners; last line `Full list: docs/agent/conventions.md`), `## Docs` (bullet list `path — when to read`, ≤8 bullets). Optional first line: one-sentence description. No other H2s. |
 | `docs/agent/conventions.md` | yes, every onboarded repo | M | ≤4096 B. H1 + flat bullet list of imperative rules, each ≤160 chars, under H2s. Always `Structure`, `Testing`, `Packaging`; only with Lua source `WoW API`, `Strings`; a repo may add its own (`Scripts`, `Consumer contract`). Read by `lua-feature-builder`, `spec-author`, `lua-convention-reviewer`. |
@@ -52,6 +52,21 @@ An addon folder is any top-level `<Name>/` holding `<Name>/<Name>.toc`; folder n
 - `guardPaths` defaults to one `<dir>/` per addon; a `guardPaths` override replaces the whole list.
 - `warnings` (also printed to stderr by `repo_profile.py`) names a module whose toc lists an interface the core's does not.
 - `i18n.py add|translations|regions` take `--addon <name>`, default the core.
+
+## Library repos
+
+A library has no toc. With `kind` `lib` (detected, or set by the `kind` override), a top-level `<Name>/` holding `<Name>/<Name>.lua` or `<Name>/lib.xml` and no `<Name>.toc` is the library folder. Spec and embeds-style folders (`Libs`, `lib`, `libraries`, `embeds`, `vendor`, `external`, `tools`, `scripts`, any case) never qualify. The folder named like the repo directory or the `.pkgmeta` `package-as` wins; else a lone candidate; else `addonDir` is null. An `addonDir` override picks one existing top-level folder by its exact name (not hidden, not a spec folder, not a symlink, not a path), an embeds-named one included, and sets `guardPaths` and the `addons` entry for it; anything else is a `USAGE` error. In a repo with a toc the override works as before.
+
+- `addonDir` is that folder, `guardPaths` is `["<Name>/"]`, and `addons` has one entry with `toc` and `localeDir` null and `interfaces` `[]`. `toc`, `localeDir` and `has.i18n` stay empty.
+- `specDir` is the first `*_spec/` folder, else a plain `spec/`; `specDir` in `.claude/repo.json` overrides it and must be an existing folder written plainly: `spec` and `spec/unit` pass; `.`, `spec/`, `./spec`, `..`, absolute, empty and NUL forms fail, as does any path with a symlink in it. A failure exits `USAGE` naming the value.
+- A lib repo declares `flavors` in `.claude/repo.json`, because nothing derives them; the list is non-empty and holds known interface numbers only (an unknown one is an error, for a repo of any kind, not only a library). Declare at least two distinct flavors: `flavor-compat-reviewer` stops below two, and the review `flavors>=2` condition fails.
+- `lua-convention-reviewer` runs once `<Name>/` and `specDir` are set; its globs read the `addons` entry.
+- Once `addonDir` or `flavors` is set, `report.py` reports `inGame` true, so review-pr runs its in-game stage for the repo.
+- `docs/agent/conventions.md` in the lib repo states what differs from an addon: no namespace header, no locale table, no toc.
+
+```json
+{"flavors": [11509, 20506, 50504, 120100]}
+```
 
 ## Verify contract
 
