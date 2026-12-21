@@ -17,7 +17,7 @@
 **Round 1 amendments.**
 - A `kind: lib` override runs the same detection as a detected `lib`; a repo with a toc is never re-read as a library.
 - The library folder is the one named like the repo directory or the `.pkgmeta` `package-as`, else the only candidate; embeds-style names (`Libs`, `lib`, `tools`, `vendor` and the like) never qualify, and several unnamed candidates give no `addonDir`. Remaining limit: a library whose folder matches neither the repo name nor `package-as` and sits beside another candidate needs `addonDir` in `.claude/repo.json`; an embeds-named library folder needs it too.
-- `specDir` must be an existing repo-relative folder (no absolute path, no `..`, no symlink out of the repo), and `flavors` a non-empty list of known interface numbers; both fail with `USAGE` rather than yield an `unknown-N` flavor.
+- `specDir` must be an existing repo-relative folder (no absolute path, no `..`, no symlink anywhere in the path), and `flavors` a non-empty list of known interface numbers; both fail with `USAGE` rather than yield an `unknown-N` flavor.
 
 **Round 2 amendments.**
 - In a repo with no toc addon, `addonDir` in `.claude/repo.json` must name an existing repo-relative folder (the `specDir` checks) and then sets `addonDir`, `guardPaths` and the `addons` entry, so it works for several unnamed candidates and embeds-named folders; otherwise `USAGE`. A repo with a toc keeps its earlier handling of the key.
