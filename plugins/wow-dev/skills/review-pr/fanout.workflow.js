@@ -39,7 +39,7 @@ if (A.incrementalRange && !A.mergeBaseHunks && A.reviewers.some((r) => r.surface
 
 const TREE = A.tree
 const BASE = String(A.base).replace(/^origin\//, '')
-const STAND = A.standOnUnsettled || ['code-correctness-reviewer', 'flavor-compat-reviewer', 'localization-reviewer']
+const STAND = A.standOnUnsettled || ['code-correctness-reviewer', 'flavor-compat-reviewer', 'localization-reviewer', 'security-reviewer']
 
 // Literals, so the registration tests can resolve every agentType.
 const REVIEWERS = {
@@ -51,6 +51,8 @@ const REVIEWERS = {
   // Findings name a commit, not a changed line.
   'commit-type-reviewer': { agentType: 'wow-dev:commit-type-reviewer', commits: true },
   'skill-prose-reviewer': { agentType: 'wow-dev:skill-prose-reviewer' },
+  // Its procedure reads whole files: a risk can sit on an unchanged line.
+  'security-reviewer': { agentType: 'wow-dev:security-reviewer', anyLine: true },
 }
 
 const FINDINGS_SCHEMA = {

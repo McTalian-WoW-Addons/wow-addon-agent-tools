@@ -471,6 +471,35 @@ def repos(owner: str) -> list[dict]:
     return [_repo(raw) for raw in _json(argv)]
 
 
+def org_security(org: str) -> list[dict]:
+    """Every repository of *org* from one listing, with its ``security_and_analysis`` block.
+
+    The block is absent for a token without admin rights on a repository; that
+    row carries ``None``. One paginated GET, no per-repository call.
+    """
+    argv = ["gh", "api", "--paginate", f"orgs/{org}/repos?type=all&per_page=100"]
+    rows = []
+    for page in _documents(argv):
+        if not isinstance(page, list):
+            raise GhError(argv, 0, "expected a list of repositories from gh")
+        rows += page
+    if not rows:
+        raise GhError(argv, 0, f"no repositories listed for {org}")
+    out = []
+    for r in rows:
+        if not isinstance(r, dict) or not isinstance(r.get("full_name"), str):
+            raise GhError(argv, 0, "a repository row has no full_name")
+        out.append(
+            {
+                "repo": r["full_name"],
+                "isArchived": bool(r.get("archived")),
+                "private": bool(r.get("private")),
+                "security": r.get("security_and_analysis"),
+            }
+        )
+    return out
+
+
 def repo_info(repo: str) -> dict:
     return _repo(_json(["gh", "repo", "view", repo, "--json", _REPO_FIELDS]))
 
