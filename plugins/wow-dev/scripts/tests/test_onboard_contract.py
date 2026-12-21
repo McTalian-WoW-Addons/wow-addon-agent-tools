@@ -19,17 +19,23 @@ def read():
 
 
 def section4(skill):
-    m = re.search(r"^## 4\. .*?(?=^## 5\. )", skill, re.M | re.S)
+    m = re.search(r"^## 4\. .*?(?=^## |\Z)", skill, re.M | re.S)
     return m.group(0) if m else ""
+
+
+def flat(text):
+    return re.sub(r"\s+", " ", text)
 
 
 def bullets(section):
     return [re.sub(r"\s*\n\s+", " ", b).strip()
-            for b in re.findall(r"^- .*(?:\n[ ]+\S.*)*", section, re.M)]
+            for b in re.findall(r"^[-*] .*(?:\n[ ]+\S.*)*", section, re.M)]
 
 
 def skill_rule(skill):
     sec = section4(skill)
+    if not sec:
+        return None
     out = {"always": None, "lua": None, "lua_drop": False, "limits": None,
            "placeholder": False, "ask": False, "optout": []}
     for b in bullets(sec):
@@ -48,9 +54,9 @@ def skill_rule(skill):
             out["placeholder"] = True
         if re.search(r"\bask\b", b, re.I) and "Consumer contract" in b:
             out["ask"] = True
-        if re.search(r"\b(skip|omit|drop|leave out|ignore)\b", b, re.I) and re.search(r"\bempty\b", b, re.I):
+        if re.search(r"\b(skip|omit|drop|exclude|ignore)(s|ped|ted|d|ed)?\b|\b(leave|leaves|left) out\b", b, re.I) and re.search(r"\bempty\b", b, re.I):
             out["optout"].append(b)
-    out["written"] = bool(re.search(r"Every onboarded repo gets `docs/agent/conventions\.md`", sec))
+    out["written"] = bool(re.search(r"Every onboarded repo gets `docs/agent/conventions\.md`", flat(sec)))
     out["skipstep"] = bool(re.search(r"skip (this step|a heading)", sec, re.I))
     return out
 
@@ -69,6 +75,8 @@ def problems(contract, skill, tmpl):
     """Every way the skill, template and contract disagree on the rule."""
     out = []
     s = skill_rule(skill)
+    if s is None:
+        return ["step 4 (## 4. heading) not found in the skill"]
     req, c_always, c_lua, c_limits = contract_rule(contract)
     if s["always"] != {"Structure", "Testing", "Packaging"}:
         out.append("skill always-headings")
@@ -109,12 +117,35 @@ class OnboardConventions(unittest.TestCase):
             "limit in skill only": (contract, skill.replace("≤4096 B", "≤8192 B")),
             "limit in contract only": (contract.replace("each ≤160 chars", "each ≤200 chars"), skill),
             "no ask": (contract, re.sub(r"^- Ask the owner.*\n(?:[ ]+\S.*\n?)*", "", skill, flags=re.M)),
+            "omitted empty": (contract, skill.replace(ph, "- Empty headings are omitted.\n" + ph)),
+            "skipped empty": (contract, skill.replace(ph, "- Empty headings may be skipped.\n" + ph)),
             "placeholder moved": (contract, skill.replace(ph, "") + "\nNothing recorded yet.\n"),
         }
         for name, (c, s) in cases.items():
             with self.subTest(name):
                 self.assertTrue((c, s) != (contract, skill), "mutation did not apply")
                 self.assertTrue(problems(c, s, tmpl), "drift not caught")
+
+    def test_harmless_rewording_passes(self):
+        contract, skill, tmpl = read()
+        wrapped = skill.replace("Every onboarded repo gets `docs/agent/conventions.md`;",
+                                "Every onboarded repo gets\n`docs/agent/conventions.md`;")
+        stars = re.sub(r"^- ", "* ", section4(skill), flags=re.M)
+        for name, s in {"rewrapped": wrapped, "star bullets": skill.replace(section4(skill), stars)}.items():
+            with self.subTest(name):
+                self.assertNotEqual(s, skill, "mutation did not apply")
+                self.assertEqual(problems(contract, s, tmpl), [])
+
+    def test_missing_step_4_fails_once(self):
+        contract, skill, tmpl = read()
+        for name, s in {"renumbered": skill.replace("## 4. Conventions", "## 4 Conventions"),
+                        "removed": skill.replace(section4(skill), "")}.items():
+            with self.subTest(name):
+                self.assertNotEqual(s, skill, "mutation did not apply")
+                found = problems(contract, s, tmpl)
+                self.assertEqual(len(found), 1)
+                self.assertIn("step 4", found[0])
+                self.assertIn("not found", found[0])
 
     def test_claude_template_points_to_conventions(self):
         tmpl = (SKILL / "templates/CLAUDE.md.tmpl").read_text()
