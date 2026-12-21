@@ -531,6 +531,7 @@ class SelectTests(unittest.TestCase):
     COMMIT = "commit-type-reviewer"
     PROSE = "skill-prose-reviewer"
     LOGIC = "code-correctness-reviewer"
+    SECURITY = "security-reviewer"
 
     def repo(self, interfaces: str = "120001, 11507") -> Path:
         root = make_temp_repo(
@@ -552,7 +553,7 @@ class SelectTests(unittest.TestCase):
         result = json_out(cp)
         names = [r["name"] for r in result["reviewers"] + result["skipped"]]
         self.assertEqual(
-            sorted(names), sorted([self.LUA, self.FLAVOR, self.LOCALE, self.COMMIT, self.PROSE, self.LOGIC])
+            sorted(names), sorted([self.LUA, self.FLAVOR, self.LOCALE, self.COMMIT, self.PROSE, self.LOGIC, self.SECURITY])
         )
         return result
 
@@ -595,8 +596,15 @@ class SelectTests(unittest.TestCase):
             self.assertEqual(self.selected(result), {self.COMMIT, self.PROSE}, path)
 
     def test_workflow_change(self):
-        result = self.select(self.repo(), [".github/workflows/ci.yml"])
-        self.assertEqual(self.selected(result), {self.COMMIT})
+        for path in (".github/workflows/ci.yml", ".github/actions/setup/action.yml", "scripts/deploy.sh", "Makefile"):
+            result = self.select(self.repo(), [path])
+            self.assertEqual(self.selected(result), {self.COMMIT, self.SECURITY}, path)
+        self.assertEqual(self.why(self.select(self.repo(), [".github/workflows/ci.yml"]), self.SECURITY), ".github/workflows/**")
+
+    def test_ordinary_changes_skip_the_security_reviewer(self):
+        for path in ("Addon/Features/Thing.lua", "scripts/x.py", "README.md", ".github/CODEOWNERS"):
+            result = self.select(self.repo(), [path])
+            self.assertNotIn(self.SECURITY, self.selected(result), path)
 
     def test_single_flavor_repo(self):
         # Two interface numbers of one flavor are still one flavor.

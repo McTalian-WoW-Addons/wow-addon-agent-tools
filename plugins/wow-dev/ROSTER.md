@@ -22,6 +22,7 @@ Spawn every reviewer whose trigger saw a diff, in one message. Name the ones ski
 - `wow-dev:code-correctness-reviewer` — `**/*.lua`, `**/*.py`, `**/*.go`
 - `wow-dev:flavor-compat-reviewer` — `<AddonDir>/**/*.lua`; if flavors>=2
 - `wow-dev:localization-reviewer` — `<AddonDir>/**/*.lua`, `<AddonDir>/locale/**`; if has.i18n
+- `wow-dev:security-reviewer` — `.github/workflows/**`, `.github/actions/**`, `**/*.sh`, `**/Makefile`
 - `wow-dev:commit-type-reviewer` — `**`; if always
 - `wow-dev:skill-prose-reviewer` — `**/CLAUDE.md`, `.claude/**`, `docs/agent/**`, `**/skills/**`, `**/agents/**`, `**/ROSTER.md`
 

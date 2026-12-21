@@ -471,6 +471,24 @@ def repos(owner: str) -> list[dict]:
     return [_repo(raw) for raw in _json(argv)]
 
 
+def org_security(org: str) -> list[dict]:
+    """Every repository of *org* from one listing, with its ``security_and_analysis`` block.
+
+    The block is absent for a token without admin rights on a repository; that
+    row carries ``None``. One paginated GET, no per-repository call.
+    """
+    rows = api_rows(f"orgs/{org}/repos?type=all&per_page=100")
+    return [
+        {
+            "repo": r["full_name"],
+            "isArchived": bool(r.get("archived")),
+            "private": bool(r.get("private")),
+            "security": r.get("security_and_analysis"),
+        }
+        for r in rows
+    ]
+
+
 def repo_info(repo: str) -> dict:
     return _repo(_json(["gh", "repo", "view", repo, "--json", _REPO_FIELDS]))
 

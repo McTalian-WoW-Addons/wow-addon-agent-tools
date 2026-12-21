@@ -1,0 +1,56 @@
+[
+  {
+    "full_name": "O/alpha",
+    "archived": false,
+    "private": false,
+    "security_and_analysis": {
+      "secret_scanning": {
+        "status": "enabled"
+      },
+      "secret_scanning_push_protection": {
+        "status": "enabled"
+      }
+    }
+  },
+  {
+    "full_name": "O/Beta",
+    "archived": false,
+    "private": false,
+    "security_and_analysis": {
+      "secret_scanning": {
+        "status": "enabled"
+      },
+      "secret_scanning_push_protection": {
+        "status": "disabled"
+      }
+    }
+  },
+  {
+    "full_name": "O/gamma",
+    "archived": false,
+    "private": true
+  },
+  {
+    "full_name": "O/delta",
+    "archived": true,
+    "private": false,
+    "security_and_analysis": {
+      "secret_scanning": {
+        "status": "disabled"
+      },
+      "secret_scanning_push_protection": {
+        "status": "disabled"
+      }
+    }
+  },
+  {
+    "full_name": "O/eps",
+    "archived": false,
+    "private": false,
+    "security_and_analysis": {
+      "secret_scanning": {
+        "status": "enabled"
+      }
+    }
+  }
+]

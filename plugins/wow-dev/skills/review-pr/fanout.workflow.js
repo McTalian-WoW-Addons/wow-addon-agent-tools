@@ -51,6 +51,7 @@ const REVIEWERS = {
   // Findings name a commit, not a changed line.
   'commit-type-reviewer': { agentType: 'wow-dev:commit-type-reviewer', commits: true },
   'skill-prose-reviewer': { agentType: 'wow-dev:skill-prose-reviewer' },
+  'security-reviewer': { agentType: 'wow-dev:security-reviewer' },
 }
 
 const FINDINGS_SCHEMA = {
