@@ -596,13 +596,16 @@ class SelectTests(unittest.TestCase):
             self.assertEqual(self.selected(result), {self.COMMIT, self.PROSE}, path)
 
     def test_workflow_change(self):
-        for path in (".github/workflows/ci.yml", ".github/actions/setup/action.yml", "scripts/deploy.sh", "Makefile"):
+        for path in (".github/workflows/ci.yml", ".github/actions/setup/action.yml", "scripts/deploy.sh", "Makefile",
+                     "sub/.github/workflows/ci.yml", "sub/.github/actions/x/action.yml", "run.bash", "makefile",
+                     "GNUmakefile", "Makefile.inc", "sub/Makefile"):  # fmt: skip
             result = self.select(self.repo(), [path])
             self.assertEqual(self.selected(result), {self.COMMIT, self.SECURITY}, path)
-        self.assertEqual(self.why(self.select(self.repo(), [".github/workflows/ci.yml"]), self.SECURITY), ".github/workflows/**")
+        self.assertEqual(self.why(self.select(self.repo(), [".github/workflows/ci.yml"]), self.SECURITY), "**/.github/workflows/**")
 
     def test_ordinary_changes_skip_the_security_reviewer(self):
-        for path in ("Addon/Features/Thing.lua", "scripts/x.py", "README.md", ".github/CODEOWNERS"):
+        for path in ("Addon/Features/Thing.lua", "scripts/x.py", "README.md", ".github/CODEOWNERS",
+                     ".github/workflows-extra/ci.yml", "workflows/ci.yml", "A.SH"):  # fmt: skip
             result = self.select(self.repo(), [path])
             self.assertNotIn(self.SECURITY, self.selected(result), path)
 

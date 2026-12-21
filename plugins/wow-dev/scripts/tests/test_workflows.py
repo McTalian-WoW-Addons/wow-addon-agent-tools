@@ -175,6 +175,7 @@ LUA = "lua-convention-reviewer"
 FLAVOR = "flavor-compat-reviewer"
 COMMIT = "commit-type-reviewer"
 SWEEP = "claim-evidence-reviewer"
+SECURITY = "security-reviewer"
 
 
 def finding(line: int = 5, problem: str = "Bad call", file: str = "A/x.lua", severity: str = "must") -> dict:
@@ -319,6 +320,11 @@ class FanoutTests(unittest.TestCase):
         info = self.run_fanout({name: report(finding(2, severity="info"))}, name, hunks={})["result"]
         self.assertEqual((len(info["findings"]), len(info["outOfRange"])), (0, 1))
 
+    def test_security_findings_off_the_changed_lines_stay_in_range(self) -> None:
+        out = self.run_fanout({SECURITY: report(finding(2, "broad permissions", "A/x.lua", "should"))}, SECURITY, hunks={})
+        result = out["result"]
+        self.assertEqual(([f["problem"] for f in result["findings"]], result["outOfRange"]), (["broad permissions"], []))
+
     def test_gate_sends_unchanged_lines_out_of_range(self) -> None:
         out = self.run_fanout(
             {
@@ -377,6 +383,7 @@ class FanoutTests(unittest.TestCase):
             (LUA, verdict(control="x", fired=True), False),
             (LUA, verdict(unsettled=True), True),
             (FLAVOR, verdict(unsettled=True), False),
+            (SECURITY, verdict(unsettled=True), False),
             (FLAVOR, verdict(refuted=True, unsettled=True, control="x", fired=True), False),
         )
         for name, reply, dropped in cases:

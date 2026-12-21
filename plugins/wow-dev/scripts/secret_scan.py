@@ -6,9 +6,9 @@
 Read-only: one paginated repository listing, whose ``security_and_analysis`` block
 answers for each repository. A repository whose block is absent (no admin rights)
 is ``unknown``; nothing is fetched per repository. A rate limit stops the run, with
-no retry. Nothing is changed on GitHub.
+no retry (``_gh`` then makes one uncounted ``gh api rate_limit`` read for the reset time). Nothing is changed on GitHub.
 Exit codes: 0 every active repository has both on, 1 something is off, unknown or
-the call failed, 2 usage.
+the call failed, 2 usage or a reply that is not a repository list.
 """
 
 from __future__ import annotations
@@ -65,7 +65,8 @@ def main(argv: list[str] | None = None) -> int:
         return C.FAIL
     except _gh.GhError as exc:
         print(exc, file=sys.stderr)
-        return C.FAIL
+        # A reply gh sent with exit 0 that is not a repository list is not a status.
+        return C.USAGE if exc.returncode == 0 else C.FAIL
     C.emit(result, args.json, _text)
     return C.OK if result["ok"] else C.FAIL
 

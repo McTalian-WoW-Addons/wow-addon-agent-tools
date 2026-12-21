@@ -77,11 +77,11 @@ class MainTests(unittest.TestCase):
         self.assertEqual(json.loads(out)["off"], ["O/Beta"])
 
     def test_default_org(self):
-        runner = Runner("[]")
+        runner = Runner(LISTING)
         code, out, _ = run(runner=runner)
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
         self.assertIn(f"orgs/{secret_scan.DEFAULT_ORG}/repos", " ".join(runner.calls[0]))
-        self.assertIn("off: none", out)
+        self.assertIn("off: O/Beta", out)
 
     def test_text_output_lists_repos(self):
         _, out, _ = run("--org", "O", runner=Runner(LISTING))
@@ -101,6 +101,20 @@ class MainTests(unittest.TestCase):
         code, _, err = run(runner=Runner((1, "HTTP 404")))
         self.assertEqual(code, 1)
         self.assertIn("404", err)
+
+    def test_unreadable_replies_are_errors_not_green(self):
+        for name, reply in (
+            ("empty", ""),
+            ("empty list", "[]"),
+            ("error dict", '{"message": "Not Found"}'),
+            ("row without full_name", '[{"archived": false}]'),
+            ("row not an object", "[1]"),
+        ):
+            with self.subTest(name):
+                code, out, err = run("--org", "O", "--json", runner=Runner(reply))
+                self.assertEqual(code, 2)
+                self.assertEqual(out, "")
+                self.assertTrue(err.strip())
 
     def test_bad_flag_is_usage(self):
         with self.assertRaises(SystemExit) as ctx, contextlib.redirect_stderr(io.StringIO()):
