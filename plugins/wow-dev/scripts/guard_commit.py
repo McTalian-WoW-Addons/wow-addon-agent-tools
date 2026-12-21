@@ -9,8 +9,8 @@ Reads one JSON hook payload from stdin (see docs/contract.md and DESIGN.md
 §1.5). Exits 0 (silently) to allow the tool call; exits 2 with a short
 message on stderr to block it. Never raises: any problem reading the
 payload, parsing the command, resolving the repo or a ref, or loading the
-profile is treated as "let it through" — this hook only blocks on its ten
-explicit rules (R1-R10).
+profile is treated as "let it through" — this hook only blocks on its eleven
+explicit rules (R1-R11).
 
 Deliberately has no dependency on checks.py: the two tiny pieces it needs from
 there and from pr.py (reading the checks record, and deciding whether a set of
@@ -23,6 +23,7 @@ from __future__ import annotations
 import contextlib
 import io
 import re
+import shlex
 import sys
 from pathlib import Path
 from typing import NoReturn
@@ -44,6 +45,22 @@ _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
 _GIT_VALUE_OPTIONS = ("-c", "--config-env", "--git-dir", "--namespace", "--work-tree")
 
 _STAGING_SUBCOMMANDS = ("add", "mv", "rm")
+
+# Programs that run a script given to `-c`.
+_SHELLS = ("ash", "bash", "dash", "ksh", "sh", "zsh")
+# sudo/doas options that take their value as the next word.
+_SUDO_VALUE_OPTIONS = ("-C", "-g", "-h", "-p", "-r", "-t", "-T", "-U", "-u", "-R")
+_SUDO_DIR_OPTIONS = ("-D", "--chdir")
+# Built-in git commands: an alias cannot shadow them, so none is looked up.
+_GIT_BUILTINS = frozenset(
+    "add am apply archive bisect blame branch bundle checkout cherry-pick clean clone commit config describe"
+    " diff fetch fsck gc grep help init log ls-files ls-remote merge mv notes pull push rebase reflog remote"
+    " reset restore rev-list rev-parse revert rm show shortlog stash status submodule switch symbolic-ref"
+    " tag update-ref worktree".split()
+)
+_MAX_WRAPPER_DEPTH = 4
+# Text that must not run unjudged inside a script the hook cannot read.
+_MENTIONS_RE = re.compile(r"\bgit\b[^;&|\n]*\b(?:push|commit)\b|\bgh\s+pr\s+(?:create|new)\b")
 
 _PROTECTED_BRANCHES = ("main", "master")
 _PUBLISHED_REF = "refs/remotes/origin/main"
@@ -232,8 +249,166 @@ def _change_dir(words: list[str], here: Path | None) -> Path | None:
     return target if target.is_dir() else None
 
 
-def _locate(chain: list[tuple[list[str], str | None]], cwd_raw: str) -> list[tuple[list[str], str | None, Path | None]]:
-    """Return (argv, join, directory) for each command of *chain*.
+def _move(here: Path | None, path: str) -> Path | None:
+    """Return *here* moved by the literal *path*, or None when that is unknown."""
+    if _is_dynamic(path):
+        return None
+    target = Path(path).expanduser()
+    if target.is_absolute():
+        return target
+    return None if here is None else here / target
+
+
+def _peel(words: list[str], here: Path | None) -> tuple[int, Path | None, str | None, bool]:
+    """Skip what precedes the program in *words*.
+
+    Returns (index of the program, directory after `env -C` / `sudo -D`, the
+    `env -S` string if any, whether `env` or `sudo` was skipped).
+    """
+    i = 0
+    script: str | None = None
+    wrapped = False
+    while i < len(words):
+        word, name = words[i], _program_name(words[i])
+        if word in _PREFIX_WORDS or _ASSIGNMENT_RE.match(word):
+            i += 1
+        elif name == "command":
+            i += 1
+            while i < len(words) and words[i] in ("-p", "--"):
+                i += 1
+        elif name in ("env", "sudo", "doas"):
+            wrapped = True
+            i += 1
+            while i < len(words) and words[i].startswith("-") and words[i] != "--":
+                opt = words[i]
+                value = words[i + 1] if i + 1 < len(words) else ""
+                if name == "env" and (opt in ("-C", "--chdir") or opt.startswith("--chdir=") or opt.startswith("-C")):
+                    attached = opt.partition("=")[2] if opt.startswith("--") else opt[2:]
+                    here = _move(here, attached or value)
+                    i += 1 if attached else 2
+                elif name == "env" and (opt in ("-S", "--split-string") or opt.startswith(("--split-string=", "-S"))):
+                    attached = opt.partition("=")[2] if opt.startswith("--") else opt[2:]
+                    script = attached or value
+                    i += 1 if attached else 2
+                    return i, here, script, wrapped
+                elif name == "env":
+                    i += 2 if opt in ("-u", "--unset") else 1
+                elif opt in _SUDO_DIR_OPTIONS or opt.startswith("--chdir="):
+                    here = _move(here, opt.partition("=")[2] or value)
+                    i += 1 if "=" in opt else 2
+                else:
+                    i += 2 if opt in _SUDO_VALUE_OPTIONS else 1
+            if i < len(words) and words[i] == "--":
+                i += 1
+        else:
+            break
+    return i, here, script, wrapped
+
+
+def _shell_script(args: list[str]) -> str | None:
+    """Return the script given to a shell's `-c` option, if *args* has one."""
+    i = 0
+    while i < len(args) and args[i][:1] in ("-", "+"):
+        opt = args[i]
+        if opt == "--":
+            break
+        if opt in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"):
+            i += 2
+            continue
+        if not opt.startswith("--") and opt.startswith("-") and "c" in opt[1:]:
+            return args[i + 1] if i + 1 < len(args) else None
+        i += 1
+    return None
+
+
+def _script_commands(script: str, extra: list[str], here: Path | None, text: str, depth: int):
+    """Return the located commands of a shell *script* (with *extra* words
+    appended to its last command). Blocks one the hook cannot read that the
+    whole command says commits, pushes or opens a PR."""
+    try:
+        chain = split_chain(script)
+    except (ValueError, RecursionError):
+        chain = None
+    if chain and extra:
+        chain[-1] = (chain[-1][0] + extra, chain[-1][1])
+    if chain is None or _is_dynamic(chain[0][0][0]):
+        if _MENTIONS_RE.search(text):
+            _block(
+                "R11 blocked: a wrapped command that cannot be read mentions git push, git commit or gh pr create",
+                "run the plain command itself, without bash -c, env -S or a variable holding the command",
+            )
+        return None
+    if depth >= _MAX_WRAPPER_DEPTH:
+        return None
+    return _locate(chain, here, text, depth + 1)
+
+
+def _alias_commands(words: list[str], index: int, here: Path | None, text: str, depth: int):
+    """Return the commands a git alias at words[index] stands for, or None when
+    it is no alias or cannot be resolved (unknown directory, alias of alias)."""
+    call = _parse_git(words)
+    if call is None or call[0] in _GIT_BUILTINS or here is None:
+        return None
+    where = _directory(call[2], here)
+    value = _query(where, "config", "--get", f"alias.{call[0]}")
+    if not value:
+        return None
+    if value.startswith("!"):
+        top = _query(where, "rev-parse", "--show-toplevel")
+        # git appends the alias's arguments to the script.
+        return _script_commands(value[1:], words[index + 1 :], Path(top) if top else where, text, depth)
+    try:
+        expansion = shlex.split(value)
+    except ValueError:
+        return None
+    if not expansion:
+        return None
+    return [(words[:index] + expansion + words[index + 1 :], "", here)]
+
+
+def _git_index(words: list[str]) -> int | None:
+    """Return the index of the git subcommand in *words*."""
+    rest = _program_args(words, "git")
+    if rest is None:
+        return None
+    base = len(words) - len(rest)
+    i = 0
+    while i < len(rest) and rest[i].startswith("-"):
+        i += 2 if rest[i] == "-C" or rest[i] in _GIT_VALUE_OPTIONS else 1
+    return base + i if i < len(rest) else None
+
+
+def _expand(words: list[str], here: Path | None, text: str, depth: int):
+    """Return (argv, join, directory) for each command *words* really runs:
+    unwrapped from sudo/env, a `-c` script or a git alias, with the directory
+    of `env -C`. Joins are "" for the first command (the caller's applies)."""
+    index, here, script, wrapped = _peel(words, here)
+    if script is not None:
+        inner = _script_commands(script, words[index:], here, text, depth)
+        return inner or [(words, "", here)]
+    if index >= len(words):
+        return [(words, "", here)]
+    program = _program_name(words[index])
+    if program in _SHELLS:
+        script = _shell_script(words[index + 1 :])
+        if script is not None:
+            inner = _script_commands(script, [], here, text, depth)
+            return inner or [(words, "", here)]
+    if wrapped:
+        words = [w for w in words[:index] if w in _PREFIX_WORDS] + words[index:]
+    if program == "git":
+        position = _git_index(words)
+        resolved = _alias_commands(words, position, here, text, depth) if position is not None else None
+        if resolved:
+            return resolved
+    return [(words, "", here)]
+
+
+def _locate(
+    chain: list[tuple[list[str], str | None]], start: Path | None, text: str = "", depth: int = 0
+) -> list[tuple[list[str], str | None, Path | None]]:
+    """Return (argv, join, directory) for each command *chain* runs, looking
+    into wrappers and git aliases (see `_expand`).
 
     A literal `cd` is followed. The directory becomes None (unknown, so rules
     that need it allow) after any other directory command: a dynamic or missing
@@ -241,11 +416,13 @@ def _locate(chain: list[tuple[list[str], str | None]], cwd_raw: str) -> list[tup
     conditional block or `$( ... )`.
     """
     subshell = any(join and ("(" in join or ")" in join) for _, join in chain)
-    here: Path | None = Path(cwd_raw)
+    here = start
     moved_inside = False
     located = []
     for index, (words, join) in enumerate(chain):
-        located.append((words, join, None if join is None and moved_inside else here))
+        where = None if join is None and moved_inside else here
+        for n, (inner, inner_join, inner_dir) in enumerate(_expand(words, where, text, depth)):
+            located.append((inner, join if n == 0 else inner_join, inner_dir))
         name = next((w for w in words if w not in _PREFIX_WORDS), "")
         if name.lower() not in _DIR_COMMANDS:
             continue
@@ -268,11 +445,18 @@ def _directory(cpaths: list[str], here: Path | None) -> Path | None:
     return here
 
 
-def _git_calls(command: str, commands: list[list[str]] | None) -> list[tuple[str, list[str], list[str]]]:
-    """Return every git invocation in *commands*, in the order they appear."""
-    if commands is None:
-        return [("commit", [], [])] if COMMIT_RE.search(command) else []
-    return [call for words in commands if (call := _parse_git(words))]
+def _git_calls(
+    command: str, located: list[tuple[list[str], str | None, Path | None]] | None, cwd: Path
+) -> list[tuple[str, list[str], Path | None]]:
+    """Return (subcommand, args, directory) for every git invocation, in the
+    order they appear. The directory is None when it cannot be known."""
+    if located is None:
+        return [("commit", [], cwd)] if COMMIT_RE.search(command) else []
+    calls = []
+    for words, _join, here in located:
+        if call := _parse_git(words):
+            calls.append((call[0], call[1], _directory(call[2], here)))
+    return calls
 
 
 def _parse_commit_flags(args: list[str]) -> dict:
@@ -343,21 +527,14 @@ def _commit_type(message: str | None) -> str | None:
     return m.group(1).lower()
 
 
-def _resolve_start(cpaths: list[str], cwd_raw: str) -> Path:
-    """Return the directory a git call runs in: *cwd_raw*, moved by each of its
-    `-C <path>` options in turn."""
-    start = Path(cwd_raw)
-    for cpath in cpaths:
-        start = start / cpath
-    return start
-
-
-def _staged_before_commit(calls: list[tuple[str, list[str], list[str]]], cwd_raw: str) -> str | None:
+def _staged_before_commit(calls: list[tuple[str, list[str], Path | None]]) -> str | None:
     """Return the first staging subcommand that runs before a commit in the same
     directory, or None."""
     staged: dict[Path, str] = {}
-    for subcommand, _args, cpaths in calls:
-        where = _resolve_start(cpaths, cwd_raw).resolve()
+    for subcommand, _args, where in calls:
+        if where is None:
+            continue
+        where = where.resolve()
         if subcommand in _STAGING_SUBCOMMANDS:
             staged.setdefault(where, subcommand)
         elif subcommand == "commit" and where in staged:
@@ -400,7 +577,7 @@ def _block(*lines: str) -> NoReturn:
     raise _Blocked(*lines)
 
 
-def _check_rules(calls: list[tuple[str, list[str], list[str]]], cwd_raw: str, root: Path, profile: dict) -> None:
+def _check_rules(calls: list[tuple[str, list[str], Path | None]], root: Path, profile: dict) -> None:
     kind = profile.get("kind")
     guard_paths = profile.get("guardPaths") or []
 
@@ -415,19 +592,14 @@ def _check_rules(calls: list[tuple[str, list[str], list[str]]], cwd_raw: str, ro
             "create a feature branch first: /wow-dev:git-workflow",
         )
 
-    # R2: --no-verify / -n bypasses commit hooks.
-    if any(c["no_verify"] for c in commits):
-        _block(
-            "R2 blocked: --no-verify/-n bypasses commit hooks",
-            "remove the flag and commit normally",
-        )
+    _check_no_verify(commits)
 
     if kind == "unknown" or not guard_paths:
         return
 
     # R6: the hook runs before the command, so staging done by the same command
     # is invisible to R3 to R5. Checked first: their messages would mislead.
-    staging = _staged_before_commit(calls, cwd_raw)
+    staging = _staged_before_commit(calls)
     if staging:
         _block(
             f"R6 blocked: 'git {staging}' and 'git commit' in one command, so staged files can't be checked",
@@ -473,12 +645,27 @@ def _check_rules(calls: list[tuple[str, list[str], list[str]]], cwd_raw: str, ro
         )
 
 
-def _check_commits(calls: list[tuple[str, list[str], list[str]]], cwd_raw: str) -> None:
-    cpaths = next((c for subcommand, _, c in calls if subcommand == "commit"), None)
-    if cpaths is None:
+def _check_no_verify(commits: list[dict]) -> None:
+    """R2: --no-verify / -n bypasses commit hooks."""
+    if any(c["no_verify"] for c in commits):
+        _block(
+            "R2 blocked: --no-verify/-n bypasses commit hooks",
+            "remove the flag and commit normally",
+        )
+
+
+def _check_commits(calls: list[tuple[str, list[str], Path | None]]) -> None:
+    """R1-R6, judged in the directory of the first commit. When that directory
+    is unknown only R2, which needs none, applies."""
+    commits = [(args, where) for subcommand, args, where in calls if subcommand == "commit"]
+    if not commits:
         return
-    root = C.repo_root(_resolve_start(cpaths, cwd_raw))
-    _check_rules(calls, cwd_raw, root, C.load_profile(root))
+    where = commits[0][1]
+    if where is None:
+        _check_no_verify([_parse_commit_flags(args) for args, _ in commits])
+        return
+    root = C.repo_root(where)
+    _check_rules(calls, root, C.load_profile(root))
 
 
 def _query(where: Path | None, *args: str) -> str | None:
@@ -673,7 +860,7 @@ def main() -> int:
         return C.OK
 
     command = tool_input.get("command")
-    if not isinstance(command, str) or not any(w in command for w in ("commit", "push", "pr")):
+    if not isinstance(command, str) or not any(w in command for w in ("commit", "push", "pr", "git")):
         return C.OK
 
     cwd_raw = payload.get("cwd")
@@ -682,17 +869,20 @@ def main() -> int:
 
     try:
         chain = _split(command, tool_name)
-        commands = None if chain is None else [words for words, _ in chain]
-        calls = _git_calls(command, commands)
-        located = _locate(chain or [], cwd_raw)
+        located = None if chain is None else _locate(chain, Path(cwd_raw), command)
+        calls = _git_calls(command, located, Path(cwd_raw))
+    except _Blocked as blocked:
+        print(*blocked.args, sep="\n", file=sys.stderr)
+        return 2
     except Exception:
         return C.OK
 
+    commands = [words for words, _join, _here in located or []]
     checks = (
-        lambda: _check_commits(calls, cwd_raw),
-        lambda: _check_amend(located),
-        lambda: _check_pushes(located),
-        lambda: _check_gh(commands or []),
+        lambda: _check_commits(calls),
+        lambda: _check_amend(located or []),
+        lambda: _check_pushes(located or []),
+        lambda: _check_gh(commands),
     )
     for check in checks:
         try:
