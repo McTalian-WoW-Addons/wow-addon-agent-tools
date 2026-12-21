@@ -341,6 +341,19 @@ class PublishedRepoTestCase(GuardCommitTestCase):
         _git(root, "update-ref", f"refs/remotes/origin/{branch}", at)
         _git(root, "branch", f"--set-upstream-to=origin/{branch}", branch)
 
+    def _ahead_repo(self) -> Path:
+        """Published main, and feature/test one commit ahead and not yet pushed."""
+        root = self._published_repo()
+        self._local_commit(root)
+        return root
+
+    def _other_worktree(self, root: Path, name: str, *, ahead: bool) -> Path:
+        path = root / ".worktrees" / name
+        _git(root, "worktree", "add", "-b", name, str(path), "refs/remotes/origin/main")
+        if ahead:
+            self._local_commit(path)
+        return path
+
     def assertBlocks(self, root: Path, rule: str, *commands: str) -> None:
         for command in commands:
             with self.subTest(command=command):
@@ -532,19 +545,6 @@ class TestR10ForcePush(PublishedRepoTestCase):
 
 
 class TestReviewBypasses(PublishedRepoTestCase):
-    def _ahead_repo(self) -> Path:
-        """Published main, and feature/test one commit ahead and not yet pushed."""
-        root = self._published_repo()
-        self._local_commit(root)
-        return root
-
-    def _other_worktree(self, root: Path, name: str, *, ahead: bool) -> Path:
-        path = root / ".worktrees" / name
-        _git(root, "worktree", "add", "-b", name, str(path), "refs/remotes/origin/main")
-        if ahead:
-            self._local_commit(path)
-        return path
-
     def test_forced_matching_refspec_blocks(self):
         root = self._ahead_repo()
         self.assertBlocks(root, "R10", "git push -f origin :", "git push origin +:", "git push --force origin :")
@@ -662,6 +662,134 @@ class TestReviewBypasses(PublishedRepoTestCase):
         _git(root, "config", "push.default", "matching")
         self.assertBlocks(root, "R10", "git push -f", "git push -f origin")
         self.assertAllows(root, "git push", "git push -f origin feature/test")
+
+
+class TestGuardGaps(PublishedRepoTestCase):
+    """Issue 75: `cd` before a commit, wrapped commands and git aliases."""
+
+    def _alias(self, root: Path, name: str, value: str) -> None:
+        _git(root, "config", f"alias.{name}", value)
+
+    def test_commit_rules_follow_a_literal_cd(self):
+        root = self._published_repo()
+        trunk = root / ".worktrees" / "trunk"
+        _git(root, "worktree", "add", str(trunk), "main")
+        # The hook runs in the branch worktree; the commit lands on main.
+        self.assertBlocks(root, "R1", f"cd {trunk} && git commit -m 'docs: x'", f"cd {trunk}; git commit -m 'docs: x'")
+        # The hook runs on main; the commit lands on a feature branch.
+        self.assertAllows(trunk, f"cd {root} && git commit -m 'docs: x'")
+        self.assertBlocks(trunk, "R2", f"cd {root} && git commit -n -m 'docs: x'")
+
+    def test_commit_rules_with_an_unknown_directory_only_need_no_directory(self):
+        root = self._published_repo()
+        trunk = root / ".worktrees" / "trunk"
+        _git(root, "worktree", "add", str(trunk), "main")
+        self.assertAllows(trunk, 'cd "$DIR" && git commit -m "docs: x"', "cd /no/such/dir; git commit -m 'docs: x'")
+        self.assertBlocks(trunk, "R2", 'cd "$DIR" && git commit --no-verify -m "docs: x"')
+
+    def test_staging_is_judged_in_the_directory_of_the_commit(self):
+        root = self._published_repo()
+        other = self._other_worktree(root, "other", ahead=False)
+        self.assertAllows(root, f"cd {other} && git add -A && cd {root} && git commit -m 'docs: x'")
+        self.assertBlocks(root, "R6", f"cd {other} && git add -A && git commit -m 'docs: x'")
+
+    def test_wrapped_git_is_judged_like_plain_git(self):
+        root = self._ahead_repo()
+        self.assertBlocks(
+            root,
+            "R10",
+            "sudo git push -f origin main",
+            "sudo -u root -E git push -f origin main",
+            "sudo -- git push -f origin main",
+            'bash -c "git push -f origin main"',
+            "sh -c 'git push -f origin main'",
+            "bash -lc 'git push -f origin main'",
+            "sudo bash -c 'echo hi; git push -f origin main'",
+            "bash -c \"bash -c 'git push -f origin main'\"",
+            'env -S "git push -f origin main"',
+            "env -S'git push -f' origin main",
+        )
+        self.assertBlocks(root, "R2", "bash -c 'git commit --no-verify -m x'", "sudo git commit -n -m x")
+        self.assertBlocks(root, "R7", "sudo gh pr create --fill", "bash -c 'gh pr create --fill'")
+        self.assertAllows(
+            root,
+            "sudo git push origin feature/test",
+            "bash -c 'git push origin feature/test'",
+            "bash -c 'git status'",
+            "bash ./script.sh",
+            "sudo ls",
+            "sh -c 'git push -n -f origin main'",
+        )
+
+    def test_empty_or_comment_only_script_does_not_hide_the_next_command(self):
+        root = self._ahead_repo()
+        for script in ("bash -c ''", "bash -c '# nothing'", "sh -c ' '", "env -S ''", "env -S '# nothing'"):
+            self.assertBlocks(root, "R10", f"{script} && git push -f origin main")
+        self.assertBlocks(root, "R10", "env -S '' git push -f origin main")
+        self.assertAllows(root, "bash -c '' && git push origin feature/test", "env -S ''")
+
+    def test_every_listed_wrapper_is_looked_into(self):
+        root = self._ahead_repo()
+        for shell in ("zsh", "dash", "ksh", "ash"):
+            self.assertBlocks(root, "R10", f"{shell} -c 'git push -f origin main'")
+        self.assertBlocks(root, "R10", "doas git push -f origin main", "doas -u root git push -f origin main")
+
+    def test_env_chdir_is_followed_like_cd(self):
+        root = self._published_repo()
+        local = self._other_worktree(root, "local", ahead=True)
+        self.assertAllows(root, f"env -C {local} git commit --amend", f"env --chdir={local} git commit --amend")
+        self.assertBlocks(local, "R9", f"env -C {root} git commit --amend", f"env -C{root} git commit --amend")
+        self.assertAllows(local, 'env -C "$DIR" git commit --amend')
+
+    def test_cd_inside_a_wrapped_script_stays_inside(self):
+        root = self._published_repo()
+        local = self._other_worktree(root, "local", ahead=True)
+        self.assertAllows(root, f"bash -c 'cd {local} && git commit --amend'")
+        self.assertBlocks(local, "R9", f"bash -c 'cd {root} && git commit --amend'")
+        # The wrapper's cd must not leak to the command after it.
+        self.assertBlocks(local, "R9", f"bash -c 'cd {root}'; git -C {root} commit --amend")
+
+    def test_unreadable_wrapped_script_that_mentions_a_guarded_command_blocks(self):
+        root = self._ahead_repo()
+        self.assertBlocks(
+            root,
+            "R11",
+            'CMD="git push -f origin main"; bash -c "$CMD"',
+            'X="git push"; bash -c "$X -f origin main"',
+            "sh -c \"$CMD\" && gh pr create --fill",
+            'bash -c "git push -f \\"origin main"',
+        )
+        message = self._run(root, 'CMD="git push"; bash -c "$CMD"').stderr
+        self.assertIn("run the plain command", message)
+        self.assertAllows(root, 'bash -c "$CMD"', 'bash -c "$(cat plan.sh)"', "bash -c 'echo it's'")
+
+    def test_git_alias_is_judged_like_its_expansion(self):
+        root = self._ahead_repo()
+        self._alias(root, "fp", "push -f")
+        self._alias(root, "amd", "commit --amend")
+        self._alias(root, "ci", "commit -n")
+        self._alias(root, "shellpush", "!git push -f")
+        self._alias(root, "quoted", 'push --force "origin" main')
+        self.assertBlocks(root, "R10", "git fp origin main", "git shellpush origin main", "git quoted", "git -C . fp origin main")
+        self.assertBlocks(root, "R2", 'git ci -m "docs: x"')
+        self.assertAllows(root, "git fp origin feature/test --dry-run", "git fp -n origin main", "git nosuchalias origin main")
+        published = self._published_repo()
+        self._alias(published, "amd", "commit --amend")
+        self.assertBlocks(published, "R9", "git amd", "git amd -m x")
+
+    def test_git_alias_is_looked_up_in_the_target_directory(self):
+        root = self._ahead_repo()
+        other = self._other_worktree(root, "other", ahead=False)
+        _git(root, "config", "alias.fp", "push -f")
+        self.assertBlocks(root, "R10", f"cd {other} && git fp origin main", f"git -C {other} fp origin main")
+        # No directory, no lookup: the guard allows what it cannot read.
+        self.assertAllows(root, 'cd "$DIR" && git fp origin feature/test', 'cd "$DIR" && git fp')
+
+    def test_alias_of_an_alias_is_not_followed(self):
+        root = self._ahead_repo()
+        self._alias(root, "fp", "push -f")
+        self._alias(root, "fp2", "fp")
+        self.assertAllows(root, "git fp2 origin main")
 
 
 class TestRuleGroupsRunSeparately(PublishedRepoTestCase):
