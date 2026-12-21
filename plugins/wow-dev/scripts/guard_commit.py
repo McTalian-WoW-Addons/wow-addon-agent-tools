@@ -329,8 +329,11 @@ def _script_commands(script: str, extra: list[str], here: Path | None, text: str
         chain = split_chain(script)
     except (ValueError, RecursionError):
         chain = None
-    if chain and extra:
-        chain[-1] = (chain[-1][0] + extra, chain[-1][1])
+    if chain is not None and extra:
+        # An empty script leaves only the words after it (`env -S '' git push`).
+        chain = [(extra, "")] if not chain else chain[:-1] + [(chain[-1][0] + extra, chain[-1][1])]
+    if chain == []:
+        return None
     if chain is None or _is_dynamic(chain[0][0][0]):
         if _MENTIONS_RE.search(text):
             _block(

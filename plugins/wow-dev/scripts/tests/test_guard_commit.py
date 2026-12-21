@@ -721,6 +721,19 @@ class TestGuardGaps(PublishedRepoTestCase):
             "sh -c 'git push -n -f origin main'",
         )
 
+    def test_empty_or_comment_only_script_does_not_hide_the_next_command(self):
+        root = self._ahead_repo()
+        for script in ("bash -c ''", "bash -c '# nothing'", "sh -c ' '", "env -S ''", "env -S '# nothing'"):
+            self.assertBlocks(root, "R10", f"{script} && git push -f origin main")
+        self.assertBlocks(root, "R10", "env -S '' git push -f origin main")
+        self.assertAllows(root, "bash -c '' && git push origin feature/test", "env -S ''")
+
+    def test_every_listed_wrapper_is_looked_into(self):
+        root = self._ahead_repo()
+        for shell in ("zsh", "dash", "ksh", "ash"):
+            self.assertBlocks(root, "R10", f"{shell} -c 'git push -f origin main'")
+        self.assertBlocks(root, "R10", "doas git push -f origin main", "doas -u root git push -f origin main")
+
     def test_env_chdir_is_followed_like_cd(self):
         root = self._published_repo()
         local = self._other_worktree(root, "local", ahead=True)
