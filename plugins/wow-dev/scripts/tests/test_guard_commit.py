@@ -728,6 +728,27 @@ class TestGuardGaps(PublishedRepoTestCase):
         self.assertBlocks(root, "R10", "env -S '' git push -f origin main")
         self.assertAllows(root, "bash -c '' && git push origin feature/test", "env -S ''")
 
+    def test_env_split_string_options_do_not_hide_the_command(self):
+        root = self._ahead_repo()
+        self.assertBlocks(
+            root,
+            "R10",
+            "env -S '' -- git push -f origin main",
+            "env -S '' -i git push -f origin main",
+            "env -S '' -u FOO git push -f origin main",
+            "env -S '' FOO=1 git push -f origin main",
+            "env -S '' -S '' -i git push -f origin main",
+            "env -S '-i git push -f origin main'",
+            "env -S '-- git push -f origin main'",
+            "env -i git push -f origin main",
+            "env -- git push -f origin main",
+            "sudo env -S '' -- git push -f origin main",
+            "bash -c \"env -S '' -i git push -f origin main\"",
+        )
+        self.assertAllows(
+            root, "env -S '' -- git push origin feature/test", "env -S '' -i git status", "env -S ''", "env -S '' --"
+        )
+
     def test_every_listed_wrapper_is_looked_into(self):
         root = self._ahead_repo()
         for shell in ("zsh", "dash", "ksh", "ash"):

@@ -321,7 +321,7 @@ def _shell_script(args: list[str]) -> str | None:
     return None
 
 
-def _script_commands(script: str, extra: list[str], here: Path | None, text: str, depth: int):
+def _script_commands(script: str, extra: list[str], here: Path | None, text: str, depth: int, env_split: bool = False):
     """Return the located commands of a shell *script* (with *extra* words
     appended to its last command). Blocks one the hook cannot read that the
     whole command says commits, pushes or opens a PR."""
@@ -332,6 +332,9 @@ def _script_commands(script: str, extra: list[str], here: Path | None, text: str
     if chain is not None and extra:
         # An empty script leaves only the words after it (`env -S '' git push`).
         chain = [(extra, "")] if not chain else chain[:-1] + [(chain[-1][0] + extra, chain[-1][1])]
+    if env_split and chain and chain[0][0][0].startswith("-"):
+        # `env -S` words are env's own arguments, so options and `--` come first.
+        chain[0] = (["env"] + chain[0][0], chain[0][1])
     if chain == []:
         return None
     if chain is None or _is_dynamic(chain[0][0][0]):
@@ -387,7 +390,7 @@ def _expand(words: list[str], here: Path | None, text: str, depth: int):
     of `env -C`. Joins are "" for the first command (the caller's applies)."""
     index, here, script, wrapped = _peel(words, here)
     if script is not None:
-        inner = _script_commands(script, words[index:], here, text, depth)
+        inner = _script_commands(script, words[index:], here, text, depth, env_split=True)
         return inner or [(words, "", here)]
     if index >= len(words):
         return [(words, "", here)]
