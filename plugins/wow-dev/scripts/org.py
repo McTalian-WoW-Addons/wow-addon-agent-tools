@@ -325,7 +325,7 @@ def quota(live: int) -> dict:
 def build_parser() -> argparse.ArgumentParser:
     common = [review._common_parser()]
     parser = argparse.ArgumentParser(prog="org.py", description="PRs across onboarded repos.", parents=common)
-    parser.add_argument("--count-calls", action="store_true", help="add ghCalls (calls made, by quota) to the output")
+    parser.add_argument("--count-calls", action="store_true", help="add ghCalls (gh invocations by quota; a paged read counts once) to the output")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("repos", parents=common)
     sub.add_parser("status", parents=common)
@@ -371,10 +371,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "needs" and args.pr is not None and args.repo is None:
         parser.error("--pr needs --repo")
+    _gh.reset_call_counts()
     try:
         result = _run(args)
     except _gh.GhError as exc:
         print(exc, file=sys.stderr)
+        if args.count_calls:
+            print(f"ghCalls: {json.dumps(_gh.call_counts())}", file=sys.stderr)
         return C.FAIL
     if args.count_calls:
         result = {**result, "ghCalls": _gh.call_counts()}

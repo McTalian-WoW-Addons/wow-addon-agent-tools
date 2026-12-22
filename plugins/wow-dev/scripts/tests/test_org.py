@@ -218,6 +218,31 @@ class CallCountTests(unittest.TestCase):
                     self.assertEqual(org.main([*flag, "prs"]), 0)
                 self.assertEqual("ghCalls" in json.loads(out.getvalue()), bool(flag))
 
+    def test_main_resets_the_counts_each_run(self):
+        self.use(ManyPrs(3))
+        totals = []
+        with mock.patch.object(org, "load_config", return_value=CONFIG):
+            for _ in range(2):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    org.main(["--count-calls", "prs"])
+                totals.append(json.loads(out.getvalue())["ghCalls"]["total"])
+        self.assertEqual(totals[0], totals[1])
+
+    def test_status_and_needs_output_is_the_same_with_and_without_the_flag(self):
+        self.use(FakeGh(issues={"O/addon": []}))
+        with mock.patch.object(org, "load_config", return_value=CONFIG):
+            for argv in (["status"], ["needs", "--repo", "O/addon", "--pr", "7"]):
+                outs = []
+                for flag in ([], ["--count-calls"]):
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out):
+                        org.main([*flag, *argv])
+                    outs.append(json.loads(out.getvalue()))
+                self.assertIn("ghCalls", outs[1])
+                del outs[1]["ghCalls"]
+                self.assertEqual(outs[0], outs[1])
+
     def test_a_rate_limit_stops_the_run_with_the_named_error(self):
         def limited(argv, cwd):
             return subprocess.CompletedProcess(
@@ -231,6 +256,18 @@ class CallCountTests(unittest.TestCase):
                 self.assertEqual(org.main(["prs"]), org.C.FAIL)
         self.assertIn("rate limit hit", err.getvalue())
         self.assertIn("rest", err.getvalue())
+
+    def test_ghcalls_is_printed_on_stderr_when_a_rate_limit_stops_the_run(self):
+        def limited(argv, cwd):
+            return subprocess.CompletedProcess(argv, 1, "", "HTTP 403: API rate limit exceeded for user (u)")
+
+        self.use(limited)
+        with mock.patch.object(org, "load_config", return_value=CONFIG):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(org.main(["--count-calls", "prs"]), org.C.FAIL)
+        self.assertIn("rate limit hit", err.getvalue())
+        self.assertIn('ghCalls: {"graphql": 1, "rest": 0', err.getvalue())
 
 
 class NeedsTests(GhCase):

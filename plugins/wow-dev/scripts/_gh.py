@@ -114,8 +114,9 @@ def _bucket(argv: list[str]) -> str:
 
 
 def call_counts() -> dict[str, int]:
-    """Calls made through ``_call`` this process, by quota, plus ``total``.
-    ``gh api rate_limit`` is not counted: GitHub does not count it either."""
+    """``gh`` invocations made through ``_call`` this process, by quota, plus ``total``.
+    These are invocations, not API requests: ``gh pr list --limit 1000`` and ``gh api --paginate``
+    make one request per page of 100, each counted once here. ``gh api rate_limit`` is not counted."""
     return {**_CALLS, "total": sum(_CALLS.values())}
 
 
