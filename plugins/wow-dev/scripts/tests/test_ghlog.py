@@ -106,6 +106,13 @@ class TestRecord(LogCase):
         self.run_gh(["gh", "-R", "o/r", "api", "--method", "GET", "rate_limit"])
         self.assertFalse(self.log.exists())
 
+    def test_rate_limit_probe_with_jq_not_logged_but_other_api_is(self):
+        self.enable()
+        self.run_gh(["gh", "api", "rate_limit", "--jq", ".resources.graphql"])
+        self.assertFalse(self.log.exists())
+        self.run_gh(["gh", "api", "repos/x/y"])
+        self.assertEqual([(r["cmd"], r["bucket"]) for r in self.lines()], [("api", "rest")])
+
     def test_non_group_command_logs_name_only(self):
         self.enable()
         self.run_gh(["gh", "browse", "src/secret.lua"])

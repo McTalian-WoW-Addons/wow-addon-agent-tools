@@ -87,7 +87,7 @@ def record(argv: list[str], stderr: str = "", session: str | None = None) -> Non
         if not marker().exists():
             return
         words = _words(argv)
-        if words[:1] == ["api"] and words[-1] == "rate_limit":  # GitHub does not count it
+        if words[:1] == ["api"] and "rate_limit" in words[1:]:  # GitHub does not count it
             return
         entry = {
             "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
