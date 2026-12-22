@@ -280,3 +280,14 @@ class TestSummary(LogCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSuiteIsolation(unittest.TestCase):
+    """The suite must never write to a developer's real gh call log."""
+
+    def test_the_log_lives_in_the_suites_temp_cache(self):
+        self.assertTrue(os.environ["XDG_CACHE_HOME"].startswith(_helpers._CACHE_TMP.name))
+        self.assertTrue(str(_ghlog.log_path()).startswith(_helpers._CACHE_TMP.name))
+
+    def test_children_with_a_replaced_environment_inherit_it(self):
+        self.assertIn("XDG_CACHE_HOME", _helpers._ENV_PASSTHROUGH)

@@ -8,6 +8,7 @@ repo_profile`, etc.
 from __future__ import annotations
 
 import json
+import atexit
 import os
 import shutil
 import stat
@@ -20,7 +21,14 @@ FIXTURES: Path = Path(__file__).resolve().parent / "fixtures"
 SCRIPTS_DIR: Path = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 
-_ENV_PASSTHROUGH = ("PATH", "HOME", "LANG", "SYSTEMROOT")
+_ENV_PASSTHROUGH = ("PATH", "HOME", "LANG", "SYSTEMROOT", "XDG_CACHE_HOME")
+
+# Tests spawn fake `gh` calls; the call log (_ghlog) writes under XDG_CACHE_HOME (else ~/.cache), so a
+# developer's real marker would collect them. Every test module imports this helper, so point the whole
+# run, and the children run_script starts, at a throwaway cache dir.
+_CACHE_TMP = tempfile.TemporaryDirectory(prefix="wow-dev-test-cache-")
+atexit.register(_CACHE_TMP.cleanup)
+os.environ["XDG_CACHE_HOME"] = _CACHE_TMP.name
 
 
 def _write_file(root: Path, rel: str, content: str) -> None:
@@ -172,7 +180,7 @@ def run_script(
     suite does NOT shell out to ``uv``.
 
     env: when given, it REPLACES the child environment except that PATH,
-        HOME, LANG and SYSTEMROOT are filled in from os.environ if absent.
+        HOME, LANG, SYSTEMROOT and XDG_CACHE_HOME are filled in from os.environ if absent.
         Always sets GIT_CONFIG_GLOBAL=/dev/null and GIT_CONFIG_SYSTEM=/dev/null.
     Returns the CompletedProcess with text stdout/stderr; never raises on a
     non-zero exit."""
