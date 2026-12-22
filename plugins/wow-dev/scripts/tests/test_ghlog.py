@@ -278,10 +278,6 @@ class TestSummary(LogCase):
         self.assertEqual(cp.returncode, 2)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestSuiteIsolation(unittest.TestCase):
     """The suite must never write to a developer's real gh call log."""
 
@@ -291,3 +287,7 @@ class TestSuiteIsolation(unittest.TestCase):
 
     def test_children_with_a_replaced_environment_inherit_it(self):
         self.assertIn("XDG_CACHE_HOME", _helpers._ENV_PASSTHROUGH)
+
+
+if __name__ == "__main__":
+    unittest.main()
