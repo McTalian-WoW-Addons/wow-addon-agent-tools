@@ -2,7 +2,11 @@ name: Release guard
 
 on:
   pull_request:
-    types: [opened, edited, synchronize, reopened]
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
+
+concurrency:
+  group: release-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -23,3 +27,10 @@ jobs:
         run: |
           python3 .github/scripts/release.py guard \
             --base "origin/$BASE_REF" --head HEAD --title "$PR_TITLE"
+
+      - name: Check the hold label
+        if: always()
+        env:
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          python3 -c 'import json,os,sys; sys.exit("do not merge label present: remove it to merge" if "do not merge" in json.loads(os.environ["PR_LABELS"]) else 0)'
