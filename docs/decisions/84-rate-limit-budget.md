@@ -2,7 +2,7 @@
 
 **One error.** `_gh.RateLimitError` (a `GhError`) is raised for four failures: GraphQL primary (`GraphQL: API rate limit … exceeded`), REST primary (HTTP 403 `API rate limit exceeded`), secondary (HTTP 403 `secondary rate limit`, older `abuse detection`) and HTTP 429. It carries `kind`, `reset` and `reset_at`. `gh` prints no reset header, so a primary limit reads it from `gh api rate_limit`, which GitHub does not count; a secondary limit has none and the message says to wait a few minutes. A `Retry-After` line in `gh`'s output sets the reset on any kind. Handlers print `str(exc)`; the two that rebuilt the message from stderr (`issues.py`, `address.py`) now keep it. Rejected: a second subclass per kind, since callers only ever stop.
 
-**Skills stop.** On `rate limit hit`, review-pr, address-comments, git-workflow, file-issue and stack-pr stop and report the reset time. None retries or writes through `gh api`: the owner denies it, and it spends the quota REST writes do not need. Not changed: flavor-verify, whose file has no room under its byte budget; its errors reach the same scripts.
+**Skills stop.** On `rate limit hit`, review-pr, address-comments, git-workflow, file-issue, stack-pr and flavor-verify stop and report the reset time. None retries or writes through `gh api`: the owner denies it, and it spends the quota REST writes do not need.
 
 **Floor.** `org.py quota --live N` fails unless GraphQL remaining ≥ 300 × (N + 1) + 500, and `org-review` runs it before each `create_session`. The 300 is provisional: about 5000 calls an hour over the 16 sessions of the 2026-12-05 incident. Rejected: measuring now, because each measured round costs the quota it measures.
 
@@ -12,4 +12,4 @@
 
 **REST reads.** The bulk reads in `_gh.py` (comments, reviews, statuses, check runs, files, issues) were already REST. Two stay on GraphQL: `review_threads`, because REST has no resolved or outdated state, and `pr()`, because REST `mergeable_state` does not map one to one to `mergeStateStatus` and files need a second call. Neither was changed.
 
-**Not done.** Calls per review and per address round are not measured, so the floor constants stay a guess. The floor constant is unchanged. flavor-verify still has no rate-limit instruction. Live call counts were not taken; the numbers above come from fixtures.
+**Not done.** Calls per review and per address round are not measured, so the floor constants stay a guess. The floor constant is unchanged. Live call counts were not taken; the numbers above come from fixtures.

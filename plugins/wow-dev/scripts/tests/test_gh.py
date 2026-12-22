@@ -356,9 +356,9 @@ class ErrorTests(GhTestCase):
 class RateLimitRuleTextTests(unittest.TestCase):
     RULE = "`rate limit hit` error: stop, report its reset time. Never retry or write via `gh api`."
 
-    def test_the_five_skills_carry_the_same_rule(self):
+    def test_the_six_skills_carry_the_same_rule(self):
         skills = Path(__file__).resolve().parents[2] / "skills"
-        for name in ("file-issue", "address-comments", "git-workflow", "stack-pr", "review-pr"):
+        for name in ("file-issue", "address-comments", "git-workflow", "stack-pr", "review-pr", "flavor-verify"):
             with self.subTest(skill=name):
                 lines = (skills / name / "SKILL.md").read_text(encoding="utf-8").splitlines()
                 self.assertTrue(
