@@ -82,7 +82,7 @@ deck.py results --flavor <name> --quiet
 deck.py bugs --flavor <name> --since "$START"
 ```
 
-A suite whose `addonVersion` differs from the `deck.py status` version is stale: have the user run that flavor again. They do not flag it.
+A suite whose `addonVersion` differs from the `deck.py status` version is stale: have the user run that flavor again. `results`/`matrix` do not flag it.
 
 Exit 1 from `results` means a suite has failures; from `bugs`, an error naming a repo addon since `START`. Print the `FAILED:` lines and each error in full. For stale or skipped results, the addon's own log and failures, read `${CLAUDE_PLUGIN_ROOT}/skills/flavor-verify/REFERENCE.md`.
 
