@@ -46,6 +46,34 @@ def _words(argv: list[str]) -> list[str]:
     return out
 
 
+# ``gh api`` flags that take their value as the next word (``--flag=value`` and ``-XGET`` need no skip).
+_API_VALUE_FLAGS = frozenset(
+    "-X --method -H --header -f --raw-field -F --field -q --jq -t --template --input --hostname --cache -p --preview".split()
+)
+
+
+def _api_endpoint(argv: list[str]) -> str | None:
+    """The endpoint of a ``gh api`` call: its first non-flag word after ``api``, skipping the value
+    of flags that take one (``--jq .x``, ``-H h``, ``-f k=v``). None when it is not ``gh api``."""
+    seen_api = False
+    skip = False
+    for w in argv[1:]:
+        if skip:
+            skip = False
+        elif not seen_api:
+            if w in _REPO_FLAGS:
+                skip = True
+            elif not w.startswith("-"):
+                if w != "api":
+                    return None
+                seen_api = True
+        elif w in _API_VALUE_FLAGS:
+            skip = True
+        elif not w.startswith("-"):
+            return w
+    return None
+
+
 # Commands whose second word is a subcommand, not an argument (`gh browse src/x.lua` is not one).
 _GROUPS = frozenset(
     "alias auth cache config extension gist issue label pr project release repo ruleset run stack workflow".split()
@@ -86,8 +114,8 @@ def record(argv: list[str], stderr: str = "", session: str | None = None) -> Non
     try:
         if not marker().exists():
             return
-        words = _words(argv)
-        if words[:1] == ["api"] and "rate_limit" in words[1:]:  # GitHub does not count it
+        endpoint = _api_endpoint(argv)
+        if endpoint is not None and endpoint.lstrip("/") == "rate_limit":  # GitHub does not count it
             return
         entry = {
             "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
