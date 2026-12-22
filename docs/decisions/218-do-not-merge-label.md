@@ -1,4 +1,4 @@
-**25. do-not-merge label — a PR carrying `do not merge` fails the required `guard` check.**
+**218. do-not-merge label — a PR carrying `do not merge` fails the required `guard` check.**
 
 - Label: `do not merge` (red, already in the repo).
 - Hold: add it in the PR sidebar or GitHub mobile app; remove it to release. Each change re-runs `guard`, which reads the labels from the event payload (no API call).
