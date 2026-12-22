@@ -24,6 +24,14 @@ class GuardWorkflow(unittest.TestCase):
     def test_latest_event_wins(self):
         self.assertIn("cancel-in-progress: true", GUARD)
 
+    def test_label_step_always_runs(self):
+        step = GUARD.split("Check the hold label", 1)[1].split("env:", 1)[0]
+        self.assertIn("if: always()", step)
+
+    def test_concurrency_group_is_per_pr(self):
+        group = re.search(r"(?m)^  group: (.*)$", GUARD).group(1)
+        self.assertIn("github.event.pull_request.number", group)
+
     def test_no_pull_request_target(self):
         self.assertNotIn("pull_request_target", GUARD)
 
