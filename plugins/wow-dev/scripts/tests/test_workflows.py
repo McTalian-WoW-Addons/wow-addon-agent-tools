@@ -176,6 +176,7 @@ FLAVOR = "flavor-compat-reviewer"
 COMMIT = "commit-type-reviewer"
 SWEEP = "claim-evidence-reviewer"
 SECURITY = "security-reviewer"
+PYTHON = "python-reviewer"
 
 
 def finding(line: int = 5, problem: str = "Bad call", file: str = "A/x.lua", severity: str = "must") -> dict:
@@ -325,6 +326,11 @@ class FanoutTests(unittest.TestCase):
         result = out["result"]
         self.assertEqual(([f["problem"] for f in result["findings"]], result["outOfRange"]), (["broad permissions"], []))
 
+    def test_python_findings_off_the_changed_lines_stay_in_range(self) -> None:
+        out = self.run_fanout({PYTHON: report(finding(2, "docstring drift", "A/x.py", "should"))}, PYTHON, hunks={})
+        result = out["result"]
+        self.assertEqual(([f["problem"] for f in result["findings"]], result["outOfRange"]), (["docstring drift"], []))
+
     def test_gate_sends_unchanged_lines_out_of_range(self) -> None:
         out = self.run_fanout(
             {
@@ -384,6 +390,7 @@ class FanoutTests(unittest.TestCase):
             (LUA, verdict(unsettled=True), True),
             (FLAVOR, verdict(unsettled=True), False),
             (SECURITY, verdict(unsettled=True), False),
+            (PYTHON, verdict(unsettled=True), False),
             (FLAVOR, verdict(refuted=True, unsettled=True, control="x", fired=True), False),
         )
         for name, reply, dropped in cases:

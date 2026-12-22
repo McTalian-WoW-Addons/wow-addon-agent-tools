@@ -532,6 +532,7 @@ class SelectTests(unittest.TestCase):
     PROSE = "skill-prose-reviewer"
     LOGIC = "code-correctness-reviewer"
     SECURITY = "security-reviewer"
+    PYTHON = "python-reviewer"
 
     def repo(self, interfaces: str = "120001, 11507") -> Path:
         root = make_temp_repo(
@@ -553,7 +554,7 @@ class SelectTests(unittest.TestCase):
         result = json_out(cp)
         names = [r["name"] for r in result["reviewers"] + result["skipped"]]
         self.assertEqual(
-            sorted(names), sorted([self.LUA, self.FLAVOR, self.LOCALE, self.COMMIT, self.PROSE, self.LOGIC, self.SECURITY])
+            sorted(names), sorted([self.LUA, self.FLAVOR, self.LOCALE, self.COMMIT, self.PROSE, self.LOGIC, self.SECURITY, self.PYTHON])
         )
         return result
 
@@ -603,6 +604,19 @@ class SelectTests(unittest.TestCase):
             self.assertEqual(self.selected(result), {self.COMMIT, self.SECURITY}, path)
         self.assertEqual(self.why(self.select(self.repo(), [".github/workflows/ci.yml"]), self.SECURITY), "**/.github/workflows/**")
 
+    def test_python_change_selects_the_python_reviewer(self):
+        for path in ("scripts/x.py", "x.py", "sub/dir/x.py", "scripts/X.PY", "scripts/x.Py"):
+            result = self.select(self.repo(), [path])
+            self.assertIn(self.PYTHON, self.selected(result), path)
+        for path in ("scripts/x.py", "sub/dir/x.py"):
+            self.assertLessEqual({self.PYTHON, self.LOGIC}, self.selected(self.select(self.repo(), [path])), path)
+        self.assertEqual(self.why(self.select(self.repo(), ["sub/dir/x.py"]), self.PYTHON), "**/*.[pP][yY]")
+
+    def test_other_changes_skip_the_python_reviewer(self):
+        for path in (".github/workflows/ci.yml", "Addon/Features/Thing.lua", "README.md", "x.pyc", "x.pyi", "py", "x.py/readme.md"):
+            result = self.select(self.repo(), [path])
+            self.assertNotIn(self.PYTHON, self.selected(result), path)
+
     def test_ordinary_changes_skip_the_security_reviewer(self):
         for path in ("Addon/Features/Thing.lua", "scripts/x.py", "README.md", ".github/CODEOWNERS",
                      ".github/workflows-extra/ci.yml", "workflows/ci.yml", "A.SH"):  # fmt: skip
@@ -621,7 +635,7 @@ class SelectTests(unittest.TestCase):
         root = make_temp_repo({"README.md": "\n"})
         self.addCleanup(shutil.rmtree, root, ignore_errors=True)
         result = self.select(root, ["scripts/x.py"])
-        self.assertEqual(self.selected(result), {self.COMMIT, self.LOGIC})
+        self.assertEqual(self.selected(result), {self.COMMIT, self.LOGIC, self.PYTHON})
         self.assertEqual(self.why(result, self.LOCALE), "condition has.i18n failed")
 
     def test_go_change(self):

@@ -175,6 +175,15 @@ class SecurityPathspecTests(unittest.TestCase):
         self.assertEqual(specs, globs)
 
 
+class PythonPathspecTests(unittest.TestCase):
+    def test_diff_pathspecs_are_the_roster_globs(self) -> None:
+        text = (PLUGIN_DIR / "agents" / "python-reviewer.md").read_text(encoding="utf-8")
+        specs = re.findall(r"':\(glob\)([^']+)'", text)
+        rows = review.parse_reviewers((PLUGIN_DIR / "ROSTER.md").read_text(encoding="utf-8"))
+        globs = next(r["globs"] for r in rows if r["name"] == "python-reviewer")
+        self.assertEqual(specs, globs)
+
+
 class ReviewerLineTests(unittest.TestCase):
     def parse(self, *lines: str) -> list[dict]:
         return review.parse_reviewers("\n".join(["## Reviewers", "Intro.", *lines, "## Verifiers"]))
