@@ -6,4 +6,10 @@
 
 **Floor.** `org.py quota --live N` fails unless GraphQL remaining ≥ 300 × (N + 1) + 500, and `org-review` runs it before each `create_session`. The 300 is provisional: about 5000 calls an hour over the 16 sessions of the 2026-12-05 incident. Rejected: measuring now, because each measured round costs the quota it measures.
 
-**Not done.** Calls per review and per address round are not measured, so the constants stay a guess to replace with those numbers. `status` was not changed to batch its reads. Preferring REST for bulk reads was not tried.
+**Batched reads.** `org.py prs` and `needs` read open PRs with one `gh pr list --json` per repo, and `status` reads issues with one paginated REST call per repo, so those calls grow with repos, not PRs; none of them ran one `gh pr view` per PR. Counted in `test_org.py` with a fake `gh`: `prs` makes the same calls for 1 and for 40 PRs per repo, and exactly one `pr list` per repo for 3 repos of 25 PRs; `status` makes 5 REST calls for 2 repos plus the plugin repo. `needs` still spends calls per PR (comments, statuses, and for a clean draft `ready_check`); `ready_check` also reads `gh api user` twice more per clean draft, which was left as is.
+
+**Counting.** `_gh.call_counts()` returns calls made through `_gh._call` by quota (`graphql`, `rest`, `other`) and `total`; `gh api rate_limit` is not counted, as GitHub does not count it. `org.py --count-calls <command>` adds it as `ghCalls`; without the flag the output is unchanged. Scripts that run `gh` through `_common.run` directly (`pr.py`) are not counted.
+
+**REST reads.** The bulk reads in `_gh.py` (comments, reviews, statuses, check runs, files, issues) were already REST. Two stay on GraphQL: `review_threads`, because REST has no resolved or outdated state, and `pr()`, because REST `mergeable_state` does not map one to one to `mergeStateStatus` and files need a second call. Neither was changed.
+
+**Not done.** Calls per review and per address round are not measured, so the floor constants stay a guess. The floor constant is unchanged. flavor-verify still has no rate-limit instruction. Live call counts were not taken; the numbers above come from fixtures.

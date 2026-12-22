@@ -325,6 +325,7 @@ def quota(live: int) -> dict:
 def build_parser() -> argparse.ArgumentParser:
     common = [review._common_parser()]
     parser = argparse.ArgumentParser(prog="org.py", description="PRs across onboarded repos.", parents=common)
+    parser.add_argument("--count-calls", action="store_true", help="add ghCalls (calls made, by quota) to the output")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("repos", parents=common)
     sub.add_parser("status", parents=common)
@@ -375,6 +376,8 @@ def main(argv: list[str] | None = None) -> int:
     except _gh.GhError as exc:
         print(exc, file=sys.stderr)
         return C.FAIL
+    if args.count_calls:
+        result = {**result, "ghCalls": _gh.call_counts()}
     C.emit(result, True, print)
     if args.command == "quota" and not result["ok"]:
         print(f"GitHub quota too low to start a session: {result['remaining']} left, need {result['floor']}; resets at {result['resetAt']}", file=sys.stderr)
