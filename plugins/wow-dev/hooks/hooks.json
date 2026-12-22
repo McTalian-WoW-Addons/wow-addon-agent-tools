@@ -8,6 +8,11 @@
             "type": "command",
             "command": "uv run --no-config --no-project \"${CLAUDE_PLUGIN_ROOT}/scripts/guard_commit.py\"",
             "timeout": 20
+          },
+          {
+            "type": "command",
+            "command": "uv run --no-config --no-project \"${CLAUDE_PLUGIN_ROOT}/scripts/gh_log_hook.py\"",
+            "timeout": 5
           }
         ]
       }

@@ -20,6 +20,9 @@ import time
 from pathlib import Path
 from typing import Callable, NoReturn
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _ghlog
+
 OK: int = 0
 FAIL: int = 1
 USAGE: int = 2
@@ -68,6 +71,7 @@ def run(
         subprocess.CompletedProcess[str] with .returncode, .stdout, .stderr.
     """
     is_shell = isinstance(cmd, str)
+    gh = not is_shell and cmd[:1] == ["gh"]
     try:
         proc = subprocess.run(
             cmd,
@@ -81,9 +85,13 @@ def run(
             env=env,
         )
     except subprocess.TimeoutExpired:
+        if gh:
+            _ghlog.record(cmd)
         return subprocess.CompletedProcess(
             args=cmd, returncode=124, stdout="", stderr=f"timeout after {timeout}s"
         )
+    if gh:
+        _ghlog.record(cmd, proc.stderr)
     if check and proc.returncode != 0:
         raise subprocess.CalledProcessError(
             proc.returncode, cmd, output=proc.stdout, stderr=proc.stderr

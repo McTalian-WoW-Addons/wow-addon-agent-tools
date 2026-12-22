@@ -12,4 +12,20 @@
 
 **REST reads.** The bulk reads in `_gh.py` (comments, reviews, statuses, check runs, files, issues) were already REST. Two stay on GraphQL: `review_threads`, because REST has no resolved or outdated state, and `pr()`, because REST `mergeable_state` does not map one to one to `mergeStateStatus` and files need a second call. Neither was changed.
 
-**Not done.** Calls per review and per address round are not measured, so the floor constants stay a guess. The floor constant is unchanged. Live call counts were not taken; the numbers above come from fixtures.
+**Measuring.** Counting at the account (`gh api rate_limit` before and after a session) is contaminated by every other session sharing the token: on 2026-12-22 it showed +196 GraphQL during an author session that made 4 calls itself, while two unrelated sessions ran. So calls are counted at the source, per session, in a log that is off by default.
+
+**Call log.** On only while the marker `$XDG_CACHE_HOME/wow-dev/gh-log.on` (default `~/.cache/wow-dev/gh-log.on`) exists; the log is the sibling `gh-log.jsonl`. A marker, not an environment variable, because spawned sessions do not inherit the owner's shell. Off costs one `stat`. Each line is `{ts, session, bucket, cmd, limited}`: UTC time, session key, quota bucket (`_ghlog.bucket`, the classification `_gh._bucket` uses), the command and whether the output said a rate limit was hit. The command is the first two non-flag words (`pr view`; `-R`/`--repo` and its value are skipped) or, for `gh api`, only `api`, because its path names a repository; the bucket still tells `api graphql` from REST. Nothing else of the command line is logged: no other argument, path, repository, body, token or environment. At 1 MB the file moves to `gh-log.jsonl.1`, replacing the older one. Logging swallows every error: a failed write never breaks a `gh` call or a hook. `gh api rate_limit` is not logged, as GitHub does not count it.
+
+**Choke points.** `_common.run` logs every list-form command that starts with `gh`, which covers `_gh._call` (its default `RUNNER`) and the direct `pr.py` calls once. A `PreToolUse` Bash hook, `gh_log_hook.py`, logs the `gh` commands the model runs itself (`gh pr create`). It logs a `gh` that is a simple command in a chain (`;`, `&&`, `|`, newline), inside `$(...)` or after `VAR=`, `env`, `command`, `sudo` or `if`-style prefixes, found through `_shell.split_commands`. It misses backticks, `bash -c`, `eval`, `xargs`, `timeout` and `nohup`; the backtick miss was left open because `split_commands` does not parse them. It logs before the command runs, so a denied or failing command still counts and no rate limit can be flagged. A bare `gh` logs an empty command. A test that replaces `_gh.RUNNER` skips the log.
+
+**Session key.** The hook uses `session_id` from its stdin payload. Scripts use `CLAUDE_CODE_SESSION_ID`, which Claude Code sets in the environment of its Bash children; when it is unset the key is `ppid:<parent pid>`, which separates processes but not a session's several script runs. Unproven: that the hook's `session_id` and `CLAUDE_CODE_SESSION_ID` are the same value, so one session may show as two keys until checked on a real run.
+
+**First live cycle check.** With the marker on, run one `gh pr view` through Bash (hook key) and one plugin script (script key) in the same session, then `ghlog.py summary --json`. Two keys in one window mean they differ.
+
+**Per review and per address round.**
+1. Enable: `mkdir -p ~/.cache/wow-dev && touch ~/.cache/wow-dev/gh-log.on`
+2. Run the cycle (one author, one review or one address session; others may run at the same time).
+3. Read: `uv run --no-project plugins/wow-dev/scripts/ghlog.py summary --since <ISO time>` (`--session KEY`, `--json`). It lists calls per session by bucket and command with first and last time, and reads no GitHub.
+4. Disable: `rm ~/.cache/wow-dev/gh-log.on`
+
+**Not done.** Calls per review and per address round are not measured with this log yet, so the floor constants stay a guess. The floor constant is unchanged. Live call counts were not taken; the numbers above come from fixtures.

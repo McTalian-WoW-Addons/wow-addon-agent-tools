@@ -25,6 +25,7 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _common as C
+import _ghlog
 import _markers
 
 RUNNER: Callable[[list[str], Path], subprocess.CompletedProcess[str]] = C.run
@@ -105,12 +106,7 @@ def rate_limit() -> dict[str, dict]:
 _CALLS = {"graphql": 0, "rest": 0, "other": 0}
 
 
-def _bucket(argv: list[str]) -> str:
-    """Which quota *argv* spends: ``gh api graphql`` and ``gh pr``/``gh repo``/``gh issue`` read
-    GraphQL; other ``gh api`` calls are REST."""
-    if argv[:2] == ["gh", "api"]:
-        return "graphql" if "graphql" in argv[2:] else "rest"
-    return "graphql" if argv[1:2] in (["pr"], ["repo"], ["issue"], ["label"]) else "other"
+_bucket = _ghlog.bucket  # the same classification the call log uses
 
 
 def call_counts() -> dict[str, int]:
