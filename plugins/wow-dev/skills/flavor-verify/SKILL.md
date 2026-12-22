@@ -65,9 +65,9 @@ Keep `START`; error reads filter to after it. An uninstalled flavor cannot be ve
 
 ## 2. Per flavor, with the user
 
-If the repo documents its own one-command check (`docs/agent/verification.md` or `CLAUDE.md`), follow that instead: it names the command, how the run ends and which suites to read. Wait for the user to say it is done.
+If the repo documents its own one-command check (`docs/agent/verification.md` or `CLAUDE.md`), follow that instead: it names the command, how the run ends and which suites to read. Wait for "done".
 
-Otherwise the user does these on one flavor, then names it:
+Otherwise ask the user to do these on one flavor, then name it:
 1. Launch it, tick every addon `deck.py status` lists at character select, log in.
 2. `/reload`. The suites that run at login finish a few seconds later.
 3. Run the integration check and any extra checks the repo has.
@@ -82,7 +82,7 @@ deck.py results --flavor <name> --quiet
 deck.py bugs --flavor <name> --since "$START"
 ```
 
-A suite whose `addonVersion` differs from the `deck.py status` version is stale: have the user run that flavor again.
+A suite whose `addonVersion` differs from the `deck.py status` version is stale: have the user run that flavor again. They do not flag it.
 
 Exit 1 from `results` means a suite has failures; from `bugs`, an error naming a repo addon since `START`. Print the `FAILED:` lines and each error in full. For stale or skipped results, the addon's own log and failures, read `${CLAUDE_PLUGIN_ROOT}/skills/flavor-verify/REFERENCE.md`.
 
