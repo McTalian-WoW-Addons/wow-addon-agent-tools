@@ -46,11 +46,19 @@ def _words(argv: list[str]) -> list[str]:
     return out
 
 
+# Commands whose second word is a subcommand, not an argument (`gh browse src/x.lua` is not one).
+_GROUPS = frozenset(
+    "alias auth cache config extension gist issue label pr project release repo ruleset run stack workflow".split()
+)
+
+
 def command(argv: list[str]) -> str:
-    """What is logged of the command: ``api`` alone for ``gh api`` (its path names a repository),
-    otherwise the first two non-flag words (``pr view``)."""
+    """What is logged of the command: ``api`` alone for ``gh api`` (its path names a repository);
+    a command group and its subcommand (``pr view``); any other command, its name only."""
     words = _words(argv)
-    return "api" if words[:1] == ["api"] else " ".join(words[:2])
+    if words[:1] == ["api"]:
+        return "api"
+    return " ".join(words[:2] if words[:1] and words[0] in _GROUPS else words[:1])
 
 
 def bucket(argv: list[str]) -> str:
@@ -78,7 +86,8 @@ def record(argv: list[str], stderr: str = "", session: str | None = None) -> Non
     try:
         if not marker().exists():
             return
-        if _words(argv)[:2] == ["api", "rate_limit"]:  # GitHub does not count it
+        words = _words(argv)
+        if words[:1] == ["api"] and words[-1] == "rate_limit":  # GitHub does not count it
             return
         entry = {
             "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

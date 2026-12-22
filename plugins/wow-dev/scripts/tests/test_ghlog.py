@@ -100,6 +100,19 @@ class TestRecord(LogCase):
         self.run_gh(["gh", "api", "rate_limit"])
         self.assertFalse(self.log.exists())
 
+    def test_rate_limit_probe_with_method_not_logged(self):
+        self.enable()
+        self.run_gh(["gh", "api", "-X", "GET", "rate_limit"])
+        self.run_gh(["gh", "-R", "o/r", "api", "--method", "GET", "rate_limit"])
+        self.assertFalse(self.log.exists())
+
+    def test_non_group_command_logs_name_only(self):
+        self.enable()
+        self.run_gh(["gh", "browse", "src/secret.lua"])
+        self.run_gh(["gh", "pr", "view", "1"])
+        self.assertEqual([r["cmd"] for r in self.lines()], ["browse", "pr view"])
+        self.assertNotIn("secret", self.log.read_text())
+
     def test_non_gh_not_logged(self):
         self.enable()
         self.run_gh(["git", "status"])

@@ -11,9 +11,9 @@ Turn the log on (it is off until this file exists), then off:
   rm "${XDG_CACHE_HOME:-$HOME/.cache}/wow-dev/gh-log.on"
 
 Each line holds a time, a session key, a quota bucket (graphql, rest, other),
-the command and whether a rate limit was hit. The command is the first two
-non-flag words (pr view), or just "api" for gh api; never a path, repository
-or other argument. The log rotates at 1 MB and keeps one old file, which is also read.
+the command and whether a rate limit was hit. The command is a command group
+and subcommand (pr view), just the name for other commands (browse), or just
+"api" for gh api; never a path, repository or other argument. The log rotates at 1 MB and keeps one old file, which is also read.
 Exit 0 on success, 1 when the log cannot be read, 2 on bad usage.
 """
 
