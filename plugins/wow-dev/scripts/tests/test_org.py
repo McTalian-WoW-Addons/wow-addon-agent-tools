@@ -152,6 +152,124 @@ class ReposTests(GhCase):
             org.prs(CONFIG, "O/none")
 
 
+class ManyPrs(FakeGh):
+    """A repo with ``count`` open PRs; ``pr list`` returns them all in one reply."""
+
+    def __init__(self, count: int, **kwargs):
+        super().__init__(**kwargs)
+        self.count = count
+
+    def reply(self, argv) -> str:
+        if argv[:3] == ["gh", "pr", "list"]:
+            return json.dumps([pull(number=n + 1) for n in range(self.count)])
+        return super().reply(argv)
+
+
+class CallCountTests(unittest.TestCase):
+    def setUp(self):
+        _gh.reset_call_counts()
+        self.addCleanup(_gh.reset_call_counts)
+
+    def use(self, fake) -> None:
+        patcher = mock.patch.object(_gh, "RUNNER", fake)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_prs_cost_one_pr_list_per_repo_however_many_prs(self):
+        settings = {"O/a": ENABLED, "O/b": ENABLED}
+        counts = []
+        for count in (1, 40):
+            self.use(ManyPrs(count, settings=settings))
+            _gh.reset_call_counts()
+            rows = org.prs(CONFIG)
+            self.assertEqual(len(rows), 2 * count)
+            counts.append(_gh.call_counts())
+        self.assertEqual(counts[0], counts[1])
+
+    def test_pr_list_calls_equal_repos(self):
+        calls = []
+        fake = ManyPrs(25, settings={"O/a": ENABLED, "O/b": ENABLED, "O/c": ENABLED})
+        self.use(lambda argv, cwd: (calls.append(argv), fake(argv, cwd))[1])
+        org.prs(CONFIG)
+        self.assertEqual(sum(1 for a in calls if a[:3] == ["gh", "pr", "list"]), 3)
+        self.assertFalse([a for a in calls if a[:3] == ["gh", "pr", "view"]])
+
+    def test_status_cost_is_one_issues_read_per_repo(self):
+        self.use(FakeGh(settings={"O/a": ENABLED, "O/b": ENABLED}, issues={}))
+        org.status(CONFIG)
+        # repos: gh repo list + 2 onboarding reads; issues: 2 repos + the plugin repo.
+        self.assertEqual(_gh.call_counts()["rest"], 2 + 3)
+
+    def test_counts_split_by_quota_and_skip_rate_limit_reads(self):
+        calls = []
+        self.use(lambda argv, cwd: (calls.append(argv), subprocess.CompletedProcess(argv, 0, "{}", ""))[1])
+        _gh._call(["gh", "api", "repos/O/a/issues"])
+        _gh._call(["gh", "api", "graphql", "-f", "query=x"])
+        _gh._call(["gh", "pr", "list"])
+        _gh.rate_limit()
+        self.assertEqual(_gh.call_counts(), {"graphql": 2, "rest": 1, "other": 0, "total": 3})
+
+    def test_count_calls_flag_adds_ghcalls_only_when_asked(self):
+        self.use(ManyPrs(3))
+        with mock.patch.object(org, "load_config", return_value=CONFIG):
+            for flag in ([], ["--count-calls"]):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(org.main([*flag, "prs"]), 0)
+                self.assertEqual("ghCalls" in json.loads(out.getvalue()), bool(flag))
+
+    def test_main_resets_the_counts_each_run(self):
+        self.use(ManyPrs(3))
+        totals = []
+        with mock.patch.object(org, "load_config", return_value=CONFIG):
+            for _ in range(2):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    org.main(["--count-calls", "prs"])
+                totals.append(json.loads(out.getvalue())["ghCalls"]["total"])
+        self.assertEqual(totals[0], totals[1])
+
+    def test_status_and_needs_output_is_the_same_with_and_without_the_flag(self):
+        self.use(FakeGh(issues={"O/addon": []}))
+        with mock.patch.object(org, "load_config", return_value=CONFIG):
+            for argv in (["status"], ["needs", "--repo", "O/addon", "--pr", "7"]):
+                outs = []
+                for flag in ([], ["--count-calls"]):
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out):
+                        org.main([*flag, *argv])
+                    outs.append(json.loads(out.getvalue()))
+                self.assertIn("ghCalls", outs[1])
+                del outs[1]["ghCalls"]
+                self.assertEqual(outs[0], outs[1])
+
+    def test_a_rate_limit_stops_the_run_with_the_named_error(self):
+        def limited(argv, cwd):
+            return subprocess.CompletedProcess(
+                argv, 1, "", "HTTP 403: API rate limit exceeded for user (https://api.github.com/x)"
+            )
+
+        self.use(limited)
+        with mock.patch.object(org, "load_config", return_value=CONFIG):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(org.main(["prs"]), org.C.FAIL)
+        self.assertIn("rate limit hit", err.getvalue())
+        self.assertIn("rest", err.getvalue())
+
+    def test_ghcalls_is_printed_on_stderr_when_a_rate_limit_stops_the_run(self):
+        def limited(argv, cwd):
+            return subprocess.CompletedProcess(argv, 1, "", "HTTP 403: API rate limit exceeded for user (u)")
+
+        self.use(limited)
+        with mock.patch.object(org, "load_config", return_value=CONFIG):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(org.main(["--count-calls", "prs"]), org.C.FAIL)
+        self.assertIn("rate limit hit", err.getvalue())
+        self.assertIn('ghCalls: {"graphql": 1, "rest": 0', err.getvalue())
+
+
 class NeedsTests(GhCase):
     def need(self, **kwargs) -> dict:
         self.use(**kwargs)

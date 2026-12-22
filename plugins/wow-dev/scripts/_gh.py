@@ -102,7 +102,31 @@ def rate_limit() -> dict[str, dict]:
     return {}
 
 
+_CALLS = {"graphql": 0, "rest": 0, "other": 0}
+
+
+def _bucket(argv: list[str]) -> str:
+    """Which quota *argv* spends: ``gh api graphql`` and ``gh pr``/``gh repo``/``gh issue`` read
+    GraphQL; other ``gh api`` calls are REST."""
+    if argv[:2] == ["gh", "api"]:
+        return "graphql" if "graphql" in argv[2:] else "rest"
+    return "graphql" if argv[1:2] in (["pr"], ["repo"], ["issue"], ["label"]) else "other"
+
+
+def call_counts() -> dict[str, int]:
+    """``gh`` invocations made through ``_call`` this process, by quota, plus ``total``.
+    These are invocations, not API requests: ``gh pr list --limit 1000`` and ``gh api --paginate``
+    make one request per page of 100, each counted once here. ``gh api rate_limit`` is not counted."""
+    return {**_CALLS, "total": sum(_CALLS.values())}
+
+
+def reset_call_counts() -> None:
+    for key in _CALLS:
+        _CALLS[key] = 0
+
+
 def _call(argv: list[str]) -> str:
+    _CALLS[_bucket(argv)] += 1
     try:
         proc = RUNNER(argv, Path.cwd())
     except OSError as exc:
