@@ -373,6 +373,12 @@ def check_runs(sha: str, repo: str | None = None) -> list[dict]:
     ]
 
 
+def failed_steps(job_id: int, repo: str | None = None) -> list[str]:
+    """Names of the steps of Actions job *job_id* that did not succeed or skip."""
+    job = _json(["gh", "api", _path(f"actions/jobs/{job_id}", repo)])
+    return [s["name"] for s in job.get("steps") or [] if s.get("conclusion") not in ("success", "skipped")]
+
+
 def suite_workflows(sha: str, repo: str | None = None) -> dict[int, int]:
     """``{check suite id: workflow id}`` for the Actions runs on *sha*."""
     path = _path(f"actions/runs?head_sha={sha}&per_page=100", repo)

@@ -171,6 +171,12 @@ class ReadTests(GhTestCase):
             runner.calls, [["gh", "api", "--paginate", f"{REPO_PATH}/commits/abc/check-runs"]]
         )
 
+    def test_failed_steps(self):
+        steps = [("a", "success"), ("b", "skipped"), ("c", "failure"), ("d", None)]
+        runner = self.fake({"steps": [{"name": n, "conclusion": c} for n, c in steps]})
+        self.assertEqual(_gh.failed_steps(5), ["c", "d"])
+        self.assertEqual(runner.calls, [["gh", "api", f"{REPO_PATH}/actions/jobs/5"]])
+
     def test_suite_workflows(self):
         runner = self.fake({"workflow_runs": [{"check_suite_id": 9, "workflow_id": 4}]})
         self.assertEqual(_gh.suite_workflows("abc"), {9: 4})

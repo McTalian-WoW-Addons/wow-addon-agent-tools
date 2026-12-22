@@ -43,6 +43,10 @@ def found(problem: str, line: int = 1, severity: str = "must", reviewer: str = "
     }
 
 
+def _raise_gh_error(*_):
+    raise _gh.GhError(["gh"], 1, "boom")
+
+
 class LimitNoteTests(unittest.TestCase):
     def test_a_run_with_no_process_limit_is_named_in_the_report(self) -> None:
         env = {key: True for key in ("busted", "wbt", "deckConfigured")}
@@ -557,6 +561,37 @@ class RenderTests(RoundTestCase):
             self.assertEqual(result["verdict"], "changes")
             self.assertIn("| CI: unit | FAIL |", body)
             self.assertIn("the CI check unit fails", body)
+
+    def held_round(self, steps, app: str = "github-actions") -> tuple[dict, str]:
+        runs = [check("guard", "failure") | {"app": app}]
+        with mock.patch.object(_gh, "failed_steps", side_effect=steps) as probe:
+            result, body = self.ci_round(runs)
+        self.probe = probe
+        return result, body
+
+    def test_a_guard_failed_only_by_the_hold_label_is_named_not_counted(self):
+        result, body = self.held_round(lambda *_: ["Check the hold label"])
+        self.assertEqual(result["verdict"], "clean")
+        self.assertEqual(result["findings"], [])
+        self.assertIn("| CI: guard | HELD — the do not merge label; not counted |", body)
+        self.probe.assert_called_once_with(1)
+
+    def test_a_guard_failure_not_proven_to_be_the_hold_label_counts(self):
+        cases = {
+            "another step too": lambda *_: ["Check the version and release path", "Check the hold label"],
+            "another step": lambda *_: ["Check the version and release path"],
+            "no steps named": lambda *_: [],
+            "job unreadable": _raise_gh_error,
+        }
+        for why, steps in cases.items():
+            result, body = self.held_round(steps)
+            self.assertEqual(result["verdict"], "changes", why)
+            self.assertIn("| CI: guard | FAIL |", body, why)
+
+    def test_a_guard_from_another_app_is_not_looked_up(self):
+        result, _ = self.held_round(lambda *_: ["Check the hold label"], app="other-ci")
+        self.assertEqual(result["verdict"], "changes")
+        self.probe.assert_not_called()
 
     def test_a_pending_ci_check_is_named_with_the_verdict(self):
         result, body = self.ci_round([check("unit", None) | {"app": "ci"}])

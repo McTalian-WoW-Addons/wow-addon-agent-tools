@@ -897,9 +897,25 @@ def _newest_runs(sha: str, repo: str | None = None) -> list[dict]:
     return list(newest.values())
 
 
+# This repo's release-guard.yml fails this step, and only this one, while the hold label is on.
+_HOLD_JOB, _HOLD_STEP = "guard", "Check the hold label"
+
+
+def _held(run: dict) -> bool:
+    """A failed ``guard`` job whose only failed step is the hold-label step. A job
+    that cannot be read, or fails any other way, is not held: it counts."""
+    if run["name"] != _HOLD_JOB or run["app"] != "github-actions":
+        return False
+    try:
+        return _gh.failed_steps(run["id"]) == [_HOLD_STEP]
+    except _gh.GhError:
+        return False
+
+
 def ci_checks(sha: str) -> list[dict]:
     """``{name,status}``, one per name, from the check runs and commit statuses
-    on *sha*, the wow-dev statuses aside. A shared name keeps its worst status."""
+    on *sha*, the wow-dev statuses aside. A shared name keeps its worst status.
+    HELD is a failure the ``do not merge`` label caused: reported, not counted."""
     rows = []
     for r in _newest_runs(sha):
         if r["status"] != "completed":
@@ -908,13 +924,15 @@ def ci_checks(sha: str) -> list[dict]:
             status = "SKIP"
         else:
             status = "PASS" if r["conclusion"] in _OK_CONCLUSIONS else "FAIL"
+            if status == "FAIL" and _held(r):
+                status = "HELD"
         rows.append({"name": r["name"], "status": status})
     rows += [
         {"name": s["context"], "status": {"success": "PASS", "pending": "PENDING"}.get(s["state"], "FAIL")}
         for s in _gh.statuses(sha)
         if s["context"] not in (REVIEW_CONTEXT, IN_GAME_CONTEXT)
     ]
-    rank = ("SKIP", "PASS", "PENDING", "FAIL")
+    rank = ("SKIP", "PASS", "HELD", "PENDING", "FAIL")
     worst = {r["name"]: r for r in sorted(rows, key=lambda r: rank.index(r["status"]))}
     return [worst[name] for name in sorted(worst)]
 
