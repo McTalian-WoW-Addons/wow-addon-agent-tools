@@ -63,6 +63,7 @@ AGENT_ROSTER_NAMES: tuple[str, ...] = (
     "commit-type-reviewer",
     "skill-prose-reviewer",
     "security-reviewer",
+    "python-reviewer",
     "claim-evidence-reviewer",
 )
 

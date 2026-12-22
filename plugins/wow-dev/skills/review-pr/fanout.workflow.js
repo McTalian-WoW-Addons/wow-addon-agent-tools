@@ -39,7 +39,7 @@ if (A.incrementalRange && !A.mergeBaseHunks && A.reviewers.some((r) => r.surface
 
 const TREE = A.tree
 const BASE = String(A.base).replace(/^origin\//, '')
-const STAND = A.standOnUnsettled || ['code-correctness-reviewer', 'flavor-compat-reviewer', 'localization-reviewer', 'security-reviewer']
+const STAND = A.standOnUnsettled || ['code-correctness-reviewer', 'flavor-compat-reviewer', 'localization-reviewer', 'security-reviewer', 'python-reviewer']
 
 // Literals, so the registration tests can resolve every agentType.
 const REVIEWERS = {
@@ -53,6 +53,8 @@ const REVIEWERS = {
   'skill-prose-reviewer': { agentType: 'wow-dev:skill-prose-reviewer' },
   // Its procedure reads whole files: a risk can sit on an unchanged line.
   'security-reviewer': { agentType: 'wow-dev:security-reviewer', anyLine: true },
+  // Cite-only, and a help or path defect can sit on an unchanged docstring or caller line.
+  'python-reviewer': { agentType: 'wow-dev:python-reviewer', anyLine: true },
 }
 
 const FINDINGS_SCHEMA = {
