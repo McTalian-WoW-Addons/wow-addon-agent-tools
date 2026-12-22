@@ -113,6 +113,20 @@ class TestRecord(LogCase):
         self.run_gh(["gh", "api", "repos/x/y"])
         self.assertEqual([(r["cmd"], r["bucket"]) for r in self.lines()], [("api", "rest")])
 
+    def test_rate_limit_probe_with_leading_slash_or_value_flags_not_logged(self):
+        self.enable()
+        self.run_gh(["gh", "api", "/rate_limit"])
+        self.run_gh(["gh", "api", "--jq", ".rate", "rate_limit"])
+        self.run_gh(["gh", "api", "-H", "Accept: x", "-f", "a=b", "/rate_limit"])
+        self.assertFalse(self.log.exists())
+
+    def test_rate_limit_word_after_the_endpoint_is_still_logged(self):
+        self.enable()
+        self.run_gh(["gh", "api", "repos/x/y", "--jq", "rate_limit"])
+        self.run_gh(["gh", "api", "repos/x/y", "-f", "q=1", "rate_limit"])
+        self.run_gh(["gh", "api", "--jq", "rate_limit", "repos/x/y"])
+        self.assertEqual([r["cmd"] for r in self.lines()], ["api"] * 3)
+
     def test_non_group_command_logs_name_only(self):
         self.enable()
         self.run_gh(["gh", "browse", "src/secret.lua"])
