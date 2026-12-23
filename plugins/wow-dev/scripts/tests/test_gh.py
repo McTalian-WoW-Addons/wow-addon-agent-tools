@@ -196,6 +196,22 @@ class ReadTests(GhTestCase):
         self.fake([], (1, "HTTP 404: Branch not protected"))
         self.assertEqual(_gh.required_checks("main"), [])
 
+    def test_required_checks_when_protection_is_forbidden(self):
+        self.fake(
+            [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "a"}]}}],
+            (1, "HTTP 403: Resource not accessible by personal access token"),
+        )
+        self.assertEqual(_gh.required_checks("main"), ["a"])
+
+    def test_run_jobs_and_rerun_failed(self):
+        runner = self.fake({"jobs": [{"id": 1, "conclusion": "failure"}, {"id": 2, "conclusion": None}]}, "")
+        self.assertEqual(_gh.run_jobs(8), [{"id": 1, "conclusion": "failure"}, {"id": 2, "conclusion": None}])
+        _gh.rerun_failed(8)
+        self.assertEqual(
+            runner.calls,
+            [["gh", "api", "--paginate", f"{REPO_PATH}/actions/runs/8/jobs?per_page=100"], ["gh", "run", "rerun", "8", "--failed"]],
+        )
+
     def test_job_run_id_failed_log_and_rerun_job(self):
         runner = self.fake({"run_id": 8}, "log text", "")
         self.assertEqual(_gh.job_run_id(5), 8)

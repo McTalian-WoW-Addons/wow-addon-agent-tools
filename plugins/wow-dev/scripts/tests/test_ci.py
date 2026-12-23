@@ -79,13 +79,16 @@ class ClassifyLogTests(unittest.TestCase):
 class FakeGh:
     """Answers the gh calls ci.py makes from a table; records every argv."""
 
-    def __init__(self, runs, required=("test", "guard"), comments=(), logs=None, steps=None, fail_rerun=False, protection=None, race=False):
+    def __init__(self, runs, required=("test", "guard"), comments=(), logs=None, steps=None, fail_rerun=False, protection=None, race=False, same_run=False, extra_jobs=(), lag=False):
         self.runs, self.required, self.comments = runs, list(required), list(comments)
         self.logs, self.steps, self.fail_rerun = logs or {}, steps or {}, fail_rerun
-        self.protection, self.race = protection, race
+        self.protection, self.race, self.same_run, self.extra_jobs, self.lag = protection, race, same_run, list(extra_jobs), lag
         self.stored = [(i, u, b) for i, (u, b) in enumerate(self.comments, 1)]
         self.next_id = 50
         self.calls: list[list[str]] = []
+
+    def run_of(self, job):
+        return 100 if self.same_run else 100 + job
 
     def __call__(self, argv, cwd):
         self.calls.append(argv)
@@ -103,19 +106,24 @@ class FakeGh:
             out = json.dumps({"check_runs": [{"name": n, "status": s, "conclusion": c, "id": i, "app": {"slug": app}, "check_suite": {"id": 1}} for n, s, c, i, app in self.runs]})
         elif "actions/runs?head_sha" in joined:
             out = json.dumps({"workflow_runs": [{"check_suite_id": 1, "workflow_id": 2}]})
+        elif "/jobs?per_page" in joined:
+            run = int(joined.split("actions/runs/")[1].split("/")[0])
+            jobs = [{"id": r[3], "conclusion": r[2]} for r in self.runs if self.run_of(r[3]) == run]
+            out = json.dumps({"jobs": jobs + [{"id": i, "conclusion": c} for i, c in self.extra_jobs]})
         elif "actions/jobs/" in joined:
             job = int(argv[-1].rsplit("/", 1)[1])
-            out = json.dumps({"run_id": 100 + job, "steps": [{"name": n, "conclusion": "failure"} for n in self.steps.get(job, [])]})
+            out = json.dumps({"run_id": self.run_of(job), "steps": [{"name": n, "conclusion": "failure"} for n in self.steps.get(job, [])]})
         elif argv[:3] == ["gh", "run", "view"]:
             out = self.logs[int(argv[argv.index("--job") + 1])]
         elif argv[:3] == ["gh", "run", "rerun"]:
-            if self.fail_rerun and (self.fail_rerun is True or argv[-1] in self.fail_rerun):
+            if self.fail_rerun and (self.fail_rerun is True or self.fail_rerun & set(argv)):
                 return subprocess.CompletedProcess(argv, 1, "", "boom")
             out = ""
         elif argv == ["gh", "api", "user", "--jq", ".login"]:
             out = "me\n"
         elif joined.endswith("issues/5/comments") and "-X" not in argv:
-            out = json.dumps([{"id": i, "user": {"login": u}, "body": b, "html_url": "x", "created_at": "t", "updated_at": "t"} for i, u, b in self.stored])
+            listed = [c for c in self.stored if not (self.lag and c[0] >= 50)]  # the re-read misses our own post
+            out = json.dumps([{"id": i, "user": {"login": u}, "body": b, "html_url": "x", "created_at": "t", "updated_at": "t"} for i, u, b in listed])
         elif "-X" in argv and argv[argv.index("-X") + 1] == "POST":
             if self.race:  # another session's claim lands first, with an earlier id
                 self.stored.append((self.next_id, "me", f"<!-- wow-dev:fix-ci sha={SHA} -->"))
@@ -130,7 +138,8 @@ class FakeGh:
         return subprocess.CompletedProcess(argv, 0, out, "")
 
     def reruns(self):
-        return [c[4] for c in self.calls if c[:3] == ["gh", "run", "rerun"]]
+        """``job:<id>`` for ``--job`` calls, ``run:<id>`` for ``--failed`` calls."""
+        return [f"job:{c[4]}" if c[3] == "--job" else f"run:{c[3]}" for c in self.calls if c[:3] == ["gh", "run", "rerun"]]
 
     def writes(self):
         return [c for c in self.calls if "-X" in c]
@@ -218,8 +227,8 @@ class RerunTests(unittest.TestCase):
     def test_reruns_a_flake_once_and_records_the_marker(self):
         fake = FakeGh(self.FLAKE_RUNS, logs={1: log("synthetic-flake-runner")})
         result, code = self.go(fake)
-        self.assertEqual((result, code), ({"rerun": [1], "skipped": None}, C.OK))
-        self.assertEqual(fake.reruns(), ["1"])
+        self.assertEqual((result, code), ({"rerun": [1], "notRerun": [], "skipped": None}, C.OK))
+        self.assertEqual(fake.reruns(), ["run:101"])
         body = next(a for c in fake.writes() for a in c if a.startswith("body=@"))
         self.assertTrue(body)
 
@@ -233,7 +242,7 @@ class RerunTests(unittest.TestCase):
         marker = f"<!-- wow-dev:fix-ci sha={SHA} -->\nRe-ran."
         fake = FakeGh(self.FLAKE_RUNS, logs={1: log("synthetic-flake-runner")}, comments=[("me", marker)])
         result, code = self.go(fake)
-        self.assertEqual((result, code), ({"rerun": [], "skipped": "already-rerun-at-head"}, C.FAIL))
+        self.assertEqual((result, code), ({"rerun": [], "notRerun": [], "skipped": "already-rerun-at-head"}, C.FAIL))
         self.assertEqual(fake.reruns(), [])
         self.assertEqual(fake.writes(), [])
 
@@ -242,7 +251,7 @@ class RerunTests(unittest.TestCase):
         for comments in ([("eve", f"<!-- wow-dev:fix-ci sha={SHA} -->")], [("me", old)], [("me", f"quote\n<!-- wow-dev:fix-ci sha={SHA} -->")]):
             fake = FakeGh(self.FLAKE_RUNS, logs={1: log("synthetic-flake-runner")}, comments=comments)
             self.assertEqual(self.go(fake)[1], C.OK)
-            self.assertEqual(fake.reruns(), ["1"])
+            self.assertEqual(fake.reruns(), ["run:101"])
 
     def test_refuses_real_and_unknown(self):
         for name in ("synthetic-busted", "synthetic-unknown"):
@@ -253,7 +262,7 @@ class RerunTests(unittest.TestCase):
             self.assertEqual((fake.reruns(), fake.writes()), ([], []))
 
     def test_failed_first_rerun_removes_the_marker(self):
-        fake = FakeGh(self.FLAKE_RUNS, logs={1: log("synthetic-flake-runner")}, fail_rerun=True)
+        fake = FakeGh(self.FLAKE_RUNS, logs={1: log("synthetic-flake-runner")}, fail_rerun={"--failed"})
         with self.assertRaises(_gh.GhError):
             self.go(fake)
         self.assertEqual([c[c.index("-X") + 1] for c in fake.writes()], ["POST", "DELETE"])
@@ -261,28 +270,50 @@ class RerunTests(unittest.TestCase):
     TWO_FLAKES = [("test", "completed", "failure", 1, "github-actions"), ("guard", "completed", "failure", 2, "github-actions")]
 
     def test_marker_stays_when_a_later_rerun_fails(self):
-        fake = FakeGh(self.TWO_FLAKES, logs={1: log("synthetic-flake-runner"), 2: log("synthetic-flake-dns")}, fail_rerun={"1"}, steps={2: ["Build"]})
+        fake = FakeGh(self.TWO_FLAKES, logs={1: log("synthetic-flake-runner"), 2: log("synthetic-flake-dns")}, fail_rerun={"101"}, steps={2: ["Build"]})
         with self.assertRaises(_gh.GhError):
             self.go(fake)
         self.assertEqual([c[c.index("-X") + 1] for c in fake.writes()], ["POST"])
-        self.assertEqual(fake.reruns(), ["2", "1"])
+        self.assertEqual(fake.reruns(), ["run:102", "run:101"])
         self.assertEqual(self.go(fake)[0]["skipped"], "already-rerun-at-head")
 
-    def test_only_the_flaky_jobs_are_rerun(self):
+    def test_a_real_failure_beside_a_flake_is_not_rerun(self):
         runs = [("test", "completed", "failure", 1, "github-actions"), ("guard", "completed", "failure", 2, "github-actions")]
         fake = FakeGh(runs, logs={1: log("synthetic-flake-runner"), 2: log("synthetic-busted")}, steps={2: ["Build"]})
         result, code = self.go(fake)
-        self.assertEqual(code, C.FAIL)  # a real failure beside a flake: not a flake verdict
+        self.assertEqual(code, C.FAIL)
         self.assertEqual(fake.reruns(), [])
-        # two flaky jobs, each re-run by job id and never with --failed
+
+    def test_flaky_jobs_of_one_run_restart_together_with_one_call(self):
+        fake = FakeGh(self.TWO_FLAKES, same_run=True, logs={1: log("synthetic-flake-runner"), 2: log("synthetic-flake-dns")}, steps={2: ["Build"]})
+        result, code = self.go(fake)
+        self.assertEqual((sorted(result["rerun"]), result["notRerun"], code), ([1, 2], [], C.OK))
+        self.assertEqual(fake.reruns(), ["run:100"])
+
+    def test_separate_runs_each_restart_once(self):
         fake = FakeGh(self.TWO_FLAKES, logs={1: log("synthetic-flake-runner"), 2: log("synthetic-flake-dns")}, steps={2: ["Build"]})
         self.assertEqual(self.go(fake)[0]["rerun"], [2, 1])
+        self.assertEqual(fake.reruns(), ["run:102", "run:101"])
+
+    def test_a_non_flaky_failed_job_in_the_run_limits_it_to_one_flaky_job(self):
+        # Another job of run 100 failed too (not required, so not classified): never re-run it.
+        fake = FakeGh(self.TWO_FLAKES, same_run=True, extra_jobs=[(7, "failure")], logs={1: log("synthetic-flake-runner"), 2: log("synthetic-flake-dns")}, steps={2: ["Build"]})
+        result, code = self.go(fake)
+        self.assertEqual((result["rerun"], result["notRerun"], code), ([2], [1], C.OK))
+        self.assertEqual(fake.reruns(), ["job:2"])
         self.assertFalse([c for c in fake.calls if "--failed" in c])
+
+    def test_a_claim_not_yet_visible_counts_as_lost(self):
+        fake = FakeGh(self.FLAKE_RUNS, logs={1: log("synthetic-flake-runner")}, lag=True)
+        result, code = self.go(fake)
+        self.assertEqual((result["skipped"], code), ("claim-unconfirmed", C.FAIL))
+        self.assertEqual(fake.reruns(), [])
+        self.assertEqual([c[c.index("-X") + 1] for c in fake.writes()], ["POST", "DELETE"])
 
     def test_losing_the_claim_race_refuses_and_withdraws(self):
         fake = FakeGh(self.FLAKE_RUNS, logs={1: log("synthetic-flake-runner")}, race=True)
         result, code = self.go(fake)
-        self.assertEqual((result, code), ({"rerun": [], "skipped": "already-rerun-at-head"}, C.FAIL))
+        self.assertEqual((result, code), ({"rerun": [], "notRerun": [], "skipped": "already-rerun-at-head"}, C.FAIL))
         self.assertEqual(fake.reruns(), [])
         self.assertEqual([c[c.index("-X") + 1] for c in fake.writes()], ["POST", "DELETE"])
 

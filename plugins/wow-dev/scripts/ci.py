@@ -4,7 +4,7 @@
 """Classify the red required checks of one PR, and re-run a flake once per head: ``classify``, ``rerun``.
 
 ``classify`` names each required job's verdict (green, pending, held, flake, real, unknown) from its
-failed log; ``rerun`` re-runs only the flaky jobs, once per head, claimed in a hidden comment.
+failed log; ``rerun`` re-runs only flaky jobs, once per head, claimed in a hidden comment.
 Exit codes: 0 ok, 1 fail (``rerun`` refused or a GitHub error), 2 usage.
 """
 
@@ -24,6 +24,7 @@ import review
 
 MARKER = "fix-ci"
 EXCERPT_LINES = 40
+_PASSED = ("success", "skipped", "neutral")
 _BEFORE = 10  # excerpt lines kept above the first match
 
 # Checked first: a log with a real failure is real, whatever else it says.
@@ -129,7 +130,7 @@ def _claims(number: int, sha: str, me: str) -> list[dict]:
 
 
 def _refused(why: str) -> tuple[dict, int]:
-    return {"rerun": [], "skipped": why}, C.FAIL
+    return {"rerun": [], "notRerun": [], "skipped": why}, C.FAIL
 
 
 def rerun(number: int) -> tuple[dict, int]:
@@ -146,19 +147,32 @@ def rerun(number: int) -> tuple[dict, int]:
     # Claim first, then check this claim is the earliest: two sessions cannot both pass.
     names = ", ".join(j["name"] for j in flaky)
     mine = _gh.create_comment(number, f"{_markers.render(MARKER, sha=sha)}\nRe-running the flaky jobs once: {names}.\n")
-    if _claims(number, sha, me)[0]["id"] != mine["id"]:
+    claims = _claims(number, sha, me)
+    if not claims or claims[0]["id"] != mine["id"]:  # no claim visible yet counts as lost
         _drop(mine)
-        return _refused("already-rerun-at-head")
+        return _refused("already-rerun-at-head" if claims else "claim-unconfirmed")
     done: list[int] = []
+    skipped: list[int] = []
     try:
+        by_run: dict[int, list[int]] = {}
         for j in flaky:
-            _gh.rerun_job(j["jobId"])
-            done.append(j["jobId"])
+            by_run.setdefault(j["runId"], []).append(j["jobId"])
+        for run_id, ids in by_run.items():
+            failed = {j["id"] for j in _gh.run_jobs(run_id) if j["conclusion"] not in _PASSED}
+            if failed <= set(ids):
+                # Every failed job of the run is flaky: one call restarts them together.
+                _gh.rerun_failed(run_id)
+                done += ids
+            else:
+                # A job that is not flaky is also failed here: restart one flaky job only.
+                _gh.rerun_job(ids[0])
+                done.append(ids[0])
+                skipped += ids[1:]
     except _gh.GhError:
         if not done:  # nothing was re-run: free the head. Once one job was, the marker stays.
             _drop(mine)
         raise
-    return {"rerun": done, "skipped": None}, C.OK
+    return {"rerun": done, "notRerun": skipped, "skipped": None}, C.OK
 
 
 def _drop(comment: dict) -> None:

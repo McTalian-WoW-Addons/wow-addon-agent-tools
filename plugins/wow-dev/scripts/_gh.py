@@ -412,6 +412,17 @@ def failed_log(run_id: int, job_id: int, repo: str | None = None) -> str:
     return _call(["gh", "run", "view", str(run_id), "--job", str(job_id), "--log-failed", *_repo_flag(repo)])
 
 
+def run_jobs(run_id: int, repo: str | None = None) -> list[dict]:
+    """``{id, conclusion}`` for every job of workflow run *run_id*."""
+    pages = _documents(["gh", "api", "--paginate", _path(f"actions/runs/{run_id}/jobs?per_page=100", repo)])
+    return [{"id": j["id"], "conclusion": j.get("conclusion")} for page in pages for j in page.get("jobs") or []]
+
+
+def rerun_failed(run_id: int, repo: str | None = None) -> None:
+    """Re-run every failed job of workflow run *run_id*."""
+    _call(["gh", "run", "rerun", str(run_id), "--failed", *_repo_flag(repo)])
+
+
 def rerun_job(job_id: int, repo: str | None = None) -> None:
     """Re-run the one Actions job *job_id* (and the jobs that need it)."""
     _call(["gh", "run", "rerun", "--job", str(job_id), *_repo_flag(repo)])
