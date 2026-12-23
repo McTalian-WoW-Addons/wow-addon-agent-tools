@@ -18,7 +18,7 @@
 
 **Choke points.** `_common.run` logs every list-form command that starts with `gh`, which covers `_gh._call` (its default `RUNNER`) and the direct `pr.py` calls once. A `PreToolUse` Bash hook, `gh_log_hook.py`, logs the `gh` commands the model runs itself (`gh pr create`). It logs a `gh` that is a simple command in a chain (`;`, `&&`, `|`, newline), inside `$(...)` or after `VAR=`, `env`, `command`, `sudo` or `if`-style prefixes, found through `_shell.split_commands`. It misses backticks, `bash -c`, `eval`, `xargs`, `timeout` and `nohup`; the backtick miss was left open because `split_commands` does not parse them. It logs before the command runs, so a denied or failing command still counts and no rate limit can be flagged. A bare `gh` logs an empty command. A test that replaces `_gh.RUNNER` skips the log.
 
-**Session key.** The hook uses `session_id` from its stdin payload. Scripts use `CLAUDE_CODE_SESSION_ID`, which Claude Code sets in the environment of its Bash children; when it is unset the key is `ppid:<parent pid>`, which separates processes but not a session's several script runs. Unproven: that the hook's `session_id` and `CLAUDE_CODE_SESSION_ID` are the same value, so one session may show as two keys until checked on a real run.
+**Session key.** The hook uses `session_id` from its stdin payload. Scripts use `CLAUDE_CODE_SESSION_ID`, which Claude Code sets in the environment of its Bash children; when it is unset the key is `ppid:<parent pid>`, which separates processes but not a session's several script runs. Checked on 2026-12-22 with plugin 0.44.1: in one session, one `gh pr view` through Bash (hook) and one `org.py repos` (plugin script: 1 `repo list` plus 11 `api`) gave 13 log lines under a single key equal to `CLAUDE_CODE_SESSION_ID`, each call logged once. The hook and script keys match.
 
 **First live cycle check.** Run these in one session:
 
@@ -64,12 +64,12 @@ rm ~/.cache/wow-dev/gh-log.on
 
 | Round | Sample | `gh` calls | GraphQL / REST |
 | --- | --- | --- | --- |
-| author | PR #221 | 3 | not split |
+| author | PR #221 | 3 | 3 / 0 |
 | review | PR #219 | 55 | 21 / 34 |
 | review | PR #221 | 55 | 19 / 36 |
-| address | PR #219 (a 4-line move) | 30 | not split |
-| address | PR #221 | 23 | not split |
+| address | PR #219 (a 4-line move) | 30 | 9 / 21 |
+| address | PR #221 | 23 | 7 / 16 |
 
 The author sample is one small change and says little about a large one. An earlier author sample was discarded because the test suite wrote into the real log (fixed in #219). The log sees only `gh` run through plugin scripts (`_common.run`; no script starts `gh` any other way) and through the Bash and PowerShell hook; a `gh` outside those, such as one run by `bash -c`, `eval`, `xargs` or in backticks, or by another tool, is not counted, so these are lower bounds.
 
-**Not done.** The floor is a count of invocations, not of quota points, so 150 is a chosen number and not a derived one: the highest measured round is 55 calls, and only 19 to 21 of those were GraphQL. The author sample is one small change. Whether the hook and script session keys match is still unproven (see Session key). Request counts per page were not measured.
+**Not done.** The floor is a count of invocations, not of quota points, so 150 is a chosen number and not a derived one: the highest measured round is 55 calls, and only 19 to 21 of those were GraphQL. The author sample is one small change. Request counts per page were not measured.
