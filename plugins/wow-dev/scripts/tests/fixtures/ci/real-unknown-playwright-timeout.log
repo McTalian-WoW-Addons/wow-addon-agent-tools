@@ -1,0 +1,3 @@
+hidden-currencies	UNKNOWN STEP	2026-11-24T01:34:48.8492229Z playwright._impl._errors.TimeoutError: Page.wait_for_function: Timeout 10000ms exceeded.
+hidden-currencies	UNKNOWN STEP	2026-11-24T01:34:48.8741305Z make: *** [Makefile:81: generate_hidden_currencies] Error 1
+hidden-currencies	UNKNOWN STEP	2026-11-24T01:34:48.8755303Z ##[error]Process completed with exit code 2.

@@ -1,0 +1,13 @@
+release-checks / Validate Commits & Label Release Impact	UNKNOWN STEP	2026-11-30T23:39:04.2218160Z ##[endgroup]
+release-checks / Validate Commits & Label Release Impact	UNKNOWN STEP	2026-11-30T23:39:05.9728883Z {
+release-checks / Validate Commits & Label Release Impact	UNKNOWN STEP	2026-11-30T23:39:05.9729154Z   "squashValid": true,
+release-checks / Validate Commits & Label Release Impact	UNKNOWN STEP	2026-11-30T23:39:05.9729324Z   "titleType": "chore",
+release-checks / Validate Commits & Label Release Impact	UNKNOWN STEP	2026-11-30T23:39:05.9729642Z   "titleReleaseType": "no-release",
+release-checks / Validate Commits & Label Release Impact	UNKNOWN STEP	2026-11-30T23:39:05.9729887Z   "rebaseValid": true,
+release-checks / Validate Commits & Label Release Impact	UNKNOWN STEP	2026-11-30T23:39:05.9730092Z   "commitReleaseType": "patch",
+release-checks / Validate Commits & Label Release Impact	UNKNOWN STEP	2026-11-30T23:39:05.9730285Z   "valid": true,
+release-checks / Validate Commits & Label Release Impact	UNKNOWN STEP	2026-11-30T23:39:05.9730447Z   "consistent": false,
+release-checks / Validate Commits & Label Release Impact	UNKNOWN STEP	2026-11-30T23:39:05.9730712Z   "error": "PR title implies no-release but commits imply patch"
+release-checks / Validate Commits & Label Release Impact	UNKNOWN STEP	2026-11-30T23:39:05.9730991Z }
+release-checks / Validate Commits & Label Release Impact	UNKNOWN STEP	2026-11-30T23:39:05.9755767Z ERROR: Script failed: PR title implies no-release but commits imply patch
+release-checks / Validate Commits & Label Release Impact	UNKNOWN STEP	2026-11-30T23:39:05.9786358Z ##[error]Process completed with exit code 1.

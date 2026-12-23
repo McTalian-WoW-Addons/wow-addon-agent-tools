@@ -1,0 +1,6 @@
+pr-checks / check_translations	UNKNOWN STEP	2026-12-01T22:05:35.4494097Z Processing: <work>/RPGLootFeed/locale/ruRU.lua
+pr-checks / check_translations	UNKNOWN STEP	2026-12-01T22:05:35.4494765Z Processing: <work>/RPGLootFeed/locale/zhCN.lua
+pr-checks / check_translations	UNKNOWN STEP	2026-12-01T22:05:35.4495435Z Processing: <work>/RPGLootFeed/locale/zhTW.lua
+pr-checks / check_translations	UNKNOWN STEP	2026-12-01T22:05:35.4496040Z Locale files not organized (run organize_translations.py):
+pr-checks / check_translations	UNKNOWN STEP	2026-12-01T22:05:35.4496459Z   RPGLootFeed/locale/ruRU.lua
+pr-checks / check_translations	UNKNOWN STEP	2026-12-01T22:05:35.4571323Z ##[error]Process completed with exit code 1.

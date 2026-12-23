@@ -1,0 +1,5 @@
+pr-checks / check_locale_changes	UNKNOWN STEP	2026-12-04T01:25:29.2764146Z check_locale_changes: RPGLootFeed/locale/enUS.lua vs origin/main
+pr-checks / check_locale_changes	UNKNOWN STEP	2026-12-04T01:25:29.2764616Z   latest release tag: 1.41.2
+pr-checks / check_locale_changes	UNKNOWN STEP	2026-12-04T01:25:29.2765057Z ERROR: `--#region next` remains in enUS.lua; rename it to the release version (e.g. `--#region 1.41.0`).
+pr-checks / check_locale_changes	UNKNOWN STEP	2026-12-04T01:25:29.2765430Z 1 error(s), 0 warning(s).
+pr-checks / check_locale_changes	UNKNOWN STEP	2026-12-04T01:25:29.2832463Z ##[error]Process completed with exit code 1.

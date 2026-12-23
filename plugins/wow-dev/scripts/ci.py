@@ -29,10 +29,10 @@ _BEFORE = 10  # excerpt lines kept above the first match
 # Checked first: a log with a real failure is real, whatever else it says.
 REAL = (
     ("busted", r"^(?:.*\s)?(?:Failure|Error) → |\b[1-9]\d* failures? / |/ [1-9]\d* errors? /"),
-    ("trunk", r"✖\s+\d+\s+(?:new\s+)?issues?|\btrunk (?:check|fmt)\b.*\b(?:failed|error)"),
+    ("trunk", r"✖\s+\d+\s+(?:new\s+)?(?:\w+\s+)?issues?|\btrunk (?:check|fmt)\b.*\b(?:failed|error)"),
     ("toc", r"toc_check\b.*(?:error|fail|missing|mismatch)|\.toc\b.*(?:not found|missing|mismatch)"),
-    ("i18n", r"i18n_check\b.*(?:error|fail|missing)|missing (?:locale )?key|locale key.*(?:missing|unused)"),
-    ("title", r"(?i:invalid pr title|no release type found|pr title.*conventional)"),
+    ("i18n", r"i18n_check\b.*(?:error|fail|missing)|Locale files not organized|`--#region next` remains|missing (?:locale )?key|locale key.*(?:missing|unused)"),
+    ("title", r"(?i:invalid pr title|no release type found|PR title implies .* but commits imply|pr title.*conventional)"),
     ("untracked", r"(?i:untracked files?)|^(?:.*\s)?\?\? \S"),
 )
 FLAKE = (

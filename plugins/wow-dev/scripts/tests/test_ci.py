@@ -25,7 +25,7 @@ class ClassifyLogTests(unittest.TestCase):
     def test_each_real_kind(self):
         for kind in ("busted", "trunk", "toc", "i18n", "title", "untracked"):
             with self.subTest(kind=kind):
-                got = ci.classify_log(log(f"real-{kind}"))
+                got = ci.classify_log(log(f"synthetic-{kind}"))
                 self.assertEqual((got["verdict"], got["kind"]), ("real", kind))
 
     def test_each_flake_signature(self):
@@ -33,16 +33,31 @@ class ClassifyLogTests(unittest.TestCase):
             ("runner", "runner"), ("lost", "runner"), ("dns", "dns"), ("download", "download"), ("5xx", "github-5xx"),
         ):
             with self.subTest(name=name):
-                got = ci.classify_log(log(f"flake-{name}"))
+                got = ci.classify_log(log(f"synthetic-flake-{name}"))
                 self.assertEqual((got["verdict"], got["kind"]), ("flake", kind))
 
+    def test_real_logs_from_failed_runs(self):
+        """Trimmed logs of failed runs in RPGLootFeed and wow-build-tools."""
+        for name, kind in (
+            ("i18n-not-organized", "i18n"), ("i18n-region-next", "i18n"),
+            ("title-inconsistent", "title"), ("trunk-new-issue", "trunk"),
+        ):
+            with self.subTest(name=name):
+                got = ci.classify_log(log(f"real-{name}"))
+                self.assertEqual((got["verdict"], got["kind"]), ("real", kind))
+
+    def test_real_logs_with_no_signature_are_unknown(self):
+        for name in ("playwright-timeout", "git-auth", "go-tests", "integration-403"):
+            with self.subTest(name=name):
+                self.assertEqual(ci.classify_log(log(f"real-unknown-{name}"))["verdict"], "unknown")
+
     def test_unknown_is_never_a_flake(self):
-        got = ci.classify_log(log("unknown"))
+        got = ci.classify_log(log("synthetic-unknown"))
         self.assertEqual((got["verdict"], got["kind"]), ("unknown", None))
         self.assertIn("Segmentation fault", got["excerpt"])
 
     def test_real_wins_over_flake(self):
-        self.assertEqual(ci.classify_log(log("both-real-and-flake"))["verdict"], "real")
+        self.assertEqual(ci.classify_log(log("synthetic-both-real-and-flake"))["verdict"], "real")
 
     def test_excerpt_is_capped_around_the_match(self):
         text = "\n".join(f"line {i}" for i in range(200)) + "\nFailure → x\n" + "\n".join(f"after {i}" for i in range(200))
@@ -120,7 +135,7 @@ class VerdictTests(unittest.TestCase):
         self.assertEqual(got["verdict"], "pending")
 
     def test_real_failure_with_ids(self):
-        fake = FakeGh([("test", "completed", "failure", 1, "github-actions"), ("guard", "completed", "success", 2, "github-actions")], logs={1: log("real-busted")})
+        fake = FakeGh([("test", "completed", "failure", 1, "github-actions"), ("guard", "completed", "success", 2, "github-actions")], logs={1: log("synthetic-busted")})
         got = self.run_classify(fake)
         job = next(j for j in got["jobs"] if j["name"] == "test")
         self.assertEqual((got["verdict"], job["kind"], job["runId"], job["jobId"]), ("real", "busted", 101, 1))
@@ -128,8 +143,8 @@ class VerdictTests(unittest.TestCase):
 
     def test_flake_and_unknown(self):
         runs = [("test", "completed", "failure", 1, "github-actions"), ("guard", "completed", "success", 2, "github-actions")]
-        self.assertEqual(self.run_classify(FakeGh(runs, logs={1: log("flake-dns")}))["verdict"], "flake")
-        self.assertEqual(self.run_classify(FakeGh(runs, logs={1: log("unknown")}))["verdict"], "unknown")
+        self.assertEqual(self.run_classify(FakeGh(runs, logs={1: log("synthetic-flake-dns")}))["verdict"], "flake")
+        self.assertEqual(self.run_classify(FakeGh(runs, logs={1: log("synthetic-unknown")}))["verdict"], "unknown")
 
     def test_cancelled_is_a_flake_without_reading_the_log(self):
         fake = FakeGh([("test", "completed", "cancelled", 1, "github-actions"), ("guard", "completed", "success", 2, "github-actions")])
@@ -147,7 +162,7 @@ class VerdictTests(unittest.TestCase):
         self.assertEqual(next(j for j in got["jobs"] if j["name"] == "guard")["verdict"], "held")
 
     def test_guard_failing_another_step_is_read(self):
-        fake = FakeGh([("test", "completed", "success", 1, "github-actions"), ("guard", "completed", "failure", 2, "github-actions")], steps={2: ["Check the version and release path", "Check the hold label"]}, logs={2: log("real-title")})
+        fake = FakeGh([("test", "completed", "success", 1, "github-actions"), ("guard", "completed", "failure", 2, "github-actions")], steps={2: ["Check the version and release path", "Check the hold label"]}, logs={2: log("synthetic-title")})
         got = self.run_classify(fake)
         self.assertEqual((got["verdict"], got["jobs"][0]["kind"]), ("real", "title"))
 
@@ -160,7 +175,7 @@ class RerunTests(unittest.TestCase):
             return ci.rerun(5)
 
     def test_reruns_a_flake_once_and_records_the_marker(self):
-        fake = FakeGh(self.FLAKE_RUNS, logs={1: log("flake-runner")})
+        fake = FakeGh(self.FLAKE_RUNS, logs={1: log("synthetic-flake-runner")})
         result, code = self.go(fake)
         self.assertEqual((result, code), ({"rerun": [101], "skipped": None}, C.OK))
         self.assertEqual(fake.reruns(), ["101"])
@@ -168,14 +183,14 @@ class RerunTests(unittest.TestCase):
         self.assertTrue(body)
 
     def test_marker_is_written_before_the_rerun(self):
-        fake = FakeGh(self.FLAKE_RUNS, logs={1: log("flake-runner")})
+        fake = FakeGh(self.FLAKE_RUNS, logs={1: log("synthetic-flake-runner")})
         self.go(fake)
         kinds = ["rerun" if c[:3] == ["gh", "run", "rerun"] else "write" for c in fake.calls if "-X" in c or c[:3] == ["gh", "run", "rerun"]]
         self.assertEqual(kinds, ["write", "rerun"])
 
     def test_second_call_at_the_same_head_is_refused(self):
         marker = f"<!-- wow-dev:fix-ci sha={SHA} -->\nRe-ran."
-        fake = FakeGh(self.FLAKE_RUNS, logs={1: log("flake-runner")}, comments=[("me", marker)])
+        fake = FakeGh(self.FLAKE_RUNS, logs={1: log("synthetic-flake-runner")}, comments=[("me", marker)])
         result, code = self.go(fake)
         self.assertEqual((result, code), ({"rerun": [], "skipped": "already-rerun-at-head"}, C.FAIL))
         self.assertEqual(fake.reruns(), [])
@@ -184,12 +199,12 @@ class RerunTests(unittest.TestCase):
     def test_other_authors_other_heads_and_quoted_markers_do_not_count(self):
         old = f"<!-- wow-dev:fix-ci sha={'b' * 40} -->"
         for comments in ([("eve", f"<!-- wow-dev:fix-ci sha={SHA} -->")], [("me", old)], [("me", f"quote\n<!-- wow-dev:fix-ci sha={SHA} -->")]):
-            fake = FakeGh(self.FLAKE_RUNS, logs={1: log("flake-runner")}, comments=comments)
+            fake = FakeGh(self.FLAKE_RUNS, logs={1: log("synthetic-flake-runner")}, comments=comments)
             self.assertEqual(self.go(fake)[1], C.OK)
             self.assertEqual(fake.reruns(), ["101"])
 
     def test_refuses_real_and_unknown(self):
-        for name in ("real-busted", "unknown"):
+        for name in ("synthetic-busted", "synthetic-unknown"):
             fake = FakeGh(self.FLAKE_RUNS, logs={1: log(name)})
             result, code = self.go(fake)
             self.assertEqual(code, C.FAIL)
@@ -197,7 +212,7 @@ class RerunTests(unittest.TestCase):
             self.assertEqual((fake.reruns(), fake.writes()), ([], []))
 
     def test_failed_rerun_removes_the_marker(self):
-        fake = FakeGh(self.FLAKE_RUNS, logs={1: log("flake-runner")}, fail_rerun=True)
+        fake = FakeGh(self.FLAKE_RUNS, logs={1: log("synthetic-flake-runner")}, fail_rerun=True)
         with self.assertRaises(_gh.GhError):
             self.go(fake)
         self.assertEqual([c[c.index("-X") + 1] for c in fake.writes()], ["POST", "DELETE"])
