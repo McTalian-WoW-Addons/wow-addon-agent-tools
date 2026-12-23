@@ -1,9 +1,9 @@
 ---
 name: git-workflow
-description: Branch, commit-type, PR-title and merge-strategy mechanics for McTalian addon repos — packaged-dir test decides which conventional types are allowed, squash vs rebase decides which messages must parse, release-checks labels decide the legal merge button. Use before committing, pushing, titling or merging any PR. Trigger on /wow-dev:git-workflow, or "commit this", "open a PR", "what type is this commit", "can I rebase-merge".
+description: Branch, commit-type, PR-title and merge-strategy mechanics for McTalian addon repos — packaged-dir test picks the allowed conventional types, squash vs rebase picks which messages must parse, release-checks labels pick the legal merge button. Use before committing, pushing, titling or merging any PR. Trigger on /wow-dev:git-workflow, or "commit this", "open a PR", "what type is this commit", "can I rebase-merge".
 ---
 
-# /wow-dev:git-workflow — commit, PR, and merge mechanics for addon repos
+# /wow-dev:git-workflow — commit, PR and merge mechanics
 
 ## Branch
 
@@ -100,16 +100,16 @@ uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" labels <pr
 ```
 
 2. `release` is `minor`, `patch` or `major` → resolve (next version = latest tag plus that bump),
-   once per `addons[].localeDir` that has an `enUS.lua`; all resolve to the same version.
+   once per `addons[].localeDir` with an `enUS.lua`; all get the same version.
 
 ```bash
 wbt locale resolve --dir <localeDir> --bump <release>
 ```
 
 3. `release` is `none` or empty → do not guess a version; report that the PR needs a publishing
-   type or the keys must wait.
-4. Confirm no `--#region next` remains in those directories (REFERENCE.md §Locale checks); if
-   one does, stop and report it. Then stage each directory, run `/wow-dev:run-checks`, commit, push:
+   type or the keys wait.
+4. Confirm no `--#region next` remains in those directories (`wbt locale resolve --check`, one
+   `--dir` per run; REFERENCE.md §Locale checks); if one does, stop and report it. Then stage each directory, run `/wow-dev:run-checks`, commit, push:
 
 ```bash
 git add <localeDir> && git diff --cached --stat
@@ -132,7 +132,7 @@ uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" labels <pr
 
 - `rebaseValid:false` → squash merge only.
 - `mismatchSuspected:true` → title and commits disagree on release type; fix first.
-- Mark a draft ready (`gh pr ready <pr-number>`) once review and CI are clean; ask the owner first.
+- Mark a draft ready (`gh pr ready <pr-number>`) when review and CI are clean; ask the owner first.
 
 ## Stale worktrees
 

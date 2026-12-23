@@ -100,7 +100,7 @@ changed value that has translations. The job runs only in repos whose pr-checks 
 `locale-changes-ref` (wow-addon-trunk-configs v0.3.0 or newer); without it nothing blocks a
 merge with `next` left in.
 
-`wbt locale resolve --check` takes one `--dir` per run. Leftover `next` is not blocked in every repo: see above.
+`wbt locale resolve --check` takes one `--dir` per run.
 
 ## §worktree-sweep
 
