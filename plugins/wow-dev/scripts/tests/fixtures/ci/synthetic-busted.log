@@ -1,0 +1,7 @@
+test	Run make test	2026-12-01T10:00:00Z Running busted
+test	Run make test	2026-12-01T10:00:00Z ●●●✱●
+test	Run make test	2026-12-01T10:00:00Z Failure → spec/foo_spec.lua @ 12
+test	Run make test	2026-12-01T10:00:00Z Foo does a thing
+test	Run make test	2026-12-01T10:00:00Z expected: 1
+test	Run make test	2026-12-01T10:00:00Z 4 successes / 1 failure / 0 errors / 0 pending : 0.2 seconds
+test	Run make test	2026-12-01T10:00:00Z make: *** [Makefile:9: test] Error 1

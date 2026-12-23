@@ -1,0 +1,10 @@
+Test Go Code	UNKNOWN STEP	2026-12-05T20:54:52.3167927Z Tests failed:    17
+Test Go Code	UNKNOWN STEP	2026-12-05T20:54:52.3168385Z Duration:        0 seconds
+Test Go Code	UNKNOWN STEP	2026-12-05T20:54:52.3168639Z 
+Test Go Code	UNKNOWN STEP	2026-12-05T20:54:52.3168772Z Reports:
+Test Go Code	UNKNOWN STEP	2026-12-05T20:54:52.3169386Z   Test report:     file://<work>/.coverage/test-report.html
+Test Go Code	UNKNOWN STEP	2026-12-05T20:54:52.3170218Z   Test output:     file://<work>/.coverage/test-output.txt
+Test Go Code	UNKNOWN STEP	2026-12-05T20:54:52.3170996Z ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Test Go Code	UNKNOWN STEP	2026-12-05T20:54:52.3171277Z 
+Test Go Code	UNKNOWN STEP	2026-12-05T20:54:52.3171396Z 17 test(s) failed
+Test Go Code	UNKNOWN STEP	2026-12-05T20:54:52.3171590Z 

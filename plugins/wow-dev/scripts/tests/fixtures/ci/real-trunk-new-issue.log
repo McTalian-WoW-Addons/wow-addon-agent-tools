@@ -1,0 +1,10 @@
+trunk-check	UNKNOWN STEP	2026-10-02T21:41:04.2629653Z  1:1  high  unknown flag: -format. Long flags need two dashes since pinact v5: --format  pinact/config-error
+trunk-check	UNKNOWN STEP	2026-10-02T21:41:04.2630323Z 
+trunk-check	UNKNOWN STEP	2026-10-02T21:41:04.2630563Z .github/workflows/pr-checks.yml:242:11
+trunk-check	UNKNOWN STEP	2026-10-02T21:41:04.2631509Z  242:11  note  trunk-ignore(pinact/unpinned-action) is not suppressing a lint issue  trunk/ignore-does-nothing
+trunk-check	UNKNOWN STEP	2026-10-02T21:41:04.2632108Z 
+trunk-check	UNKNOWN STEP	2026-10-02T21:41:04.2632305Z Checked 2 modified files
+trunk-check	UNKNOWN STEP	2026-10-02T21:41:04.2632908Z 1 non-blocking issue
+trunk-check	UNKNOWN STEP	2026-10-02T21:41:04.2633330Z ✖ 1 new security issue
+trunk-check	UNKNOWN STEP	2026-10-02T21:41:06.4653115Z 
+trunk-check	UNKNOWN STEP	2026-10-02T21:41:06.4666172Z ##[error]Process completed with exit code 1.

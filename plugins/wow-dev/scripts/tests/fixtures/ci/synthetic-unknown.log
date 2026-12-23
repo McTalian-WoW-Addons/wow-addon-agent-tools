@@ -1,0 +1,2 @@
+test	Run make test	2026-12-01T10:00:00Z Segmentation fault (core dumped)
+test	Run make test	2026-12-01T10:00:00Z make: *** [Makefile:2: x] Error 139

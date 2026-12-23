@@ -1,0 +1,3 @@
+test	Run make test	2026-12-01T10:00:00Z make i18n_check
+test	Run make test	2026-12-01T10:00:00Z i18n_check: error: missing key 'Hello' in locale/deDE.lua
+test	Run make test	2026-12-01T10:00:00Z make: *** [Makefile:7: i18n_check] Error 1

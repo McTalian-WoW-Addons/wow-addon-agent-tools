@@ -1,0 +1,3 @@
+test	Run make test	2026-12-01T10:00:00Z make toc_check
+test	Run make test	2026-12-01T10:00:00Z toc_check: error: Foo.lua is not listed in Foo.toc
+test	Run make test	2026-12-01T10:00:00Z make: *** [Makefile:5: toc_check] Error 1

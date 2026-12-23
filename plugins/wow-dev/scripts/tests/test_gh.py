@@ -177,6 +177,51 @@ class ReadTests(GhTestCase):
         self.assertEqual(_gh.failed_steps(5), ["c", "d"])
         self.assertEqual(runner.calls, [["gh", "api", f"{REPO_PATH}/actions/jobs/5"]])
 
+    def test_required_checks(self):
+        rules = [
+            {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "b"}, {"context": "a"}]}},
+            {"type": "deletion"},
+        ]
+        runner = self.fake(rules, {"contexts": ["c"], "checks": [{"context": "a"}, {"context": "d"}]})
+        self.assertEqual(_gh.required_checks("release/1"), ["a", "b", "c", "d"])
+        self.assertEqual(
+            runner.calls,
+            [
+                ["gh", "api", f"{REPO_PATH}/rules/branches/release%2F1"],
+                ["gh", "api", f"{REPO_PATH}/branches/release%2F1/protection/required_status_checks"],
+            ],
+        )
+
+    def test_required_checks_without_classic_protection(self):
+        self.fake([], (1, "HTTP 404: Branch not protected"))
+        self.assertEqual(_gh.required_checks("main"), [])
+
+    def test_required_checks_when_protection_is_forbidden(self):
+        self.fake(
+            [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "a"}]}}],
+            (1, "HTTP 403: Resource not accessible by personal access token"),
+        )
+        self.assertEqual(_gh.required_checks("main"), ["a"])
+
+    def test_run_jobs_and_rerun_failed(self):
+        runner = self.fake({"jobs": [{"id": 1, "conclusion": "failure"}, {"id": 2, "conclusion": None}]}, "")
+        self.assertEqual(_gh.run_jobs(8), [{"id": 1, "conclusion": "failure"}, {"id": 2, "conclusion": None}])
+        _gh.rerun_failed(8)
+        self.assertEqual(
+            runner.calls,
+            [["gh", "api", "--paginate", f"{REPO_PATH}/actions/runs/8/jobs?per_page=100"], ["gh", "run", "rerun", "8", "--failed"]],
+        )
+
+    def test_job_run_id_failed_log_and_rerun_job(self):
+        runner = self.fake({"run_id": 8}, "log text", "")
+        self.assertEqual(_gh.job_run_id(5), 8)
+        self.assertEqual(_gh.failed_log(8, 5), "log text")
+        _gh.rerun_job(5)
+        self.assertEqual(
+            runner.calls[1:],
+            [["gh", "run", "view", "8", "--job", "5", "--log-failed"], ["gh", "run", "rerun", "--job", "5"]],
+        )
+
     def test_suite_workflows(self):
         runner = self.fake({"workflow_runs": [{"check_suite_id": 9, "workflow_id": 4}]})
         self.assertEqual(_gh.suite_workflows("abc"), {9: 4})

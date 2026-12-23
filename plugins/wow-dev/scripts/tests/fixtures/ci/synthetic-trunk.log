@@ -1,0 +1,3 @@
+test	Run make test	2026-12-01T10:00:00Z Running trunk check
+test	Run make test	2026-12-01T10:00:00Z ✖ 3 new issues
+test	Run make test	2026-12-01T10:00:00Z make: *** [Makefile:3: lint] Error 1
