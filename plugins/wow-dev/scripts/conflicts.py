@@ -172,6 +172,7 @@ def resolve_bytes(
         return OTHER, None
     if not _nothing_dropped(klass, *side_text):
         return OTHER, None
+    outside = {m.group(1) for p in parts if p[0] == "text" and (m := _KEY_RE.match(p[1]))}
     out: list[str] = []
     in_next = False
     for part in parts:
@@ -189,9 +190,18 @@ def resolve_bytes(
         merged_lines = union(part[1], part[3])
         if merged_lines is None:
             return OTHER, None
+        if klass == LOCALE_NEXT and any(_KEY_RE.match(x).group(1) in outside for x in merged_lines):
+            return OTHER, None  # the key is already in the file: a union would repeat it
         out.extend(merged_lines)
     if klass == LOCALE_NEXT and in_next:
         return OTHER, None  # the region never closed: not the shape we know
+    if len(parts) > 1 and parts[-2][0] == "hunk" and parts[-1] == ("text", ""):
+        # The markers end in a newline whether or not the sides did.
+        ends = {side.endswith("\n") for side in side_text[1:]}
+        if len(ends) > 1:
+            return OTHER, None
+        if ends == {False}:
+            out.pop()
     return klass, eol.join(out).encode("utf-8")
 
 
@@ -263,8 +273,12 @@ def cmd_start(args, root: Path) -> int:
     if C.git("status", "--porcelain", cwd=root):
         return _fail("the working tree is not clean")
     merged = C.run(["git", "merge", "--no-commit", "--no-ff", f"origin/{info['baseRef']}"], cwd=root)
-    if merged.returncode not in (0, 1):
-        return _fail(f"git merge failed: {merged.stderr.strip() or merged.stdout.strip()}")
+    started = C.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=root).returncode == 0
+    if merged.returncode == 0 and not started:
+        print("already up to date; nothing to resolve")
+        return C.OK
+    if merged.returncode not in (0, 1) or not started:
+        return _fail(f"git merge did not start: {merged.stderr.strip() or merged.stdout.strip()}")
     print("merged cleanly; nothing to resolve" if merged.returncode == 0 else "merge left conflicts")
     return C.OK
 

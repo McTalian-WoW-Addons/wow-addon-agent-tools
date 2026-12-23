@@ -221,6 +221,31 @@ class TestResolve(_Case):
         self.assertEqual(code, 0)
         self.assertEqual(_run(root, "resolve")[0], 0)
 
+    def test_start_fails_when_the_merge_never_started(self):
+        root = self.repo("locale")
+        _git(root, "update-ref", "-d", "refs/remotes/origin/main")
+        code, _, err = _run(root, "start")
+        self.assertEqual((code, "did not start" in err), (1, True))
+
+    def test_toc_last_line_keeps_final_newline_state(self):
+        for eol in ("\n", "\r\n"):
+            fix = lambda n, end: {"Addon/Addon.toc": f"## Title: A{eol}## Interface: {n}{end}"}
+            for end, want in ((eol, eol), ("", "")):
+                root = self.repo("toc", {"base": fix(1, end), "ours": fix(2, end), "theirs": fix(3, end)})
+                self.merge(root)
+                self.assertEqual(_run(root, "resolve")[0], 0)
+                self.assertEqual((root / "Addon/Addon.toc").read_bytes(), f"## Title: A{eol}## Interface: 2, 3{want}".encode())
+        root = self.repo("toc", {"base": fix(1, ""), "ours": fix(2, ""), "theirs": fix(3, "\n")})
+        self.assertEqual(self.classes(root), {"Addon/Addon.toc": "other"})
+
+    def test_key_already_elsewhere_in_the_file_is_other(self):
+        root = self.repo("locale", {
+            "base": {LOCALE: _locale()},
+            "ours": {LOCALE: _locale("Dup")},
+            "theirs": {LOCALE: _locale("Theirs").replace('L["Old"] = "Old"', 'L["Old"] = "Old"\nL["Dup"] = "Dup text"')},
+        })
+        self.assertEqual(self.classes(root), {LOCALE: "other"})
+
     def test_start_refuses_wrong_branch_and_dirty_tree(self):
         root = self.repo("locale")
         (root / "stray.txt").write_text("x")
