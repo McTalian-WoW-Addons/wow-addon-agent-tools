@@ -4,7 +4,7 @@
 """Classify the red required checks of one PR, and re-run a flake once per head: ``classify``, ``rerun``.
 
 ``classify`` names each required job's verdict (green, pending, held, flake, real, unknown) from its
-failed log; ``rerun`` re-runs the failed jobs of a flake, once per head, recorded in a hidden comment.
+failed log; ``rerun`` re-runs only the flaky jobs, once per head, claimed in a hidden comment.
 Exit codes: 0 ok, 1 fail (``rerun`` refused or a GitHub error), 2 usage.
 """
 
@@ -92,45 +92,80 @@ def _job(run: dict) -> dict:
         # No Actions log to read: the check is named, not guessed.
         return job | {"verdict": "unknown", "excerpt": f"{run['app'] or 'a check'} reported {conclusion}; no Actions log"}
     job["runId"] = _gh.job_run_id(run["id"])
-    if conclusion == "cancelled":
-        return job | {"verdict": "flake", "kind": "cancelled"}
-    return job | classify_log(_gh.failed_log(job["runId"], run["id"]))
+    try:
+        log = _gh.failed_log(job["runId"], run["id"])
+    except _gh.RateLimitError:
+        raise
+    except _gh.GhError as exc:
+        return job | {"verdict": "unknown", "excerpt": f"the log could not be read: {exc.stderr.strip()}"[:300]}
+    # A cancelled job is a flake only when its log shows a flake signature.
+    return job | classify_log(log)
 
 
 def classify(number: int) -> dict:
     info = _gh.pr(number)
     sha = info["headSha"]
     required = set(_gh.required_checks(info["baseRef"]))
-    runs = {r["name"]: r for r in review._newest_runs(sha) if r["name"] in required}
-    jobs = [_job(runs[name]) if name in runs else {"name": name, "verdict": "pending", "kind": None, "excerpt": "", "runId": None, "jobId": None} for name in sorted(required)]
-    return {"verdict": overall([j["verdict"] for j in jobs]), "headSha": sha, "jobs": jobs}
+    newest = review._newest_runs(sha)
+    # No requirement found: say so, and read every check, so a red one is never called green.
+    runs = {r["name"]: r for r in newest if not required or r["name"] in required}
+    names = sorted(required or runs)
+    absent = {"name": None, "verdict": "pending", "kind": None, "excerpt": "", "runId": None, "jobId": None}
+    jobs = [_job(runs[n]) if n in runs else absent | {"name": n} for n in names]
+    verdict = overall([j["verdict"] for j in jobs])
+    if not required and verdict in ("green", "pending", "flake"):
+        verdict = "unknown"
+    return {"verdict": verdict, "headSha": sha, "required": sorted(required), "jobs": jobs}
+
+
+def _claims(number: int, sha: str, me: str) -> list[dict]:
+    """Own comments whose line 1 is the fix-ci marker for *sha*, earliest first."""
+    return sorted(
+        (c for c in _gh.issue_comments(number)
+         if c["login"] == me and _markers.first_line_is(c["body"], MARKER)
+         and (_markers.parse(c["body"], MARKER) or {}).get("sha") == sha),
+        key=lambda c: c["id"],
+    )
+
+
+def _refused(why: str) -> tuple[dict, int]:
+    return {"rerun": [], "skipped": why}, C.FAIL
 
 
 def rerun(number: int) -> tuple[dict, int]:
-    """Re-run the failed jobs of a flake, once per head. Refused when the head already has the marker
-    or the verdict is not flake."""
+    """Re-run the flaky jobs, once per head. Refused when the head already has a marker, when
+    another session's claim is earlier, or when the verdict is not flake."""
     result = classify(number)
     sha = result["headSha"]
     me = _gh.whoami()
-    for c in _gh.issue_comments(number):
-        if c["login"] == me and _markers.first_line_is(c["body"], MARKER) and (_markers.parse(c["body"], MARKER) or {}).get("sha") == sha:
-            return {"rerun": [], "skipped": "already-rerun-at-head"}, C.FAIL
+    if _claims(number, sha, me):
+        return _refused("already-rerun-at-head")
     if result["verdict"] != "flake":
-        return {"rerun": [], "skipped": f"verdict-{result['verdict']}"}, C.FAIL
-    runs = sorted({j["runId"] for j in result["jobs"] if j["verdict"] == "flake"})
-    names = ", ".join(j["name"] for j in result["jobs"] if j["verdict"] == "flake")
-    # The marker goes first: a rerun that lands without its marker could repeat.
-    comment = _gh.create_comment(number, f"{_markers.render(MARKER, sha=sha)}\nRe-ran the failed jobs once for a flake: {names}.\n")
+        return _refused(f"verdict-{result['verdict']}")
+    flaky = [j for j in result["jobs"] if j["verdict"] == "flake"]
+    # Claim first, then check this claim is the earliest: two sessions cannot both pass.
+    names = ", ".join(j["name"] for j in flaky)
+    mine = _gh.create_comment(number, f"{_markers.render(MARKER, sha=sha)}\nRe-running the flaky jobs once: {names}.\n")
+    if _claims(number, sha, me)[0]["id"] != mine["id"]:
+        _drop(mine)
+        return _refused("already-rerun-at-head")
+    done: list[int] = []
     try:
-        for run_id in runs:
-            _gh.rerun_failed(run_id)
+        for j in flaky:
+            _gh.rerun_job(j["jobId"])
+            done.append(j["jobId"])
     except _gh.GhError:
-        try:
-            _gh.delete_comment(comment["id"])
-        except _gh.GhError:
-            pass
+        if not done:  # nothing was re-run: free the head. Once one job was, the marker stays.
+            _drop(mine)
         raise
-    return {"rerun": runs, "skipped": None}, C.OK
+    return {"rerun": done, "skipped": None}, C.OK
+
+
+def _drop(comment: dict) -> None:
+    try:
+        _gh.delete_comment(comment["id"])
+    except _gh.GhError:
+        pass
 
 
 def _text(obj: dict) -> None:
@@ -153,6 +188,8 @@ def main(argv: list[str] | None = None) -> int:
         sub.add_parser(name, parents=[common])
     args = parser.parse_args(argv)
     root = getattr(args, "root", None)
+    if root is not None and not root.is_dir():
+        C.die(f"--root {root} is not a directory")
     os.chdir(root.resolve() if root else C.repo_root(Path.cwd()))  # gh resolves the repository from here
     try:
         if args.command == "classify":

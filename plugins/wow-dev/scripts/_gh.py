@@ -380,7 +380,10 @@ def failed_steps(job_id: int, repo: str | None = None) -> list[str]:
 
 
 def required_checks(base: str, repo: str | None = None) -> list[str]:
-    """Sorted names of the checks the rules on branch *base* require."""
+    """Sorted names of the checks required on branch *base*, from its rules and its classic protection.
+
+    An empty list means no requirement was found, not that none exists: a token that cannot read
+    the protection looks the same."""
     rules = _json(["gh", "api", _path(f"rules/branches/{urllib.parse.quote(base, safe='')}", repo)])
     names = {
         c["context"]
@@ -388,6 +391,14 @@ def required_checks(base: str, repo: str | None = None) -> list[str]:
         if rule.get("type") == "required_status_checks"
         for c in (rule.get("parameters") or {}).get("required_status_checks") or []
     }
+    try:
+        classic = _json(["gh", "api", _path(f"branches/{urllib.parse.quote(base, safe='')}/protection/required_status_checks", repo)])
+    except RateLimitError:
+        raise
+    except GhError:  # no classic protection (404) or no permission to read it
+        classic = {}
+    names |= set(classic.get("contexts") or [])
+    names |= {c["context"] for c in classic.get("checks") or []}
     return sorted(names)
 
 
@@ -401,9 +412,9 @@ def failed_log(run_id: int, job_id: int, repo: str | None = None) -> str:
     return _call(["gh", "run", "view", str(run_id), "--job", str(job_id), "--log-failed", *_repo_flag(repo)])
 
 
-def rerun_failed(run_id: int, repo: str | None = None) -> None:
-    """Re-run the failed jobs of workflow run *run_id*."""
-    _call(["gh", "run", "rerun", str(run_id), "--failed", *_repo_flag(repo)])
+def rerun_job(job_id: int, repo: str | None = None) -> None:
+    """Re-run the one Actions job *job_id* (and the jobs that need it)."""
+    _call(["gh", "run", "rerun", "--job", str(job_id), *_repo_flag(repo)])
 
 
 def suite_workflows(sha: str, repo: str | None = None) -> dict[int, int]:

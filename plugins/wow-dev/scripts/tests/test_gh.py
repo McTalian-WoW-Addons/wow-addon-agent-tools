@@ -182,18 +182,28 @@ class ReadTests(GhTestCase):
             {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "b"}, {"context": "a"}]}},
             {"type": "deletion"},
         ]
-        runner = self.fake(rules)
-        self.assertEqual(_gh.required_checks("release/1"), ["a", "b"])
-        self.assertEqual(runner.calls, [["gh", "api", f"{REPO_PATH}/rules/branches/release%2F1"]])
+        runner = self.fake(rules, {"contexts": ["c"], "checks": [{"context": "a"}, {"context": "d"}]})
+        self.assertEqual(_gh.required_checks("release/1"), ["a", "b", "c", "d"])
+        self.assertEqual(
+            runner.calls,
+            [
+                ["gh", "api", f"{REPO_PATH}/rules/branches/release%2F1"],
+                ["gh", "api", f"{REPO_PATH}/branches/release%2F1/protection/required_status_checks"],
+            ],
+        )
 
-    def test_job_run_id_failed_log_and_rerun_failed(self):
+    def test_required_checks_without_classic_protection(self):
+        self.fake([], (1, "HTTP 404: Branch not protected"))
+        self.assertEqual(_gh.required_checks("main"), [])
+
+    def test_job_run_id_failed_log_and_rerun_job(self):
         runner = self.fake({"run_id": 8}, "log text", "")
         self.assertEqual(_gh.job_run_id(5), 8)
         self.assertEqual(_gh.failed_log(8, 5), "log text")
-        _gh.rerun_failed(8)
+        _gh.rerun_job(5)
         self.assertEqual(
             runner.calls[1:],
-            [["gh", "run", "view", "8", "--job", "5", "--log-failed"], ["gh", "run", "rerun", "8", "--failed"]],
+            [["gh", "run", "view", "8", "--job", "5", "--log-failed"], ["gh", "run", "rerun", "--job", "5"]],
         )
 
     def test_suite_workflows(self):
