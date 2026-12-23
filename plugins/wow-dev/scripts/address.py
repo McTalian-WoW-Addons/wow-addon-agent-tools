@@ -228,7 +228,8 @@ def ci_state(checks: list[dict]) -> str:
     if "FAIL" in statuses:
         return "red"
     # No check, or only skipped ones, is not green: CI may not have started.
-    return "green" if "PASS" in statuses and "PENDING" not in statuses else "pending"
+    # HELD is a failure the `do not merge` label caused: it counts as a pass.
+    return "green" if statuses & {"PASS", "HELD"} and "PENDING" not in statuses else "pending"
 
 
 def ci(sha: str, wait: int) -> dict:

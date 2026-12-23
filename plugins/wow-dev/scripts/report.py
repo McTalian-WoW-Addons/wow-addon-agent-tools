@@ -987,7 +987,8 @@ def _mechanical_section(mech: dict, scope_: dict) -> list[str]:
     merge = mech["merge"]
     paths = f" — {cell(', '.join(merge['paths']))}" if merge["paths"] else ""
     rows.append(["mergeable", merge["status"] + paths])
-    rows += [[f"CI: {cell(c['name'])}", c["status"]] for c in mech["ci"]]
+    held = " — the do not merge label; not counted"
+    rows += [[f"CI: {cell(c['name'])}", c["status"] + (held if c["status"] == "HELD" else "")] for c in mech["ci"]]
     if not mech["ci"]:
         rows.append(["CI", f"NONE — nothing reported on {sha7}"])
     labels = mech["labels"]

@@ -12,7 +12,7 @@
 | test, i18n, toc, untracked, trunk | <PASS \| FAIL \| SKIP — not detected in this repo \| NOT RUN — fork PR \| NOT RUN — exit 127> |
 | title | <PASS \| FAIL>[ — <errors or warnings>] |
 | mergeable | <PASS \| FAIL — paths \| UNKNOWN — merge-tree clean \| UNKNOWN — unresolved> |
-| CI: <name>, one row per check on the head | <PASS \| FAIL \| PENDING \| SKIP> |
+| CI: <name>, one row per check on the head | <PASS \| FAIL \| PENDING \| SKIP \| HELD> |
 | CI, when the head has none | NONE — nothing reported on <sha7> |
 
 Commit lint: rebaseValid <true \| false> · releaseType <minor \| patch \| none> · merge labels <labels \| not used in this repo>

@@ -334,6 +334,10 @@ class CiTests(GhCase):
         self.assertEqual(self.ci(None, "PENDING", "PASS", "PASS")["state"], "green")
         self.assertEqual(self.ci("PASS", "FAIL")["state"], "red")
 
+    def test_a_held_check_alone_is_green(self):
+        self.assertEqual(self.ci("HELD", "HELD")["state"], "green")
+        self.assertEqual(address.ci_state([{"status": "HELD"}, {"status": "PENDING"}]), "pending")
+
     def test_no_checks_is_not_green(self):
         self.assertEqual(self.ci(None, wait=0)["state"], "pending")
         self.assertEqual(self.ci("SKIP", wait=0)["state"], "pending")
