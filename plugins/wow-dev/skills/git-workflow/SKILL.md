@@ -108,9 +108,8 @@ wbt locale resolve --dir <localeDir> --bump <release>
 
 3. `release` is `none` or empty → do not guess a version; report that the PR needs a publishing
    type or the keys must wait.
-4. Confirm no `--#region next` remains in any of those directories; if one does, stop and
-   report it. `wbt locale resolve --check` also takes one `--dir` per run. Then stage each
-   directory, run `/wow-dev:run-checks`, commit, push:
+4. Confirm no `--#region next` remains in those directories (REFERENCE.md §Locale checks); if
+   one does, stop and report it. Then stage each directory, run `/wow-dev:run-checks`, commit, push:
 
 ```bash
 git add <localeDir> && git diff --cached --stat
@@ -124,8 +123,6 @@ chore: resolve the locale next region to <version>
 ```
 
    Then `git push`.
-
-Leftover `next` is not blocked in every repo: REFERENCE.md §Locale checks.
 
 ## Before merging
 
@@ -143,9 +140,8 @@ uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/pr.py" labels <pr
 uv run --no-config --no-project "${CLAUDE_PLUGIN_ROOT}/scripts/worktrees.py" sweep
 ```
 
-- Dry run; read each row's reason (REFERENCE.md §worktree-sweep). `--apply` only with the owner's OK.
+- Dry run; rows' reasons: REFERENCE.md §worktree-sweep. `--apply` only with the owner's OK.
 
 ## Hook gates
 
-`guard_commit.py` blocks unsafe commits, PRs and pushes. A block names its rule; the rules:
-REFERENCE.md §Hook gates.
+`guard_commit.py` blocks unsafe commits, PRs and pushes. A block names its rule: REFERENCE.md §Hook gates.
