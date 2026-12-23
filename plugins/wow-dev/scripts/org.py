@@ -208,7 +208,7 @@ def plugin_repo() -> str:
 
 
 def status(config: dict) -> dict:
-    """Open issues and PRs with a ``phase:`` label, by phase."""
+    """Open issues and PRs with a ``phase:`` label, by phase, and the quota left (``null`` if unreadable)."""
     names = _targets(config, None)
     if plugin_repo() not in names:
         names.append(plugin_repo())
@@ -218,7 +218,19 @@ def status(config: dict) -> dict:
             for label in item["labels"]:
                 if label.startswith("phase:"):
                     phases.setdefault(label, []).append({"repo": name, **item})
-    return {"phases": dict(sorted(phases.items()))}
+    return {"phases": dict(sorted(phases.items())), "quota": _quota_left()}
+
+
+def _quota_left() -> dict | None:
+    """Remaining GraphQL and REST with the reset time, from the read ``quota`` uses; None when unreadable."""
+    resources = _gh.rate_limit()
+    out = {}
+    for name, key in (("graphql", "graphql"), ("rest", "core")):
+        row = resources.get(key)
+        if not row:
+            return None
+        out[name] = {"remaining": row["remaining"], "limit": row["limit"], "resetAt": _gh._iso(row["reset"])}
+    return out
 
 
 # --------------------------------------------------------------------------
