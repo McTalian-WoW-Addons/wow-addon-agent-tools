@@ -22,15 +22,14 @@ Never force-push, rebase, or resolve a file by hand. A fork PR is refused by the
 
    `clean`: nothing to do; say so and stop. Any `other` file: stop and list those files.
 
-2. Merge the base into the PR branch in a worktree (`EnterWorktree`, then `gh pr checkout <n>`):
+2. Check out the PR branch in a worktree (`EnterWorktree`, then `gh pr checkout <n>`). A failed
+   checkout: stop.
+
+3. Merge the base and resolve. `start` refuses a wrong branch or a dirty tree, so no merge
+   runs on a bad checkout; `resolve` refuses, touching nothing, if any file is not a known class:
 
    ```bash
-   git merge --no-commit --no-ff origin/<baseRef>
-   ```
-
-3. Resolve; it refuses, touching nothing, if any file is not a known class:
-
-   ```bash
+   run conflicts.py start --pr <n>
    run conflicts.py resolve --pr <n>
    ```
 
@@ -48,4 +47,5 @@ Never force-push, rebase, or resolve a file by hand. A fork PR is refused by the
 
 Rules the script applies, for the report: `locale-next` keeps both sides' keys in order, no
 duplicates; `toc-interface` writes the sorted union of interface numbers. The same key with
-different text, or a hunk outside `--#region next`, is `other`.
+different text, a key or number only one side removed, a hunk outside `--#region next`, or a
+file that is not UTF-8 is `other`. Line endings are kept.

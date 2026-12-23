@@ -20,7 +20,15 @@ def _git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProc
 
 def _tree(case: str, side: str) -> dict[str, str]:
     base = FIXTURES / case / side
-    return {str(p.relative_to(base)): p.read_text() for p in base.rglob("*") if p.is_file()}
+    return {str(p.relative_to(base)): p.read_bytes().decode() for p in base.rglob("*") if p.is_file()}
+
+
+LOCALE = "Addon/locale/enUS.lua"
+
+
+def _locale(*keys: str, tail: str = "") -> str:
+    lines = ["local L = ...", "--#region next", *(f'L["{k}"] = "{k} text"' for k in keys)]
+    return "\n".join([*lines, "--#endregion", "--#region 1.0.0", 'L["Old"] = "Old"', "--#endregion"]) + "\n" + tail
 
 
 def _clone_case(case: str, overrides: dict[str, dict[str, str]] | None = None) -> Path:
@@ -28,7 +36,8 @@ def _clone_case(case: str, overrides: dict[str, dict[str, str]] | None = None) -
     sides = {s: _tree(case, s) for s in ("base", "ours", "theirs")}
     for side, files in (overrides or {}).items():
         sides[side].update(files)
-    root = _helpers.make_temp_repo({}, commits=[{"files": sides["base"], "message": "chore: base"}])
+    root = _helpers.make_temp_repo({}, commits=[])
+    _commit(root, sides["base"])
     _git(root, "checkout", "-q", "-b", "pr")
     _commit(root, sides["ours"])
     _git(root, "checkout", "-q", "main")
@@ -39,10 +48,10 @@ def _clone_case(case: str, overrides: dict[str, dict[str, str]] | None = None) -
     return root
 
 
-def _commit(root: Path, files: dict[str, str]) -> None:
+def _commit(root: Path, files: dict[str, str | bytes]) -> None:
     for rel, text in files.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
-        (root / rel).write_text(text)
+        (root / rel).write_bytes(text if isinstance(text, bytes) else text.encode())
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "chore: change")
 
@@ -119,6 +128,61 @@ class TestResolve(_Case):
     def merge(self, root: Path) -> None:
         _git(root, "merge", "--no-commit", "--no-ff", "origin/main", check=False)
 
+    def test_deleted_key_is_not_brought_back(self):
+        # default-style markers: ours replaces Gone, theirs keeps it and adds one
+        root = self.repo("locale", {
+            "base": {LOCALE: _locale("Gone")},
+            "ours": {LOCALE: _locale("Mine")},
+            "theirs": {LOCALE: _locale("Gone", "Theirs")},
+        })
+        self.assertEqual(self.classes(root), {LOCALE: "other"})
+        self.merge(root)
+        before = (root / LOCALE).read_bytes()
+        self.assertEqual(_run(root, "resolve")[0], 1)
+        self.assertEqual((root / LOCALE).read_bytes(), before)
+
+    def test_removed_interface_number_is_not_brought_back(self):
+        toc = lambda n: {"Addon/Addon.toc": f"## Interface: {n}\n## Title: Addon\n"}
+        root = self.repo("toc", {"base": toc("110105"), "ours": toc("110107"), "theirs": toc("110105, 120000")})
+        self.assertEqual(self.classes(root), {"Addon/Addon.toc": "other"})
+
+    def test_crlf_and_missing_final_newline_kept(self):
+        crlf = lambda text: text.replace("\n", "\r\n")
+        for tail in ("", "-- end"):
+            sides = {
+                "base": {LOCALE: crlf(_locale(tail=tail)), "Addon/Addon.toc": crlf("## Interface: 1\n## Title: A\n")},
+                "ours": {LOCALE: crlf(_locale("Mine", tail=tail)), "Addon/Addon.toc": crlf("## Interface: 2\n## Title: A\n")},
+                "theirs": {LOCALE: crlf(_locale("Theirs", tail=tail)), "Addon/Addon.toc": crlf("## Interface: 3\n## Title: A\n")},
+            }
+            root = self.repo("locale", sides)
+            self.merge(root)
+            self.assertEqual(_run(root, "resolve")[0], 0, tail)
+            self.assertEqual((root / LOCALE).read_bytes(), crlf(_locale("Mine", "Theirs", tail=tail)).encode())
+            self.assertEqual(
+                (root / "Addon/Addon.toc").read_bytes(), b"## Interface: 2, 3\r\n## Title: A\r\n"
+            )
+
+    def test_not_utf8_is_other_not_a_crash(self):
+        bad = lambda keys: {LOCALE: _locale(*keys).replace("Old text", "Old").replace('"Old"', '"Old \udcff"').encode("utf-8", "surrogateescape")}
+        root = self.repo("locale", {"base": bad([]), "ours": bad(["Mine"]), "theirs": bad(["Theirs"])})
+        self.assertEqual(self.classes(root), {LOCALE: "other"})
+        self.merge(root)
+        code, _, err = _run(root, "resolve")
+        self.assertEqual(code, 1)
+        self.assertIn(LOCALE, err)
+
+    def test_region_created_by_both_sides_is_one_region(self):
+        old = 'local L = ...\n--#region 1.0.0\nL["Old"] = "Old"\n--#endregion\n'
+        root = self.repo("locale", {"base": {LOCALE: old}, "ours": {LOCALE: _locale("Mine")}, "theirs": {LOCALE: _locale("Theirs")}})
+        self.assertEqual(self.classes(root), {LOCALE: "locale-next"})
+        self.merge(root)
+        self.assertEqual(_run(root, "resolve")[0], 0)
+        self.assertEqual((root / LOCALE).read_text(), _locale("Mine", "Theirs"))
+
+    def test_malformed_markers_are_other(self):
+        for text in ("<<<<<<< a\nL[\"A\"] = \"a\"\n", "<<<<<<< a\nx\n=======\ny\n", "=======\n>>>>>>> b\n"):
+            self.assertEqual(conflicts.resolve_bytes(LOCALE, text.encode(), b"", b"x", b"y"), ("other", None))
+
     def test_locale_union(self):
         root = self.repo("locale")
         self.merge(root)
@@ -150,6 +214,23 @@ class TestResolve(_Case):
         self.assertIn("Addon/Core.lua", err)
         self.assertEqual(before, {p: (root / p).read_text() for p in before})
         self.assertIn("Addon/locale/enUS.lua", _git(root, "diff", "--name-only", "--diff-filter=U").stdout)
+
+    def test_start_merges_the_base(self):
+        root = self.repo("locale")
+        code, _, _ = _run(root, "start")
+        self.assertEqual(code, 0)
+        self.assertEqual(_run(root, "resolve")[0], 0)
+
+    def test_start_refuses_wrong_branch_and_dirty_tree(self):
+        root = self.repo("locale")
+        (root / "stray.txt").write_text("x")
+        code, _, err = _run(root, "start")
+        self.assertEqual((code, "not clean" in err), (1, True))
+        (root / "stray.txt").unlink()
+        _git(root, "checkout", "-q", "main")
+        code, _, err = _run(root, "start")
+        self.assertEqual((code, "not PR #7" in err), (1, True))
+        self.assertFalse((root / ".git/MERGE_HEAD").exists())
 
     def test_no_merge_in_progress(self):
         code, _, err = _run(self.repo("locale"), "resolve")
