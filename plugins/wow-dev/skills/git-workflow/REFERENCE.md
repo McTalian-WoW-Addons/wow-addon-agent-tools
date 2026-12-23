@@ -100,6 +100,8 @@ changed value that has translations. The job runs only in repos whose pr-checks 
 `locale-changes-ref` (wow-addon-trunk-configs v0.3.0 or newer); without it nothing blocks a
 merge with `next` left in.
 
+`wbt locale resolve --check` takes one `--dir` per run.
+
 ## §worktree-sweep
 
 `worktrees.py sweep [--apply] [--idle-days N] [--json]` runs anywhere inside a repo and works
