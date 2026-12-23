@@ -477,9 +477,9 @@ class QuotaTests(unittest.TestCase):
         return code, json.loads(out.getvalue()), err.getvalue()
 
     def test_floor_grows_with_live_sessions(self):
-        code, data, _ = self.cli(1500, "--live", "2")
-        self.assertEqual((code, data["floor"], data["ok"]), (0, 1400, True))
-        code, data, err = self.cli(1399, "--live", "2")
+        code, data, _ = self.cli(1000, "--live", "2")
+        self.assertEqual((code, data["floor"], data["ok"]), (0, 950, True))
+        code, data, err = self.cli(949, "--live", "2")
         self.assertEqual((code, data["ok"]), (1, False))
         self.assertIn("2027-01-15T08:00:00Z", err)
 

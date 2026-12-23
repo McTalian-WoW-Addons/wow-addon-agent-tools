@@ -296,9 +296,8 @@ def track_remove(session: str) -> dict:
 # quota
 # --------------------------------------------------------------------------
 
-# Provisional: about 5000 GraphQL calls an hour over the 16 sessions of the
-# 2026-12-05 incident (docs/decisions/84-rate-limit-budget.md); not measured.
-GRAPHQL_PER_SESSION = 300
+# Owner's choice, set from measured gh call counts (docs/decisions/84-rate-limit-budget.md).
+GRAPHQL_PER_SESSION = 150
 GRAPHQL_MARGIN = 500
 
 
