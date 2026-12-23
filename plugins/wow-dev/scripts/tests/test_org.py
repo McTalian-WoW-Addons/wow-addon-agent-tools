@@ -463,6 +463,40 @@ class TrackTests(unittest.TestCase):
         self.assertEqual(self.path.read_text(encoding="utf-8"), "{")
 
 
+class StatusQuotaTests(unittest.TestCase):
+    def run_status(self, rate_proc):
+        def runner(argv, cwd):
+            if argv[:3] == ["gh", "api", "rate_limit"]:
+                return rate_proc(argv)
+            return subprocess.CompletedProcess(argv, 0, "[]", "")
+
+        out = io.StringIO()
+        with mock.patch.object(_gh, "RUNNER", runner), mock.patch.object(org, "load_config", return_value=CONFIG):
+            with mock.patch.object(org, "status", wraps=org.status), contextlib.redirect_stdout(out):
+                self.assertEqual(org.main(["status"]), 0)
+        return json.loads(out.getvalue())
+
+    def test_status_shows_graphql_and_rest_left_and_reset(self):
+        rate = {"resources": {"graphql": {"limit": 5000, "remaining": 4000, "reset": 1800000000}, "core": {"limit": 5000, "remaining": 4900, "reset": 1800000100}}}
+        data = self.run_status(lambda argv: subprocess.CompletedProcess(argv, 0, json.dumps(rate), ""))
+        self.assertEqual(data["quota"]["graphql"], {"remaining": 4000, "limit": 5000, "resetAt": "2027-01-15T08:00:00Z"})
+        self.assertEqual(data["quota"]["rest"]["remaining"], 4900)
+        self.assertIn("phases", data)
+
+    def test_malformed_rate_rows_give_null_quota(self):
+        good = {"limit": 5000, "remaining": 1, "reset": 1800000000}
+        for graphql in ({"limit": 5000, "reset": 1}, "x", {**good, "remaining": "5"}, {**good, "reset": None}):
+            rate = {"resources": {"graphql": graphql, "core": good}}
+            data = self.run_status(lambda argv: subprocess.CompletedProcess(argv, 0, json.dumps(rate), ""))
+            self.assertIsNone(data["quota"])
+            self.assertIn("phases", data)
+
+    def test_unreadable_quota_keeps_status_output(self):
+        data = self.run_status(lambda argv: subprocess.CompletedProcess(argv, 1, "", "boom"))
+        self.assertIsNone(data["quota"])
+        self.assertEqual(data["phases"], {})
+
+
 class QuotaTests(unittest.TestCase):
     def cli(self, remaining: int, *args: str) -> tuple[int, dict, str]:
         rate = {"resources": {"graphql": {"limit": 5000, "remaining": remaining, "reset": 1800000000}}}

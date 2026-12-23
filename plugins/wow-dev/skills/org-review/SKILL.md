@@ -85,6 +85,8 @@ Steps 1, 3 and 4 above, where only `review` rows of this repository (`gh repo vi
 
 For each tracked row in state `live`, run `run org.py needs --repo O/R --pr <n>` (it fails for a PR that is not open: show "closed"). One table: repo, PR, session title, bucket, report at head (`lastReport.sha` equals `headSha`), verdict, needs.
 
+Show the GitHub quota left and its reset time (`run org.py status`, field `quota`; `null` when unreadable).
+
 - `blocked`: tell the owner to open that session in the Claude app.
 - `failed`: say why, from `list_events` with `kinds: ["result"]`, `limit: 100`.
 
