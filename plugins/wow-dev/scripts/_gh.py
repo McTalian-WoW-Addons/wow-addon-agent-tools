@@ -379,6 +379,33 @@ def failed_steps(job_id: int, repo: str | None = None) -> list[str]:
     return [s["name"] for s in job.get("steps") or [] if s.get("conclusion") not in ("success", "skipped")]
 
 
+def required_checks(base: str, repo: str | None = None) -> list[str]:
+    """Sorted names of the checks the rules on branch *base* require."""
+    rules = _json(["gh", "api", _path(f"rules/branches/{urllib.parse.quote(base, safe='')}", repo)])
+    names = {
+        c["context"]
+        for rule in rules
+        if rule.get("type") == "required_status_checks"
+        for c in (rule.get("parameters") or {}).get("required_status_checks") or []
+    }
+    return sorted(names)
+
+
+def job_run_id(job_id: int, repo: str | None = None) -> int:
+    """The workflow run that Actions job *job_id* belongs to."""
+    return _json(["gh", "api", _path(f"actions/jobs/{job_id}", repo)])["run_id"]
+
+
+def failed_log(run_id: int, job_id: int, repo: str | None = None) -> str:
+    """The log of the failed steps of one job of one workflow run."""
+    return _call(["gh", "run", "view", str(run_id), "--job", str(job_id), "--log-failed", *_repo_flag(repo)])
+
+
+def rerun_failed(run_id: int, repo: str | None = None) -> None:
+    """Re-run the failed jobs of workflow run *run_id*."""
+    _call(["gh", "run", "rerun", str(run_id), "--failed", *_repo_flag(repo)])
+
+
 def suite_workflows(sha: str, repo: str | None = None) -> dict[int, int]:
     """``{check suite id: workflow id}`` for the Actions runs on *sha*."""
     path = _path(f"actions/runs?head_sha={sha}&per_page=100", repo)

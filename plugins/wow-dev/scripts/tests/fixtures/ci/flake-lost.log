@@ -1,0 +1,1 @@
+test	Run make test	2026-12-01T10:00:00Z ##[error]The hosted runner lost communication with the server. Anything in your workflow that terminates the runner process will cause this.

@@ -1,0 +1,207 @@
+"""Tests for ci.py: the log classifier, the verdicts and the once-per-head rerun, with a fake gh."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import _helpers  # noqa: F401 - puts scripts/ on sys.path
+import _common as C
+import _gh
+import ci
+
+LOGS = _helpers.FIXTURES / "ci"
+SHA = "a" * 40
+
+
+def log(name: str) -> str:
+    return (LOGS / f"{name}.log").read_text(encoding="utf-8")
+
+
+class ClassifyLogTests(unittest.TestCase):
+    def test_each_real_kind(self):
+        for kind in ("busted", "trunk", "toc", "i18n", "title", "untracked"):
+            with self.subTest(kind=kind):
+                got = ci.classify_log(log(f"real-{kind}"))
+                self.assertEqual((got["verdict"], got["kind"]), ("real", kind))
+
+    def test_each_flake_signature(self):
+        for name, kind in (
+            ("runner", "runner"), ("lost", "runner"), ("dns", "dns"), ("download", "download"), ("5xx", "github-5xx"),
+        ):
+            with self.subTest(name=name):
+                got = ci.classify_log(log(f"flake-{name}"))
+                self.assertEqual((got["verdict"], got["kind"]), ("flake", kind))
+
+    def test_unknown_is_never_a_flake(self):
+        got = ci.classify_log(log("unknown"))
+        self.assertEqual((got["verdict"], got["kind"]), ("unknown", None))
+        self.assertIn("Segmentation fault", got["excerpt"])
+
+    def test_real_wins_over_flake(self):
+        self.assertEqual(ci.classify_log(log("both-real-and-flake"))["verdict"], "real")
+
+    def test_excerpt_is_capped_around_the_match(self):
+        text = "\n".join(f"line {i}" for i in range(200)) + "\nFailure → x\n" + "\n".join(f"after {i}" for i in range(200))
+        got = ci.classify_log(text)["excerpt"].splitlines()
+        self.assertEqual(len(got), ci.EXCERPT_LINES)
+        self.assertIn("Failure → x", got)
+        self.assertLessEqual(len(ci.classify_log("x\n" * 500)["excerpt"].splitlines()), ci.EXCERPT_LINES)
+
+    def test_overall_order(self):
+        self.assertEqual(ci.overall(["green", "flake", "real", "unknown"]), "real")
+        self.assertEqual(ci.overall(["flake", "unknown", "pending"]), "unknown")
+        self.assertEqual(ci.overall(["flake", "pending", "green"]), "flake")
+        self.assertEqual(ci.overall(["pending", "green", "held"]), "pending")
+        self.assertEqual(ci.overall(["held", "green"]), "green")
+        self.assertEqual(ci.overall([]), "green")
+
+
+class FakeGh:
+    """Answers the gh calls ci.py makes from a table; records every argv."""
+
+    def __init__(self, runs, required=("test", "guard"), comments=(), logs=None, steps=None, fail_rerun=False):
+        self.runs, self.required, self.comments = runs, list(required), list(comments)
+        self.logs, self.steps, self.fail_rerun = logs or {}, steps or {}, fail_rerun
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv, cwd):
+        self.calls.append(argv)
+        joined = " ".join(argv)
+        out = "[]"
+        if argv[:3] == ["gh", "pr", "view"]:
+            out = json.dumps({"number": 5, "title": "feat: x", "body": "", "author": {"login": "a"}, "isDraft": True, "headRefOid": SHA, "headRefName": "f", "baseRefName": "main", "url": "u", "labels": [], "files": [], "isCrossRepository": False})
+        elif joined.endswith("rules/branches/main"):
+            out = json.dumps([{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": c} for c in self.required]}}, {"type": "deletion"}])
+        elif joined.endswith("/check-runs"):
+            out = json.dumps({"check_runs": [{"name": n, "status": s, "conclusion": c, "id": i, "app": {"slug": app}, "check_suite": {"id": 1}} for n, s, c, i, app in self.runs]})
+        elif "actions/runs?head_sha" in joined:
+            out = json.dumps({"workflow_runs": [{"check_suite_id": 1, "workflow_id": 2}]})
+        elif "actions/jobs/" in joined:
+            job = int(argv[-1].rsplit("/", 1)[1])
+            out = json.dumps({"run_id": 100 + job, "steps": [{"name": n, "conclusion": "failure"} for n in self.steps.get(job, [])]})
+        elif argv[:3] == ["gh", "run", "view"]:
+            out = self.logs[int(argv[argv.index("--job") + 1])]
+        elif argv[:3] == ["gh", "run", "rerun"]:
+            if self.fail_rerun:
+                return subprocess.CompletedProcess(argv, 1, "", "boom")
+            out = ""
+        elif argv == ["gh", "api", "user", "--jq", ".login"]:
+            out = "me\n"
+        elif joined.endswith(f"issues/5/comments") and "-X" not in argv:
+            out = json.dumps([{"id": i, "user": {"login": u}, "body": b, "html_url": "x", "created_at": "t", "updated_at": "t"} for i, (u, b) in enumerate(self.comments, 1)])
+        elif "-X" in argv and argv[argv.index("-X") + 1] == "POST":
+            out = json.dumps({"id": 99, "user": {"login": "me"}, "body": "", "html_url": "x", "created_at": "t", "updated_at": "t"})
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+    def reruns(self):
+        return [c[3] for c in self.calls if c[:3] == ["gh", "run", "rerun"]]
+
+    def writes(self):
+        return [c for c in self.calls if "-X" in c]
+
+
+class VerdictTests(unittest.TestCase):
+    def run_classify(self, fake):
+        with mock.patch.object(_gh, "RUNNER", fake):
+            return ci.classify(5)
+
+    def test_green_and_not_required_ignored(self):
+        fake = FakeGh([("test", "completed", "success", 1, "github-actions"), ("guard", "completed", "success", 2, "github-actions"), ("other", "completed", "failure", 3, "github-actions")])
+        got = self.run_classify(fake)
+        self.assertEqual((got["verdict"], got["headSha"]), ("green", SHA))
+        self.assertEqual([j["name"] for j in got["jobs"]], ["guard", "test"])
+
+    def test_missing_or_running_required_check_is_pending(self):
+        got = self.run_classify(FakeGh([("test", "in_progress", None, 1, "github-actions")]))
+        self.assertEqual(got["verdict"], "pending")
+
+    def test_real_failure_with_ids(self):
+        fake = FakeGh([("test", "completed", "failure", 1, "github-actions"), ("guard", "completed", "success", 2, "github-actions")], logs={1: log("real-busted")})
+        got = self.run_classify(fake)
+        job = next(j for j in got["jobs"] if j["name"] == "test")
+        self.assertEqual((got["verdict"], job["kind"], job["runId"], job["jobId"]), ("real", "busted", 101, 1))
+        self.assertIn("Failure →", job["excerpt"])
+
+    def test_flake_and_unknown(self):
+        runs = [("test", "completed", "failure", 1, "github-actions"), ("guard", "completed", "success", 2, "github-actions")]
+        self.assertEqual(self.run_classify(FakeGh(runs, logs={1: log("flake-dns")}))["verdict"], "flake")
+        self.assertEqual(self.run_classify(FakeGh(runs, logs={1: log("unknown")}))["verdict"], "unknown")
+
+    def test_cancelled_is_a_flake_without_reading_the_log(self):
+        fake = FakeGh([("test", "completed", "cancelled", 1, "github-actions"), ("guard", "completed", "success", 2, "github-actions")])
+        self.assertEqual(self.run_classify(fake)["verdict"], "flake")
+        self.assertFalse([c for c in fake.calls if c[:3] == ["gh", "run", "view"]])
+
+    def test_non_actions_failure_is_unknown(self):
+        fake = FakeGh([("test", "completed", "failure", 1, "trunk-io"), ("guard", "completed", "success", 2, "github-actions")])
+        self.assertEqual(self.run_classify(fake)["verdict"], "unknown")
+
+    def test_held_guard_is_not_red(self):
+        fake = FakeGh([("test", "completed", "success", 1, "github-actions"), ("guard", "completed", "failure", 2, "github-actions")], steps={2: ["Check the hold label"]})
+        got = self.run_classify(fake)
+        self.assertEqual(got["verdict"], "green")
+        self.assertEqual(next(j for j in got["jobs"] if j["name"] == "guard")["verdict"], "held")
+
+    def test_guard_failing_another_step_is_read(self):
+        fake = FakeGh([("test", "completed", "success", 1, "github-actions"), ("guard", "completed", "failure", 2, "github-actions")], steps={2: ["Check the version and release path", "Check the hold label"]}, logs={2: log("real-title")})
+        got = self.run_classify(fake)
+        self.assertEqual((got["verdict"], got["jobs"][0]["kind"]), ("real", "title"))
+
+
+class RerunTests(unittest.TestCase):
+    FLAKE_RUNS = [("test", "completed", "failure", 1, "github-actions"), ("guard", "completed", "success", 2, "github-actions")]
+
+    def go(self, fake):
+        with mock.patch.object(_gh, "RUNNER", fake):
+            return ci.rerun(5)
+
+    def test_reruns_a_flake_once_and_records_the_marker(self):
+        fake = FakeGh(self.FLAKE_RUNS, logs={1: log("flake-runner")})
+        result, code = self.go(fake)
+        self.assertEqual((result, code), ({"rerun": [101], "skipped": None}, C.OK))
+        self.assertEqual(fake.reruns(), ["101"])
+        body = next(a for c in fake.writes() for a in c if a.startswith("body=@"))
+        self.assertTrue(body)
+
+    def test_marker_is_written_before_the_rerun(self):
+        fake = FakeGh(self.FLAKE_RUNS, logs={1: log("flake-runner")})
+        self.go(fake)
+        kinds = ["rerun" if c[:3] == ["gh", "run", "rerun"] else "write" for c in fake.calls if "-X" in c or c[:3] == ["gh", "run", "rerun"]]
+        self.assertEqual(kinds, ["write", "rerun"])
+
+    def test_second_call_at_the_same_head_is_refused(self):
+        marker = f"<!-- wow-dev:fix-ci sha={SHA} -->\nRe-ran."
+        fake = FakeGh(self.FLAKE_RUNS, logs={1: log("flake-runner")}, comments=[("me", marker)])
+        result, code = self.go(fake)
+        self.assertEqual((result, code), ({"rerun": [], "skipped": "already-rerun-at-head"}, C.FAIL))
+        self.assertEqual(fake.reruns(), [])
+        self.assertEqual(fake.writes(), [])
+
+    def test_other_authors_other_heads_and_quoted_markers_do_not_count(self):
+        old = f"<!-- wow-dev:fix-ci sha={'b' * 40} -->"
+        for comments in ([("eve", f"<!-- wow-dev:fix-ci sha={SHA} -->")], [("me", old)], [("me", f"quote\n<!-- wow-dev:fix-ci sha={SHA} -->")]):
+            fake = FakeGh(self.FLAKE_RUNS, logs={1: log("flake-runner")}, comments=comments)
+            self.assertEqual(self.go(fake)[1], C.OK)
+            self.assertEqual(fake.reruns(), ["101"])
+
+    def test_refuses_real_and_unknown(self):
+        for name in ("real-busted", "unknown"):
+            fake = FakeGh(self.FLAKE_RUNS, logs={1: log(name)})
+            result, code = self.go(fake)
+            self.assertEqual(code, C.FAIL)
+            self.assertTrue(result["skipped"].startswith("verdict-"))
+            self.assertEqual((fake.reruns(), fake.writes()), ([], []))
+
+    def test_failed_rerun_removes_the_marker(self):
+        fake = FakeGh(self.FLAKE_RUNS, logs={1: log("flake-runner")}, fail_rerun=True)
+        with self.assertRaises(_gh.GhError):
+            self.go(fake)
+        self.assertEqual([c[c.index("-X") + 1] for c in fake.writes()], ["POST", "DELETE"])
+
+
+if __name__ == "__main__":
+    unittest.main()

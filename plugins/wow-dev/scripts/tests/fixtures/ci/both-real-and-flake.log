@@ -1,0 +1,2 @@
+test	Run make test	2026-12-01T10:00:00Z Could not resolve host: luarocks.org
+test	Run make test	2026-12-01T10:00:00Z Failure → spec/foo_spec.lua @ 3

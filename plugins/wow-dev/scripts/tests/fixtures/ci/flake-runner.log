@@ -1,0 +1,2 @@
+test	Run make test	2026-12-01T10:00:00Z The runner has received a shutdown signal. This can happen when the runner service is stopped.
+test	Run make test	2026-12-01T10:00:00Z ##[error]The operation was canceled.
