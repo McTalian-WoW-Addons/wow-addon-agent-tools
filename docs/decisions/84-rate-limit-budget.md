@@ -73,5 +73,3 @@ rm ~/.cache/wow-dev/gh-log.on
 The author sample is one small change and says little about a large one. An earlier author sample was discarded because the test suite wrote into the real log (fixed in #219). The log sees only `gh` run through plugin scripts (`_common.run`; no script starts `gh` any other way) and through the Bash and PowerShell hook; a `gh` outside those, such as one run by `bash -c`, `eval`, `xargs` or in backticks, or by another tool, is not counted, so these are lower bounds.
 
 **Not done.** The floor is a count of invocations, not of quota points, so 150 is a chosen number and not a derived one: the highest measured round is 55 calls, and only 19 to 21 of those were GraphQL. The author sample is one small change. Request counts per page were not measured.
-
-**Status shows quota.** `org.py status` adds `quota` — `graphql` and `rest`, each `{remaining, limit, resetAt}` — from the same uncounted `gh api rate_limit` read as `quota`. When that read fails `quota` is `null` and the rest of the output is unchanged.
