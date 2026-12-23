@@ -227,9 +227,12 @@ def _quota_left() -> dict | None:
     out = {}
     for name, key in (("graphql", "graphql"), ("rest", "core")):
         row = resources.get(key)
-        if not row:
+        if not isinstance(row, dict):
             return None
-        out[name] = {"remaining": row["remaining"], "limit": row["limit"], "resetAt": _gh._iso(row["reset"])}
+        values = [row.get(k) for k in ("remaining", "limit", "reset")]
+        if not all(isinstance(v, int) and not isinstance(v, bool) for v in values):
+            return None
+        out[name] = {"remaining": values[0], "limit": values[1], "resetAt": _gh._iso(values[2])}
     return out
 
 

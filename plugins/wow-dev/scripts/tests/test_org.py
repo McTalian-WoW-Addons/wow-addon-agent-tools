@@ -483,6 +483,14 @@ class StatusQuotaTests(unittest.TestCase):
         self.assertEqual(data["quota"]["rest"]["remaining"], 4900)
         self.assertIn("phases", data)
 
+    def test_malformed_rate_rows_give_null_quota(self):
+        good = {"limit": 5000, "remaining": 1, "reset": 1800000000}
+        for graphql in ({"limit": 5000, "reset": 1}, "x", {**good, "remaining": "5"}, {**good, "reset": None}):
+            rate = {"resources": {"graphql": graphql, "core": good}}
+            data = self.run_status(lambda argv: subprocess.CompletedProcess(argv, 0, json.dumps(rate), ""))
+            self.assertIsNone(data["quota"])
+            self.assertIn("phases", data)
+
     def test_unreadable_quota_keeps_status_output(self):
         data = self.run_status(lambda argv: subprocess.CompletedProcess(argv, 1, "", "boom"))
         self.assertIsNone(data["quota"])
